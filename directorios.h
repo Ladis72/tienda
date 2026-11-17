@@ -26,7 +26,7 @@ private slots:
 
     void on_toolButtonLogoFactura_clicked();
 
-    void on_toolButton_clicked();
+    void on_toolButtonImagenes_clicked();
 
     void on_toolButtonDocumentos_clicked();
 

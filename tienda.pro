@@ -6,7 +6,7 @@
 
 
 
-QT       += sql charts webenginewidgets concurrent network
+QT       += sql charts webenginewidgets concurrent network svg
 greaterThan(QT_MAJOR_VERSION, 5): QT += core5compat
 
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets

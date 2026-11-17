@@ -21,7 +21,7 @@
   </property>
   <property name="windowIcon">
    <iconset resource="recursos.qrc">
-    <normaloff>:/imagenes/Emeicjac logo.jpg</normaloff>:/imagenes/Emeicjac logo.jpg</iconset>
+    <normaloff>:/imagenes/Solo_Logo.svg</normaloff>:/imagenes/Solo_Logo.svg</iconset>
   </property>
   <property name="documentMode">
    <bool>false</bool>
@@ -55,7 +55,7 @@
        <string/>
       </property>
       <property name="pixmap">
-       <pixmap resource="recursos.qrc">:/imagenes/Emeicjac logo.jpg</pixmap>
+       <pixmap resource="recursos.qrc">:/imagenes/Solo_Logo.svg</pixmap>
       </property>
       <property name="scaledContents">
        <bool>true</bool>

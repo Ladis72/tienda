@@ -6,6 +6,7 @@
 Directorios::Directorios(QWidget *parent)
     : QDialog(parent)
     , ui(new Ui::Directorios)
+    , base(new baseDatos())
 {
     ui->setupUi(this);
     cargalListaBase();
@@ -13,6 +14,7 @@ Directorios::Directorios(QWidget *parent)
 
 Directorios::~Directorios()
 {
+    delete base;
     delete ui;
 }
 
@@ -82,47 +84,66 @@ QString Directorios::rutaRelativa(QString directorio)
 
 void Directorios::on_toolButtonCseg_clicked()
 {
+    // Permite seleccionar el directorio donde se guardarán las copias de seguridad de la base de datos
     QString directorio = QFileDialog::getExistingDirectory(this,
-                                                           "Seleccionar directorio para la copia",
+                                                           tr("Seleccionar directorio para la copia de seguridad"),
                                                            ui->lineEditCseg->text(),
                                                            QFileDialog::ShowDirsOnly
                                                                | QFileDialog::DontResolveSymlinks);
 
-    ui->lineEditCseg->setText(rutaRelativa(directorio));
+    // Solo actualizamos si el usuario no canceló la selección
+    if (!directorio.isEmpty()) {
+        ui->lineEditCseg->setText(rutaRelativa(directorio));
+    }
 }
 
 void Directorios::on_toolButtonLogo_clicked()
 {
-    QString directorio = QFileDialog::getOpenFileName(this);
-    ui->lineEditLogo->setText(rutaRelativa(directorio));
+    // Permite seleccionar la imagen que servirá de logotipo principal en la ventana de la aplicación
+    QString directorio = QFileDialog::getOpenFileName(this,
+                                                       tr("Seleccionar logotipo del programa"),
+                                                       ui->lineEditLogo->text(),
+                                                       tr("Imágenes (*.png *.jpg *.jpeg *.bmp *.svg);;Todos los archivos (*.*)"));
+    if (!directorio.isEmpty()) {
+        ui->lineEditLogo->setText(rutaRelativa(directorio));
+    }
 }
 
 void Directorios::on_toolButtonLogoFactura_clicked()
 {
+    // Permite seleccionar la imagen que se usará como cabecera o logotipo en las facturas
     QString logoFactura = QFileDialog::getOpenFileName(this,
-                                                       "Elige el logo de la factura");
-    ui->lineEditLogFactura->setText(rutaRelativa(logoFactura));
+                                                       tr("Elige el logo de la factura"),
+                                                       ui->lineEditLogFactura->text(),
+                                                       tr("Imágenes (*.png *.jpg *.jpeg *.bmp *.svg);;Todos los archivos (*.*)"));
+    if (!logoFactura.isEmpty()) {
+        ui->lineEditLogFactura->setText(rutaRelativa(logoFactura));
+    }
 }
 
-
-void Directorios::on_toolButton_clicked()
+void Directorios::on_toolButtonImagenes_clicked()
 {
+    // Permite seleccionar la carpeta donde residen las fotos de los productos y artículos
     QString directorio = QFileDialog::getExistingDirectory(this,
-                                                           "Seleccionar directorio para la copia",
-                                                           ui->lineEditCseg->text(),
+                                                           tr("Seleccionar directorio para las imágenes de artículos"),
+                                                           ui->lineEditImagenes->text(),
                                                            QFileDialog::ShowDirsOnly
                                                                | QFileDialog::DontResolveSymlinks);
 
-    ui->lineEditImagenes->setText(rutaRelativa(directorio));
+    if (!directorio.isEmpty()) {
+        ui->lineEditImagenes->setText(rutaRelativa(directorio));
+    }
 }
-
 
 void Directorios::on_toolButtonDocumentos_clicked()
 {
+    // Permite seleccionar la carpeta donde se guardarán los documentos y PDFs generados (facturas, listados, etc.)
     QString directorio = QFileDialog::getExistingDirectory(this,
-                                                           "Selecciona el directorio de documentos",
+                                                           tr("Selecciona el directorio de documentos"),
                                                            ui->lineEditDocumentos->text(),
                                                            QFileDialog::ShowDirsOnly
                                                                | QFileDialog::DontResolveSymlinks);
-    ui->lineEditDocumentos->setText(rutaRelativa(directorio));
+    if (!directorio.isEmpty()) {
+        ui->lineEditDocumentos->setText(rutaRelativa(directorio));
+    }
 }

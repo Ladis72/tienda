@@ -21,6 +21,21 @@
 
 extern Configuracion *conf;
 
+namespace {
+// Índices de columnas de la tabla de resultados
+enum ColumnaTabla {
+    ColEan = 0,
+    ColDescripcion = 1,
+    ColStock = 2,
+    ColFabricante = 3,
+    ColFamilia = 4,
+    ColEstado = 5,
+    ColCandidatas = 6,
+    ColResolucion = 7,
+    ColFotoActual = 8
+};
+}
+
 /**
  * @brief Obtiene la conexión activa a la base de datos local del ERP.
  */
@@ -90,6 +105,7 @@ void DialogFotosMasivo::configurarTabla()
     QStringList cabeceras;
     cabeceras << tr("EAN")
               << tr("Descripción")
+              << tr("Stock")
               << tr("Fabricante")
               << tr("Familia")
               << tr("Estado Búsqueda")
@@ -99,14 +115,15 @@ void DialogFotosMasivo::configurarTabla()
 
     ui->tableWidgetResultados->setColumnCount(cabeceras.size());
     ui->tableWidgetResultados->setHorizontalHeaderLabels(cabeceras);
-    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
-    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
-    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(7, QHeaderView::ResizeToContents);
+    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(ColEan, QHeaderView::ResizeToContents);
+    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(ColDescripcion, QHeaderView::Stretch);
+    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(ColStock, QHeaderView::ResizeToContents);
+    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(ColFabricante, QHeaderView::ResizeToContents);
+    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(ColFamilia, QHeaderView::ResizeToContents);
+    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(ColEstado, QHeaderView::ResizeToContents);
+    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(ColCandidatas, QHeaderView::ResizeToContents);
+    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(ColResolucion, QHeaderView::ResizeToContents);
+    ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(ColFotoActual, QHeaderView::ResizeToContents);
 
     ui->tableWidgetResultados->setSelectionBehavior(QAbstractItemView::SelectRows);
     ui->tableWidgetResultados->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -148,14 +165,22 @@ void DialogFotosMasivo::on_pushButtonCargarLista_clicked()
     actualizarMetricas();
 
     bool soloSinFoto = ui->checkBoxSoloSinFoto->isChecked();
+    bool priorizarStock = ui->checkBoxPriorizarStock->isChecked();
     bool aleatorio = ui->checkBoxAleatorio->isChecked();
     bool soloEanValido = ui->checkBoxSoloEanValido->isChecked();
     int limite = ui->spinBoxLimite->value();
 
+    // Consulta SQL con subconsulta agrupada de lotes para calcular el stock real disponible por artículo
     QString queryStr =
         "SELECT a.cod, a.descripcion, COALESCE(b.nombre, a.fabricante, '') AS fabricante, "
-        "       COALESCE(c.descripcion, a.familia, '') AS familia, a.formato, a.foto "
+        "       COALESCE(c.descripcion, a.familia, '') AS familia, a.formato, a.foto, "
+        "       COALESCE(l.stock_lotes, a.stock, 0) AS stock_total "
         "FROM articulos a "
+        "LEFT JOIN ( "
+        "    SELECT ean, SUM(cantidad) AS stock_lotes "
+        "    FROM lotes "
+        "    GROUP BY ean "
+        ") l ON a.cod = l.ean "
         "LEFT JOIN fabricantes b ON a.fabricante = b.id "
         "LEFT JOIN familias c ON a.familia = c.id "
         "WHERE a.descripcion IS NOT NULL AND TRIM(a.descripcion) != '' ";
@@ -164,10 +189,21 @@ void DialogFotosMasivo::on_pushButtonCargarLista_clicked()
         queryStr += "AND (a.foto IS NULL OR TRIM(a.foto) = '') ";
     }
 
-    if (aleatorio) {
-        queryStr += "ORDER BY RAND() ";
+    // Priorización de artículos con existencias
+    if (priorizarStock) {
+        if (aleatorio) {
+            // Prioriza primero los artículos que tienen existencias físicas (stock > 0), y desempata aleatoriamente
+            queryStr += "ORDER BY (COALESCE(l.stock_lotes, a.stock, 0) > 0) DESC, RAND() ";
+        } else {
+            // Prioriza primero los artículos con existencias físicas y ordena por cantidad de stock descendente
+            queryStr += "ORDER BY (COALESCE(l.stock_lotes, a.stock, 0) > 0) DESC, COALESCE(l.stock_lotes, a.stock, 0) DESC, a.cod DESC ";
+        }
     } else {
-        queryStr += "ORDER BY a.cod DESC ";
+        if (aleatorio) {
+            queryStr += "ORDER BY RAND() ";
+        } else {
+            queryStr += "ORDER BY a.cod DESC ";
+        }
     }
 
     QSqlDatabase db = obtenerBdLocal();
@@ -190,6 +226,7 @@ void DialogFotosMasivo::on_pushButtonCargarLista_clicked()
         QString fam = q.value(3).toString().trimmed();
         QString formato = q.value(4).toString().trimmed();
         QString foto = q.value(5).toString().trimmed();
+        double stock = q.value(6).toDouble();
 
         if (soloEanValido && !esEan13Valido(cod)) {
             continue;
@@ -202,20 +239,35 @@ void DialogFotosMasivo::on_pushButtonCargarLista_clicked()
         art.familia = fam;
         art.formato = formato;
         art.fotoActual = foto;
+        art.stock = stock;
 
         m_colaArticulos.append(art);
         m_resultados.append(ResultadoFotoArticulo());
 
         int row = ui->tableWidgetResultados->rowCount();
         ui->tableWidgetResultados->insertRow(row);
-        ui->tableWidgetResultados->setItem(row, 0, new QTableWidgetItem(art.ean));
-        ui->tableWidgetResultados->setItem(row, 1, new QTableWidgetItem(art.descripcion));
-        ui->tableWidgetResultados->setItem(row, 2, new QTableWidgetItem(art.fabricante));
-        ui->tableWidgetResultados->setItem(row, 3, new QTableWidgetItem(art.familia));
-        ui->tableWidgetResultados->setItem(row, 4, new QTableWidgetItem(tr("Pendiente")));
-        ui->tableWidgetResultados->setItem(row, 5, new QTableWidgetItem("-"));
-        ui->tableWidgetResultados->setItem(row, 6, new QTableWidgetItem("-"));
-        ui->tableWidgetResultados->setItem(row, 7, new QTableWidgetItem(art.fotoActual.isEmpty() ? tr("Sin foto") : tr("Foto existente")));
+        ui->tableWidgetResultados->setItem(row, ColEan, new QTableWidgetItem(art.ean));
+        ui->tableWidgetResultados->setItem(row, ColDescripcion, new QTableWidgetItem(art.descripcion));
+
+        // Columna de stock con resaltado visual (verde para existencias positivas)
+        QTableWidgetItem *itemStock = new QTableWidgetItem(art.stock > 0 ? QString::number(art.stock) : "0");
+        itemStock->setTextAlignment(Qt::AlignCenter);
+        if (art.stock > 0) {
+            itemStock->setForeground(QBrush(QColor("#15803d")));
+            QFont fontStock = itemStock->font();
+            fontStock.setBold(true);
+            itemStock->setFont(fontStock);
+        } else {
+            itemStock->setForeground(QBrush(QColor("#94a3b8")));
+        }
+        ui->tableWidgetResultados->setItem(row, ColStock, itemStock);
+
+        ui->tableWidgetResultados->setItem(row, ColFabricante, new QTableWidgetItem(art.fabricante));
+        ui->tableWidgetResultados->setItem(row, ColFamilia, new QTableWidgetItem(art.familia));
+        ui->tableWidgetResultados->setItem(row, ColEstado, new QTableWidgetItem(tr("Pendiente")));
+        ui->tableWidgetResultados->setItem(row, ColCandidatas, new QTableWidgetItem("-"));
+        ui->tableWidgetResultados->setItem(row, ColResolucion, new QTableWidgetItem("-"));
+        ui->tableWidgetResultados->setItem(row, ColFotoActual, new QTableWidgetItem(art.fotoActual.isEmpty() ? tr("Sin foto") : tr("Foto existente")));
 
         cargados++;
     }
@@ -223,7 +275,9 @@ void DialogFotosMasivo::on_pushButtonCargarLista_clicked()
     ui->labelTotalValor->setText(QString::number(m_colaArticulos.size()));
     ui->progressBarLote->setMaximum(m_colaArticulos.size());
     ui->progressBarLote->setValue(0);
-    ui->labelEstadoGeneral->setText(tr("%1 artículos cargados y listos para buscar fotos.").arg(m_colaArticulos.size()));
+    ui->labelEstadoGeneral->setText(tr("%1 artículos cargados (%2) y listos para buscar fotos.")
+                                   .arg(QString::number(m_colaArticulos.size()),
+                                        priorizarStock ? tr("priorizando artículos con existencias") : tr("orden estándar")));
 }
 
 /**
@@ -339,7 +393,7 @@ void DialogFotosMasivo::procesarSiguiente()
 
     ui->tableWidgetResultados->selectRow(m_indiceActual);
 
-    QTableWidgetItem *itemEstado = ui->tableWidgetResultados->item(m_indiceActual, 4);
+    QTableWidgetItem *itemEstado = ui->tableWidgetResultados->item(m_indiceActual, ColEstado);
     if (itemEstado) {
         itemEstado->setText(tr("⏳ Buscando fotos..."));
         itemEstado->setBackground(QBrush(QColor("#e0f2fe")));
@@ -403,7 +457,7 @@ void DialogFotosMasivo::onRespuestaBusquedaTerminada(QNetworkReply *reply, int i
         m_contadorError++;
         actualizarMetricas();
 
-        QTableWidgetItem *itemEstado = ui->tableWidgetResultados->item(index, 4);
+        QTableWidgetItem *itemEstado = ui->tableWidgetResultados->item(index, ColEstado);
         if (itemEstado) {
             itemEstado->setText(tr("❌ Error"));
             itemEstado->setBackground(QBrush(QColor("#fee2e2")));
@@ -473,7 +527,7 @@ void DialogFotosMasivo::onRespuestaBusquedaTerminada(QNetworkReply *reply, int i
         m_contadorSinFoto++;
         actualizarMetricas();
 
-        QTableWidgetItem *itemEstado = ui->tableWidgetResultados->item(index, 4);
+        QTableWidgetItem *itemEstado = ui->tableWidgetResultados->item(index, ColEstado);
         if (itemEstado) {
             itemEstado->setText(tr("⚠️ Sin fotos"));
             itemEstado->setBackground(QBrush(QColor("#fef3c7")));
@@ -494,19 +548,19 @@ void DialogFotosMasivo::onRespuestaBusquedaTerminada(QNetworkReply *reply, int i
     m_contadorOk++;
     actualizarMetricas();
 
-    QTableWidgetItem *itemEstado = ui->tableWidgetResultados->item(index, 4);
+    QTableWidgetItem *itemEstado = ui->tableWidgetResultados->item(index, ColEstado);
     if (itemEstado) {
         itemEstado->setText(tr("✅ %1 fotos").arg(res.candidatas.size()));
         itemEstado->setBackground(QBrush(QColor("#dcfce7")));
         itemEstado->setForeground(QBrush(QColor("#15803d")));
     }
 
-    QTableWidgetItem *itemCand = ui->tableWidgetResultados->item(index, 5);
+    QTableWidgetItem *itemCand = ui->tableWidgetResultados->item(index, ColCandidatas);
     if (itemCand) {
         itemCand->setText(QString::number(res.candidatas.size()));
     }
 
-    QTableWidgetItem *itemRes = ui->tableWidgetResultados->item(index, 6);
+    QTableWidgetItem *itemRes = ui->tableWidgetResultados->item(index, ColResolucion);
     if (itemRes && !res.candidatas.isEmpty()) {
         itemRes->setText(QString("%1x%2").arg(res.candidatas[0].ancho).arg(res.candidatas[0].alto));
     }
@@ -648,7 +702,7 @@ bool DialogFotosMasivo::descargarYAsignarFoto(int rowArticulo, int indexCandidat
     base.modificarFotoArticulo(relativePath, art.ean);
 
     // Actualizar estado en la tabla
-    QTableWidgetItem *itemGuardado = ui->tableWidgetResultados->item(rowArticulo, 7);
+    QTableWidgetItem *itemGuardado = ui->tableWidgetResultados->item(rowArticulo, ColFotoActual);
     if (itemGuardado) {
         itemGuardado->setText(tr("✅ Guardado en BD"));
         itemGuardado->setForeground(QBrush(QColor("#15803d")));
@@ -679,8 +733,12 @@ void DialogFotosMasivo::actualizarPanelPrevisualizacion(int row)
     const ArticuloFotoLote &art = m_colaArticulos[row];
     const ResultadoFotoArticulo &res = m_resultados[row];
 
-    ui->labelFichaTitulo->setText(QString("<b>%1</b> | EAN: %2 | Fab: %3 | Fam: %4")
-                                  .arg(art.descripcion, art.ean, art.fabricante, art.familia));
+    QString stockStr = (art.stock > 0)
+        ? QString("<span style='color:#15803d; font-weight:bold;'>%1 uds</span>").arg(art.stock)
+        : QString("<span style='color:#94a3b8;'>0 uds</span>");
+
+    ui->labelFichaTitulo->setText(QString("<b>%1</b> | EAN: %2 | Stock: %3 | Fab: %4 | Fam: %5")
+                                  .arg(art.descripcion, art.ean, stockStr, art.fabricante, art.familia));
 
     if (res.guardadoEnBd) {
         ui->labelFichaBadge->setText(tr("✅ Foto asignada y guardada en BD"));
@@ -844,7 +902,7 @@ void DialogFotosMasivo::on_pushButtonRechazarFoto_clicked()
     ResultadoFotoArticulo &res = m_resultados[row];
     res.estado = "rechazado";
 
-    QTableWidgetItem *itemGuardado = ui->tableWidgetResultados->item(row, 7);
+    QTableWidgetItem *itemGuardado = ui->tableWidgetResultados->item(row, ColFotoActual);
     if (itemGuardado) {
         itemGuardado->setText(tr("❌ Omitido"));
         itemGuardado->setForeground(QBrush(QColor("#b91c1c")));

@@ -22,6 +22,7 @@ struct ArticuloFotoLote {
     QString familia;
     QString formato;
     QString fotoActual;
+    double stock = 0.0;
 };
 
 /**

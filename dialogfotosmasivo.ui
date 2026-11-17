@@ -136,6 +136,19 @@
        </widget>
       </item>
       <item>
+       <widget class="QCheckBox" name="checkBoxPriorizarStock">
+        <property name="toolTip">
+         <string>Prioriza los artículos que tienen existencias de stock antes que los agotados</string>
+        </property>
+        <property name="text">
+         <string>📦 Priorizar con stock</string>
+        </property>
+        <property name="checked">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item>
        <widget class="QCheckBox" name="checkBoxAleatorio">
         <property name="toolTip">
          <string>Carga una selección aleatoria de artículos del catálogo</string>

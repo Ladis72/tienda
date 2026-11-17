@@ -7,11 +7,15 @@
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QIcon>
 
 Configuracion *conf;
 int main(int argc, char *argv[])
 {
     QApplication a(argc, argv);
+
+    // Establecer el icono global de la aplicación para todas las ventanas y diálogos
+    a.setWindowIcon(QIcon(":/imagenes/Solo_Logo.svg"));
 
     // Fijar el directorio de trabajo en el directorio base compartido (p. ej. /opt/tienda)
     // para que las rutas relativas de imágenes y documentos funcionen desde cualquier lanzador
