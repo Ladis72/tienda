@@ -206,44 +206,69 @@ bool AceptarPedido::procesarPedido(QSqlQueryModel *modelo)
             }
 
             QString idLoteReal = base.idLote(conf->getConexionLocal(), ean, lote, fechaCaducidad);
+            bool descontadoPorDisminuir = false;
+
             if (idLoteReal == "0" && udsPorProcesar < 0) {
-                // Al descontar unidades, si la fecha no coincide con ninguna fecha existente en el almacén, consultar al usuario
-                QSqlQuery qFechas(QSqlDatabase::database(conf->getConexionLocal()));
-                qFechas.prepare("SELECT DATE_FORMAT(fecha, '%Y-%m-%d') AS f, sum(cantidad) AS cant "
-                                "FROM lotes WHERE ean = ? GROUP BY fecha HAVING cant > 0 ORDER BY f ASC");
-                qFechas.bindValue(0, ean);
-                QStringList opcionesFechas;
-                if (qFechas.exec()) {
-                    while (qFechas.next()) {
-                        opcionesFechas << QString("%1 (Stock: %2)").arg(qFechas.value("f").toString()).arg(qFechas.value("cant").toString());
+                QSqlDatabase dbLocal = QSqlDatabase::database(conf->getConexionLocal());
+                auto hayStockPositivoEnFecha = [&](const QString &f) -> bool {
+                    QSqlQuery qCheck(dbLocal);
+                    qCheck.prepare("SELECT COALESCE(SUM(cantidad), 0) FROM lotes WHERE ean = ? AND fecha = ? AND cantidad > 0");
+                    qCheck.bindValue(0, ean);
+                    qCheck.bindValue(1, f);
+                    return (qCheck.exec() && qCheck.next() && qCheck.value(0).toDouble() > 0.0);
+                };
+
+                // Si la fecha indicada tiene stock positivo bajo otro código de lote,
+                // descontar directamente por fecha sin crear un lote negativo paralelo.
+                if (hayStockPositivoEnFecha(fechaCaducidad)) {
+                    base.disminuirLote(ean, fechaCaducidad, -udsPorProcesar);
+                    descontadoPorDisminuir = true;
+                } else {
+                    // Al descontar unidades, si la fecha no coincide con ninguna fecha existente en el almacén, consultar al usuario
+                    QSqlQuery qFechas(dbLocal);
+                    qFechas.prepare("SELECT DATE_FORMAT(fecha, '%Y-%m-%d') AS f, sum(cantidad) AS cant "
+                                    "FROM lotes WHERE ean = ? GROUP BY fecha HAVING cant > 0 ORDER BY f ASC");
+                    qFechas.bindValue(0, ean);
+                    QStringList opcionesFechas;
+                    if (qFechas.exec()) {
+                        while (qFechas.next()) {
+                            opcionesFechas << QString("%1 (Stock: %2)").arg(qFechas.value("f").toString()).arg(qFechas.value("cant").toString());
+                        }
                     }
-                }
-                if (!opcionesFechas.isEmpty()) {
-                    bool ok = false;
-                    QString promptText = QString("La fecha '%1' para descontar el producto '%2' no coincide con ninguna fecha registrada.\n"
-                                                 "Seleccione de qué fecha desea descontar:").arg(fechaCaducidad).arg(descripcion);
-                    QString seleccion = QInputDialog::getItem(
-                        this,
-                        "Seleccionar fecha a descontar",
-                        promptText,
-                        opcionesFechas, 0, false, &ok);
-                    if (ok && !seleccion.isEmpty()) {
-                        fechaCaducidad = seleccion.split(" ").first();
-                        idLoteReal = base.idLote(conf->getConexionLocal(), ean, lote, fechaCaducidad);
+                    if (!opcionesFechas.isEmpty()) {
+                        bool ok = false;
+                        QString promptText = QString("La fecha '%1' para descontar el producto '%2' no coincide con ninguna fecha registrada.\n"
+                                                     "Seleccione de qué fecha desea descontar:").arg(fechaCaducidad).arg(descripcion);
+                        QString seleccion = QInputDialog::getItem(
+                            this,
+                            "Seleccionar fecha a descontar",
+                            promptText,
+                            opcionesFechas, 0, false, &ok);
+                        if (ok && !seleccion.isEmpty()) {
+                            fechaCaducidad = seleccion.split(" ").first();
+                            idLoteReal = base.idLote(conf->getConexionLocal(), ean, lote, fechaCaducidad);
+                        }
+                    }
+                    // Si tras elegir fecha no coincide exactamente el campo 'lote', descontar igualmente sobre el stock positivo de esa fecha
+                    if (idLoteReal == "0" && hayStockPositivoEnFecha(fechaCaducidad)) {
+                        base.disminuirLote(ean, fechaCaducidad, -udsPorProcesar);
+                        descontadoPorDisminuir = true;
                     }
                 }
             }
 
-            if (idLoteReal == "0") {
-                base.crearLote(conf->getConexionLocal(),
-                               ean,
-                               lote,
-                               fechaCaducidad,
-                               QString::number(udsPorProcesar));
-                qDebug() << "Creando lote real: " << lote << " - Uds: " << udsPorProcesar;
-            } else {
-                base.aumentarLote(conf->getConexionLocal(), idLoteReal, udsPorProcesar);
-                qDebug() << "Actualizando lote real: " << idLoteReal << " - Uds: " << udsPorProcesar;
+            if (!descontadoPorDisminuir) {
+                if (idLoteReal == "0") {
+                    base.crearLote(conf->getConexionLocal(),
+                                   ean,
+                                   lote,
+                                   fechaCaducidad,
+                                   QString::number(udsPorProcesar));
+                    qDebug() << "Creando lote real: " << lote << " - Uds: " << udsPorProcesar;
+                } else {
+                    base.aumentarLote(conf->getConexionLocal(), idLoteReal, udsPorProcesar);
+                    qDebug() << "Actualizando lote real: " << idLoteReal << " - Uds: " << udsPorProcesar;
+                }
             }
         }
 

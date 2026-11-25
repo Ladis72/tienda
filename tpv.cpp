@@ -243,7 +243,9 @@ void Tpv::ticketNuevo(int ticketnuevo)
 {
     ticketActual = ticketnuevo;
     cliente = ui->lineEdit_cod_cliente->text().toInt();
-    usuario = ui->comboBox_vendedor->currentText().left(1).toInt();
+    usuario = ui->comboBox_vendedor->currentData().toString().isEmpty()
+                  ? ui->comboBox_vendedor->currentText().section('-', 0, 0).toInt()
+                  : ui->comboBox_vendedor->currentData().toInt();
     base.nuevoTicketTmp(ticketActual, cliente, usuario);
     recuperarTicketsPendientes();
     actualizarParrillaVentas();
@@ -260,7 +262,11 @@ QStringList Tpv::recopilarDatosTicket()
     QStringList datosTicket;
     datosTicket.clear();
     datosTicket.append(QString::number(ticket));
-    datosTicket.append(ui->comboBox_vendedor->currentText().left(1));
+    QString idVendedor = ui->comboBox_vendedor->currentData().toString();
+    if (idVendedor.isEmpty()) {
+        idVendedor = ui->comboBox_vendedor->currentText().section('-', 0, 0).trimmed();
+    }
+    datosTicket.append(idVendedor);
     datosTicket.append(ui->lineEdit_cod_cliente->text());
     datosTicket.append(QDate::currentDate().toString("yyyy-MM-dd"));
     datosTicket.append(QTime::currentTime().toString());
@@ -275,15 +281,30 @@ QStringList Tpv::recopilarBasesIvas()
     double TotalBase = 0.0;
     double TotalIva = 0.0;
 
+    // Calcular proporción entre el total final cobrado (tras descuento global y/o vale) y la suma bruta de líneas
+    double sumaBrutaLineas = 0.0;
     for (int i = 0; i < modeloTicket->rowCount(); ++i) {
-        double base = modeloTicket->record(i).value(8).toDouble()
-                      / (1 + (modeloTicket->record(i).value(5).toDouble() / 100));
-        double iva = modeloTicket->record(i).value(8).toDouble() - base;
+        sumaBrutaLineas += modeloTicket->record(i).value(8).toDouble();
+    }
+    double factorGlobal = 1.0;
+    if (totalizacion) {
+        if (qAbs(sumaBrutaLineas) > 0.0001) {
+            factorGlobal = totalizacion->total / sumaBrutaLineas;
+        } else if (totalizacion->descuento > 0.0) {
+            factorGlobal = (100.0 - totalizacion->descuento) / 100.0;
+        }
+    }
+
+    for (int i = 0; i < modeloTicket->rowCount(); ++i) {
+        double totalLinea = modeloTicket->record(i).value(8).toDouble() * factorGlobal;
+        double base = totalLinea
+                      / (1.0 + (modeloTicket->record(i).value(5).toDouble() / 100.0));
+        double iva = totalLinea - base;
         TotalBase += base;
         TotalIva += iva;
     }
-    basesIvas.append(QString::number(TotalBase));
-    basesIvas.append(QString::number(TotalIva));
+    basesIvas.append(QString::number(TotalBase, 'f', 2));
+    basesIvas.append(QString::number(TotalIva, 'f', 2));
 
     return basesIvas;
 }
@@ -292,9 +313,17 @@ QList<verifactuClass::DesgloseIva> Tpv::recopilarDesglosesIva()
 {
     // Agrupar bases imponibles y cuotas por tipo impositivo real (ej: 4%, 10%, 21%, 0%)
     QMap<double, QPair<double, double>> mapaTramos;
+    double sumaBrutaLineas = 0.0;
+    for (int i = 0; i < modeloTicket->rowCount(); ++i) {
+        sumaBrutaLineas += modeloTicket->record(i).value(8).toDouble();
+    }
     double factorDescuento = 1.0;
-    if (totalizacion && totalizacion->descuento > 0.0) {
-        factorDescuento = (100.0 - totalizacion->descuento) / 100.0;
+    if (totalizacion) {
+        if (qAbs(sumaBrutaLineas) > 0.0001) {
+            factorDescuento = totalizacion->total / sumaBrutaLineas;
+        } else if (totalizacion->descuento > 0.0) {
+            factorDescuento = (100.0 - totalizacion->descuento) / 100.0;
+        }
     }
 
     for (int i = 0; i < modeloTicket->rowCount(); ++i) {
@@ -950,9 +979,15 @@ void Tpv::on_btn_cobrar_clicked()
             int nTicketCreado = totalTicket.at(0).toInt();
             QString fechaTkt = totalTicket.at(3);
             QString horaTkt = totalTicket.at(4);
-            // Índices reales en totalTicket: 5=Base, 6=IVA, 7=Descuento, 8=Total, 9=FormaPago
+            // Índices reales en totalTicket: 5=Base, 6=IVA, 7=Descuento, 8=Total, 9=FormaPago, 10=Facturacion/Cobrado, 11=Entrega, 12=Cambio
+            double baseImporte = totalTicket.at(5).toDouble();
+            double ivaImporte = totalTicket.at(6).toDouble();
+            double descuentoImporte = totalTicket.at(7).toDouble();
             double totalImporte = totalTicket.at(8).toDouble();
             int fpagoTkt = totalTicket.at(9).toInt();
+            int cobradoTkt = totalTicket.size() > 10 ? totalTicket.at(10).toInt() : 0;
+            double entregaTkt = totalTicket.size() > 11 ? totalTicket.at(11).toDouble() : totalImporte;
+            double cambioTkt = totalTicket.size() > 12 ? totalTicket.at(12).toDouble() : 0.0;
             int clienteTkt = totalTicket.at(2).toInt();
             int usuarioTkt = totalTicket.at(1).toInt();
 
@@ -977,8 +1012,10 @@ void Tpv::on_btn_cobrar_clicked()
                 }
             }
 
-            QtConcurrent::run([idTiendaLocal, nTicketCreado, fechaTkt, horaTkt, totalImporte, fpagoTkt, clienteTkt, usuarioTkt, lineasSubir]() {
-                baseDatos::subirTicketNube(idTiendaLocal, nTicketCreado, fechaTkt, horaTkt, totalImporte, fpagoTkt, clienteTkt, usuarioTkt, lineasSubir);
+            QtConcurrent::run([idTiendaLocal, nTicketCreado, fechaTkt, horaTkt, totalImporte, fpagoTkt, clienteTkt, usuarioTkt, lineasSubir,
+                               baseImporte, ivaImporte, descuentoImporte, cobradoTkt, entregaTkt, cambioTkt]() {
+                baseDatos::subirTicketNube(idTiendaLocal, nTicketCreado, fechaTkt, horaTkt, totalImporte, fpagoTkt, clienteTkt, usuarioTkt,
+                                           lineasSubir, baseImporte, ivaImporte, descuentoImporte, cobradoTkt, entregaTkt, cambioTkt);
             });
         }
 
@@ -1086,9 +1123,12 @@ void Tpv::on_tableViewTicketsPendientes_clicked(const QModelIndex &index)
     ui->lineEdit_cod_cliente->setText(modeloTicketPendiente->data(indice, Qt::EditRole).toString());
     emit on_lineEdit_cod_cliente_editingFinished();
 
-    indice = modeloTicketPendiente->index(indice.row(), 4);
-    ui->comboBox_vendedor->setCurrentIndex(modeloTicketPendiente->data(indice, Qt::EditRole).toInt()
-                                           - 1);
+    indice = modeloTicketPendiente->index(index.row(), 4);
+    QString idVendedor = modeloTicketPendiente->data(indice, Qt::EditRole).toString();
+    int idxCombo = ui->comboBox_vendedor->findData(idVendedor);
+    if (idxCombo >= 0) {
+        ui->comboBox_vendedor->setCurrentIndex(idxCombo);
+    }
     ui->lineEdit_cod->setFocus();
 }
 
@@ -1297,116 +1337,397 @@ void Tpv::on_btn_preTicket_clicked()
 <head>
   <meta charset='utf-8'>
   <style>
-    body { font-family: Arial, sans-serif; font-size: 10pt; color: #333; margin: 0; padding: 0; }
-    .cabecera-superior { padding: 10px; border-bottom: 2px solid #2c3e50; margin-bottom: 10px; text-align: right; }
-    .numero-factura { font-size: 14pt; font-weight: bold; color: #2c3e50; }
-    table.cabecera { width: 100%; border: none; margin-bottom: 20px; }
-    .lineas { width: 100%; border-collapse: collapse; margin-top: 15px; }
-    .lineas th { background-color: #2c3e50; color: white; padding: 8px; font-size: 9pt; }
-    .lineas td { border: 1px solid #ccc; padding: 6px; text-align: right; font-size: 9pt; }
-    .lineas td:nth-child(2) { text-align: left; }
-    .totales { text-align: right; margin-top: 20px; font-size: 11pt; }
-    .total-final { font-size: 14pt; color: #e74c3c; font-weight: bold; border-top: 2px solid #2c3e50; padding-top: 10px; }
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 9.5pt;
+      color: #2b2d42;
+      margin: 0;
+      padding: 0;
+    }
+    table.header-bar {
+      width: 100%;
+      border-bottom: 2.5px solid #588157;
+      padding-bottom: 8px;
+      margin-bottom: 12px;
+    }
+    .store-title {
+      font-size: 16.5pt;
+      font-weight: bold;
+      color: #344e41;
+      letter-spacing: 0.8px;
+    }
+    .store-sub {
+      font-size: 8.5pt;
+      color: #588157;
+      font-weight: bold;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      margin-top: 2px;
+    }
+    .store-contact {
+      font-size: 8.5pt;
+      color: #4f5d47;
+      margin-top: 4px;
+      line-height: 1.35;
+    }
+    .doc-card {
+      border: 1.5px solid #a3b18a;
+      background-color: #f6f8f5;
+      border-radius: 5px;
+      padding: 9px 12px;
+      text-align: right;
+    }
+    .doc-type {
+      font-size: 13.5pt;
+      font-weight: bold;
+      color: #344e41;
+      letter-spacing: 0.8px;
+    }
+    .doc-num {
+      font-size: 10.5pt;
+      font-weight: bold;
+      color: #588157;
+      margin: 2px 0;
+    }
+    .doc-detail {
+      font-size: 8pt;
+      color: #495057;
+      line-height: 1.35;
+    }
+    table.middle-block {
+      width: 100%;
+      margin-bottom: 14px;
+    }
+    .box-emisor {
+      border-left: 3.5px solid #588157;
+      background-color: #fafbfa;
+      border-top: 1px solid #e3eade;
+      border-right: 1px solid #e3eade;
+      border-bottom: 1px solid #e3eade;
+      border-radius: 0 4px 4px 0;
+      padding: 9px 11px;
+      font-size: 8.5pt;
+      line-height: 1.4;
+    }
+    .box-cliente {
+      border-right: 3.5px solid #588157;
+      background-color: #fafbfa;
+      border-top: 1px solid #e3eade;
+      border-left: 1px solid #e3eade;
+      border-bottom: 1px solid #e3eade;
+      border-radius: 4px 0 0 4px;
+      padding: 9px 11px;
+      font-size: 8.5pt;
+      line-height: 1.4;
+      text-align: right;
+    }
+    .box-tag {
+      font-size: 7.5pt;
+      font-weight: bold;
+      text-transform: uppercase;
+      color: #588157;
+      letter-spacing: 0.5px;
+      margin-bottom: 4px;
+    }
+    table.lineas {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 6px;
+      margin-bottom: 12px;
+    }
+    table.lineas th {
+      background-color: #344e41;
+      color: #ffffff;
+      padding: 7px 8px;
+      font-size: 8.5pt;
+      font-weight: bold;
+      text-align: right;
+    }
+    table.lineas th.col-desc { text-align: left; }
+    table.lineas td {
+      padding: 6px 8px;
+      border-bottom: 1px solid #dde5d9;
+      font-size: 8.5pt;
+      text-align: right;
+    }
+    table.lineas td.col-desc { text-align: left; }
+    table.lineas tr:nth-child(even) td { background-color: #f7f9f6; }
+    table.tax-mini-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 8pt;
+    }
+    table.tax-mini-table th {
+      background-color: #f6f8f5;
+      color: #344e41;
+      padding: 5px 6px;
+      border-bottom: 1.5px solid #a3b18a;
+      text-align: right;
+      font-weight: bold;
+    }
+    table.tax-mini-table td {
+      padding: 5px 6px;
+      border-bottom: 1px solid #e1e8dc;
+      text-align: right;
+    }
   </style>
 </head>
 <body>
-<!-- Número de factura y fecha en la parte SUPERIOR -->
-<div class='cabecera-superior'>
-    <div class='numero-factura' style='font-size: 18pt; text-transform: uppercase;'>PRESUPUESTO</div>
-    <div>FECHA: %FECHA%</div>
-</div>
 
-<table class='cabecera' style='width: 100%; border-collapse: collapse;'>
-  <!-- Logo centrado y ancho -->
-  <tr>
-    <td colspan='2' style='text-align: center; padding: 10px 0;'>
-      <img src=':/imagenes/documentos/Cabecera factura.png' width='600' style='max-width: 100%; height: auto;' alt='Logo Emeicjac'/>
-    </td>
-  </tr>
-
-  <!-- Información en dos columnas -->
-  <tr>
-    <td style='width: 50%; vertical-align: top; padding: 15px; background-color: #f9f9f9; border-radius: 5px;'>
-      <div style='color: #2c3e50; font-weight: bold; margin-bottom: 5px;'>CLIENTE:</div>
-      <b>%CLIENTE%</b>
-    </td>
-
-    <td style='width: 50%; vertical-align: top; padding: 15px; text-align: right;'>
-      <div style='color: #2c3e50; font-weight: bold; margin-bottom: 5px;'>EMISOR:</div>
-      %TIENDA%
-    </td>
-  </tr>
-</table>
-
-<table class='lineas'>
-  <thead>
+  <!-- CABECERA DE LA TIENDA -->
+  <table class="header-bar" cellpadding="0" cellspacing="0">
     <tr>
-      <th>CANTIDAD</th>
-      <th>DESCRIPCIÓN</th>
-      <th>PRECIO</th>
-      <th>DESC.</th>
-      <th>IVA</th>
-      <th>TOTAL</th>
+      <td style="width: 58%; vertical-align: top;">
+        <div class="store-title">%NOMBRE_TIENDA%</div>
+        <div class="store-sub">Dietética &bull; Alimentación Ecológica &bull; Salud Natural</div>
+        <div class="store-contact">
+          %DIRECCION_TIENDA% &bull; %CIUDAD_TIENDA%<br>
+          %CONTACTO_TIENDA%
+        </div>
+      </td>
+      <td style="width: 42%; vertical-align: top;">
+        <div class="doc-card">
+          <div class="doc-type">PRESUPUESTO</div>
+          <div class="doc-num">VALORADO</div>
+          <div class="doc-detail">
+            Fecha: <b>%FECHA%</b><br>
+            Validez: <b>15 días naturales</b>
+          </div>
+        </div>
+      </td>
     </tr>
-  </thead>
-  <tbody>
-    %LINEAS%
-  </tbody>
-</table>
+  </table>
 
-<div class='totales'>
-  <p>Total Base: <strong>%BASE% €</strong></p>
-  <p>Total IVA: <strong>%IVA% €</strong></p>
-  <div class='total-final'>TOTAL PRESUPUESTO: %TOTAL% €</div>
-</div>
+  <!-- SECCIÓN CENTRAL: EMISOR - LOGO HERBOLARIO CENTRAL MÁS GRANDE - CLIENTE -->
+  <table class="middle-block" cellpadding="0" cellspacing="4">
+    <tr>
+      <td style="width: 37%; vertical-align: middle;">
+        <div class="box-emisor">
+          <div class="box-tag">Emisor del Presupuesto</div>
+          <b>%NOMBRE_TIENDA%</b><br>
+          %DIRECCION_TIENDA%<br>
+          %CIUDAD_TIENDA%
+        </div>
+      </td>
+      <td style="width: 26%; vertical-align: middle; text-align: center;">
+        <img src="%LOGO_SRC%" height="100" style="max-height: 105px; max-width: 140px;" alt="Logo Herbolario" />
+      </td>
+      <td style="width: 37%; vertical-align: middle;">
+        <div class="box-cliente">
+          <div class="box-tag">Destinatario / Cliente</div>
+          <b>%CLIENTE%</b>
+        </div>
+      </td>
+    </tr>
+  </table>
+
+  <!-- TABLA DE ARTÍCULOS -->
+  <table class="lineas" cellpadding="0" cellspacing="0">
+    <thead>
+      <tr>
+        <th style="width: 8%; text-align: center;">UDS</th>
+        <th class="col-desc" style="width: 46%;">DESCRIPCIÓN DEL ARTÍCULO</th>
+        <th style="width: 13%;">PRECIO</th>
+        <th style="width: 9%;">DTO.</th>
+        <th style="width: 10%;">IVA</th>
+        <th style="width: 14%;">TOTAL</th>
+      </tr>
+    </thead>
+    <tbody>
+      %LINEAS%
+    </tbody>
+  </table>
+
+  <!-- DESGLOSE FISCAL Y TOTAL BIEN DESTACADO Y VISIBLE (MODELO 3) -->
+  <table style="width: 100%; margin-top: 6px;" cellpadding="0" cellspacing="6">
+    <tr>
+      <td style="width: 55%; vertical-align: top;">
+        <div style="font-size: 8pt; font-weight: bold; color: #344e41; text-transform: uppercase; margin-bottom: 4px;">
+          Desglose Estimado de Impuestos
+        </div>
+        <table class="tax-mini-table">
+          <thead>
+            <tr>
+              <th style="text-align: center;">TIPO</th>
+              <th>BASE IMP.</th>
+              <th>CUOTA IVA</th>
+              <th>TOTAL</th>
+            </tr>
+          </thead>
+          <tbody>
+            %TABLA_DESGLOSE_IVA%
+          </tbody>
+        </table>
+      </td>
+      <td style="width: 45%; vertical-align: top;">
+        <table style="width: 100%; font-size: 8.5pt; margin-bottom: 6px;">
+          <tr>
+            <td style="text-align: right; color: #555;">Base Imponible Neta:</td>
+            <td style="text-align: right; width: 85px; font-weight: bold;">%BASE% €</td>
+          </tr>
+          <tr>
+            <td style="text-align: right; color: #555;">Total Impuestos (IVA):</td>
+            <td style="text-align: right; font-weight: bold;">%IVA% €</td>
+          </tr>
+        </table>
+        
+        <!-- CUADRO DE TOTAL: MARCO SOBRE FONDO SALVIA SUAVE (MODELO 3) -->
+        <table style="width: 100%; border: 2.5px solid #344e41; border-collapse: collapse;" cellpadding="0" cellspacing="0">
+          <tr>
+            <td bgcolor="#eef4ed" style="background-color: #eef4ed; padding: 10px 14px; text-align: right;">
+              <div style="font-size: 8.5pt; font-weight: bold; text-transform: uppercase; letter-spacing: 0.8px; color: #588157;">
+                TOTAL PRESUPUESTO
+              </div>
+              <div style="font-size: 18pt; font-weight: bold; color: #344e41; margin-top: 2px;">
+                %TOTAL% €
+              </div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+
+  <!-- PIE INFORMATIVO -->
+  <table style="width: 100%; margin-top: 14px; border-top: 1px solid #cbd5c5; padding-top: 8px; font-size: 7.5pt; color: #71806a;" cellpadding="0" cellspacing="0">
+    <tr>
+      <td style="vertical-align: middle; line-height: 1.35; text-align: center;">
+        <i>Presupuesto de carácter informativo no vinculante sujeto a disponibilidad de stock.</i><br>
+        <span style="color: #588157; font-weight: bold;">%NOMBRE_TIENDA% &bull; Cuidando tu salud de forma natural.</span>
+      </td>
+    </tr>
+  </table>
 
 </body>
 </html>
 )";
 
-        QString datosTiendaLocal = "";
         QStringList datosTienda = base.datosTiendaLocal(conf->getConexionLocal());
+        QString nombreTienda = datosTienda.size() > 1 ? datosTienda.at(1).trimmed() : "";
+        QString direccionTienda = datosTienda.size() > 2 ? datosTienda.at(2).trimmed() : "";
+        QString ciudadTienda = datosTienda.size() > 3 ? datosTienda.at(3).trimmed() : "";
+        QString telefonoTienda = datosTienda.size() > 4 ? datosTienda.at(4).trimmed() : "";
+        QString whatsappTienda = datosTienda.size() > 5 ? datosTienda.at(5).trimmed() : "";
+        QString emailTienda = datosTienda.size() > 6 ? datosTienda.at(6).trimmed() : "";
 
-        for (int i = 1; i < 7; ++i) {
-            datosTiendaLocal += datosTienda.at(i) + "<br>";
+        if (nombreTienda.isEmpty()) {
+            nombreTienda = base.nombreConexionLocal();
+            if (nombreTienda.isEmpty() || nombreTienda == "DB") {
+                nombreTienda = "Herbolario";
+            }
         }
-        html.replace("%TIENDA%", datosTiendaLocal);
-        html.replace("%CLIENTE%", ui->lineEdit_nobre_cliente->text());
+        QString nombreTiendaDisplay = nombreTienda.toUpper();
+        if (!nombreTiendaDisplay.contains("HERBOLARIO") && !nombreTiendaDisplay.contains("EMEICJAC")) {
+            nombreTiendaDisplay = "HERBOLARIO " + nombreTiendaDisplay;
+        }
+
+        QString contactoTienda = "";
+        if (!telefonoTienda.isEmpty()) {
+            contactoTienda += "Tel: <b>" + telefonoTienda + "</b>";
+        }
+        if (!whatsappTienda.isEmpty()) {
+            if (!contactoTienda.isEmpty()) contactoTienda += " &bull; ";
+            contactoTienda += "WhatsApp: <b>" + whatsappTienda + "</b>";
+        }
+        if (!emailTienda.isEmpty()) {
+            if (!contactoTienda.isEmpty()) contactoTienda += " &bull; ";
+            contactoTienda += emailTienda;
+        }
+
+        // Resolver logotipo configurado en Directorios ("Logo factura" -> logofactura)
+        QString logoFacturaConfig = base.devolverDirectorio("logofactura");
+        QString logoSrc = "";
+        if (!logoFacturaConfig.isEmpty() && QFile::exists(logoFacturaConfig)) {
+            logoSrc = logoFacturaConfig;
+        } else {
+            QString logoGeneral = base.devolverDirectorio("logo");
+            if (!logoGeneral.isEmpty() && QFile::exists(logoGeneral)) {
+                logoSrc = logoGeneral;
+            } else if (QFile::exists(base.devolverDirectorio("imagenes") + "/Solo_Logo.png")) {
+                logoSrc = base.devolverDirectorio("imagenes") + "/Solo_Logo.png";
+            } else if (QFile::exists(QCoreApplication::applicationDirPath() + "/Solo_Logo.png")) {
+                logoSrc = QCoreApplication::applicationDirPath() + "/Solo_Logo.png";
+            } else {
+                logoSrc = ":/imagenes/Solo_Logo.png";
+            }
+        }
+
+        html.replace("%NOMBRE_TIENDA%", nombreTiendaDisplay);
+        html.replace("%DIRECCION_TIENDA%", direccionTienda);
+        html.replace("%CIUDAD_TIENDA%", ciudadTienda);
+        html.replace("%CONTACTO_TIENDA%", contactoTienda);
+        html.replace("%LOGO_SRC%", logoSrc);
+        QString clienteTexto = ui->lineEdit_nobre_cliente->text().trimmed();
+        html.replace("%CLIENTE%", clienteTexto.isEmpty() ? "Cliente de Mostrador" : clienteTexto);
         html.replace("%FECHA%", QDate::currentDate().toString("yyyy-MM-dd"));
         
         double totalBase = 0;
         double totalIva = 0;
         QString lineasHTML;
+        QMap<int, QPair<double, double>> desgloseIva;
         
         for (int i = 0; i < modeloTicket->rowCount(); i++) {
-            QString cod = modeloTicket->record(i).value(2).toString();
             QString descripcion = modeloTicket->record(i).value(3).toString();
             QString cantidad = modeloTicket->record(i).value(4).toString();
-            QString tipoiva = modeloTicket->record(i).value(5).toString() + "%";
-            QString precio = QString::number(modeloTicket->record(i).value(6).toDouble(), 'f', 2);
-            QString descuento = QString::number(modeloTicket->record(i).value(7).toDouble(), 'f', 2);
+            double tipoIvaVal = modeloTicket->record(i).value(5).toDouble();
+            double precioVal = modeloTicket->record(i).value(6).toDouble();
+            double dtoVal = modeloTicket->record(i).value(7).toDouble();
             double totalLinea = modeloTicket->record(i).value(8).toDouble();
-            QString total = QString::number(totalLinea, 'f', 2);
 
-            double baseTMP = totalLinea / (1 + (modeloTicket->record(i).value(5).toDouble() / 100));
+            int tipoIvaInt = qRound(tipoIvaVal);
+            double baseTMP = totalLinea / (1.0 + (tipoIvaVal / 100.0));
             double ivaTMP = totalLinea - baseTMP;
 
             totalBase += baseTMP;
             totalIva += ivaTMP;
 
+            desgloseIva[tipoIvaInt].first += baseTMP;
+            desgloseIva[tipoIvaInt].second += ivaTMP;
+
+            QString dtoString = (dtoVal > 0.0) ? QString::number(dtoVal, 'f', 2) + " %" : "-";
+
             lineasHTML += QString(R"(
             <tr>
-                <td>%1</td>
-                <td>%2</td>
+                <td style="text-align: center;">%1</td>
+                <td class="col-desc">%2</td>
                 <td>%3 €</td>
-                <td>%4 %</td>
-                <td>%5</td>
+                <td>%4</td>
+                <td>%5 %</td>
                 <td>%6 €</td>
             </tr>
-        )").arg(cantidad, descripcion, precio, descuento, tipoiva, total);
+        )").arg(cantidad,
+                descripcion,
+                QString::number(precioVal, 'f', 2),
+                dtoString,
+                QString::number(tipoIvaVal, 'f', 0),
+                QString::number(totalLinea, 'f', 2));
         }
         
         html.replace("%LINEAS%", lineasHTML);
+
+        QString desgloseHTML;
+        for (auto it = desgloseIva.begin(); it != desgloseIva.end(); ++it) {
+            int tipo = it.key();
+            double baseSub = it.value().first;
+            double cuotaSub = it.value().second;
+            double totalSub = baseSub + cuotaSub;
+
+            desgloseHTML += QString(R"(
+            <tr>
+                <td style="text-align: center;">%1 %</td>
+                <td>%2 €</td>
+                <td>%3 €</td>
+                <td>%4 €</td>
+            </tr>
+        )").arg(QString::number(tipo),
+                QString::number(baseSub, 'f', 2),
+                QString::number(cuotaSub, 'f', 2),
+                QString::number(totalSub, 'f', 2));
+        }
+        if (desgloseHTML.isEmpty()) {
+            desgloseHTML = "<tr><td colspan='4' style='text-align: center;'>Sin impuestos desglosados</td></tr>";
+        }
+        html.replace("%TABLA_DESGLOSE_IVA%", desgloseHTML);
 
         html.replace("%BASE%", QString::number(totalBase, 'f', 2));
         html.replace("%IVA%", QString::number(totalIva, 'f', 2));

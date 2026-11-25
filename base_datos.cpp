@@ -586,9 +586,9 @@ bool baseDatos::descontarArticulo(QString db, QString cod, int uds) {
   QSqlDatabase mdb = QSqlDatabase::database(db);
   QSqlQuery consulta(mdb);
 
-  // No sincronizar cambios realizados desde el proceso de venta (TPV)
-  // El guard RAII garantiza el reset de @skip_sync en todos los caminos.
-  SkipSyncGuard guard(db);
+  // NOTA: No se usa SkipSyncGuard aquí para que los cambios en la tabla 'lotes'
+  // provocados por ventas en el TPV disparen los triggers sync_lotes_* y
+  // encolen la variación de stock incrementalmente hacia stock_tiendas_nube.
 
   // Seleccionar únicamente lotes con existencias positivas (FIFO por fecha de caducidad)
   // para evitar seleccionar o mezclar lotes negativos pendientes de compensar.
@@ -747,58 +747,121 @@ bool baseDatos::modificarFotoArticulo(QString foto, QString dato) {
 }
 
 bool baseDatos::propagarCambioCodigoArticulo(QString oldCod, QString newCod) {
-  QSqlDatabase dbLocal = QSqlDatabase::database(conf->getConexionLocal());
+  oldCod = oldCod.trimmed();
+  newCod = newCod.trimmed();
+  if (oldCod.isEmpty() || newCod.isEmpty() || oldCod == newCod) {
+    return false;
+  }
+
+  const QString connLocal = conf ? conf->getConexionLocal() : "DB";
+  QSqlDatabase dbLocal = QSqlDatabase::database(connLocal);
   if (!dbLocal.transaction()) {
     qDebug() << "Error al iniciar transaccion para propagar cambio de codigo";
     return false;
   }
 
+  // Usar SkipSyncGuard durante la actualización masiva de tablas históricas para no
+  // saturar sync_cola; encolaremos explícitamente el artículo ganador y sync_unificaciones.
+  SkipSyncGuard guard(connLocal);
+
   QSqlQuery q(dbLocal);
 
-  // 1. Obtener la descripción actual del artículo antes de cambiarlo
+  // 1. Obtener la descripción y foto actuales del artículo antes de cambiarlo
   QString descripcion;
-  q.prepare("SELECT descripcion FROM articulos WHERE cod = ?");
+  QString fotoActual;
+  q.prepare("SELECT descripcion, foto FROM articulos WHERE cod = ?");
   q.addBindValue(oldCod);
   if (q.exec() && q.next()) {
     descripcion = q.value(0).toString();
-  } else {
-    qDebug() << "Atención: No se pudo obtener la descripción original para " << oldCod;
+    fotoActual = q.value(1).toString().trimmed();
+  }
+
+  // Comprobar si newCod ya existía como fila independiente en articulos
+  bool existeNewCod = false;
+  q.prepare("SELECT descripcion, foto FROM articulos WHERE cod = ?");
+  q.addBindValue(newCod);
+  if (q.exec() && q.next()) {
+    existeNewCod = true;
+    if (descripcion.isEmpty()) {
+      descripcion = q.value(0).toString();
+    }
+    if (fotoActual.isEmpty()) {
+      fotoActual = q.value(1).toString().trimmed();
+    }
   }
 
   // Desactivar temporalmente las restricciones de claves foráneas para poder modificar la PK
   q.exec("SET FOREIGN_KEY_CHECKS = 0;");
 
-  // Estructura de tablas y sus columnas que necesitan actualización
+  // Actualizar o fusionar la fila maestra en articulos
+  if (!existeNewCod) {
+    q.prepare("UPDATE articulos SET cod = ? WHERE cod = ?");
+    q.addBindValue(newCod);
+    q.addBindValue(oldCod);
+  } else {
+    q.prepare("DELETE FROM articulos WHERE cod = ?");
+    q.addBindValue(oldCod);
+  }
+  if (!q.exec()) {
+    qDebug() << "Error actualizando articulos en cambio de código:" << q.lastError().text();
+    q.exec("SET FOREIGN_KEY_CHECKS = 1;");
+    dbLocal.rollback();
+    return false;
+  }
+
+  // 2. Actualizar tablas dependientes conservando SIEMPRE la descripción histórica original
+  // en tickets, pedidos, entradas y salidas cerradas; solo se actualiza descripción en tablas *_tmp.
   struct Dependencia {
     QString tabla;
     QString colCod;
     QString colDesc;
+    bool tienePkSimple; // true si colCod es PK/UNIQUE y puede colisionar si newCod ya tenía fila
   };
 
   const QList<Dependencia> dependencias = {
-      {"articulos", "cod", ""}, // PK principal, se actualiza solo el código
-      {"lineasticket", "cod", "descripcion"},
-      {"lineaspedido", "cod", "descripcion"},
-      {"lineaspedido_tmp", "cod", "descripcion"},
-      {"encargos", "cod_articulo", ""},
-      {"precios_tienda", "cod_articulo", ""},
-      {"lotes", "ean", ""},
-      {"etiquetas", "cod", ""},
-      {"codaux", "cod", ""},
-      {"entradaGenero_tmp", "cod", "descripcion"},
-      {"salidaGenero_tmp", "cod", "descripcion"},
-      {"historico_stock", "ean", ""},
-      {"lineasticket_tmp", "cod", "descripcion"},
-      {"salidaGenero", "cod", "descripcion"}};
+      {"lineasticket", "cod", "", false},
+      {"lineaspedido", "cod", "", false},
+      {"lineaspedido_tmp", "cod", "descripcion", false},
+      {"encargos", "cod_articulo", "", false},
+      {"encargos_lineas", "cod_articulo", "", false},
+      {"precios_tienda", "cod_articulo", "", true},
+      {"lotes", "ean", "", false},
+      {"etiquetas", "cod", "", false},
+      {"codaux", "cod", "", false},
+      {"entradaGenero", "cod", "", false},
+      {"entradaGenero_tmp", "cod", "descripcion", false},
+      {"salidaGenero", "cod", "", false},
+      {"salidaGenero_tmp", "cod", "descripcion", false},
+      {"historico_stock", "ean", "", false},
+      {"historico_precios", "cod_articulo", "", false},
+      {"ia_embeddings", "cod", "", true},
+      {"lineasticket_tmp", "cod", "descripcion", false}};
 
+  const QStringList tablasExistentes = dbLocal.tables();
   for (const auto &dep : dependencias) {
-    if (dep.colDesc.isEmpty()) {
-      // Solo actualizar código (PK o FK simple)
+    if (!tablasExistentes.contains(dep.tabla, Qt::CaseInsensitive)) {
+      continue;
+    }
+
+    if (dep.tienePkSimple) {
+      // Evitar fallo por clave duplicada si tanto oldCod como newCod tenían registro
+      q.prepare(QString("UPDATE IGNORE %1 SET %2 = ? WHERE %2 = ?").arg(dep.tabla, dep.colCod));
+      q.addBindValue(newCod);
+      q.addBindValue(oldCod);
+      q.exec();
+      q.prepare(QString("DELETE FROM %1 WHERE %2 = ?").arg(dep.tabla, dep.colCod));
+      q.addBindValue(oldCod);
+      q.exec();
+      continue;
+    }
+
+    if (dep.colDesc.isEmpty() || descripcion.isEmpty()) {
+      // Conservar descripción histórica intacta: solo actualizar código
       q.prepare(QString("UPDATE %1 SET %2 = ? WHERE %2 = ?").arg(dep.tabla, dep.colCod));
       q.addBindValue(newCod);
       q.addBindValue(oldCod);
     } else {
-      // Actualizar código y descripción (historico desnormalizado)
+      // Tablas temporales de trabajo (*_tmp): actualizar código y descripción actual
       q.prepare(QString("UPDATE %1 SET %2 = ?, %3 = ? WHERE %2 = ?").arg(dep.tabla, dep.colCod, dep.colDesc));
       q.addBindValue(newCod);
       q.addBindValue(descripcion);
@@ -813,16 +876,108 @@ bool baseDatos::propagarCambioCodigoArticulo(QString oldCod, QString newCod) {
     }
   }
 
+  // 3. Si la imagen del artículo se llamaba <oldCod>.<ext>, renombrarla en disco y actualizar articulos.foto
+  QString nuevaFotoBD;
+  QString rutaVieja = !fotoActual.isEmpty() ? resolverRutaImagen(fotoActual) : QString();
+  if (rutaVieja.isEmpty() || !QFile::exists(rutaVieja)) {
+    const QString dirImg = devolverDirectorio("imagenes");
+    const QStringList exts = {"jpg", "png", "jpeg", "webp"};
+    for (const QString &ext : exts) {
+      const QString cand = QDir(dirImg).absoluteFilePath(oldCod + "." + ext);
+      if (QFile::exists(cand)) {
+        rutaVieja = cand;
+        break;
+      }
+    }
+  }
+  if (!rutaVieja.isEmpty() && QFile::exists(rutaVieja)) {
+    QFileInfo fi(rutaVieja);
+    if (fi.completeBaseName() == oldCod) {
+      const QString nuevoNombreArchivo = newCod + "." + fi.suffix();
+      const QString rutaNueva = fi.dir().absoluteFilePath(nuevoNombreArchivo);
+      if (!QFile::exists(rutaNueva)) {
+        QFile::rename(rutaVieja, rutaNueva);
+      }
+      if (QFile::exists(rutaNueva)) {
+        nuevaFotoBD = fotoActual.startsWith("imagenes/")
+                          ? ("imagenes/" + nuevoNombreArchivo)
+                          : nuevoNombreArchivo;
+        q.prepare("UPDATE articulos SET foto = ? WHERE cod = ?");
+        q.addBindValue(nuevaFotoBD);
+        q.addBindValue(newCod);
+        q.exec();
+      }
+    }
+  }
+
+  // 4. Encolar la subida del nuevo código y registrar la unificación (oldCod -> newCod) para todas las tiendas
+  if (tablasExistentes.contains("sync_cola", Qt::CaseInsensitive)) {
+    q.prepare("INSERT INTO sync_cola (tabla, id_registro, accion) VALUES ('articulos', ?, 'UPDATE')");
+    q.addBindValue(newCod);
+    q.exec();
+  }
+  if (tablasExistentes.contains("sync_unificaciones", Qt::CaseInsensitive)) {
+    q.prepare("INSERT INTO sync_unificaciones (tabla, id_perdedor, id_ganador, subido) "
+              "VALUES ('articulos', ?, ?, 0) "
+              "ON DUPLICATE KEY UPDATE id_ganador = VALUES(id_ganador), subido = 0, fecha = CURRENT_TIMESTAMP");
+    q.addBindValue(oldCod);
+    q.addBindValue(newCod);
+    q.exec();
+  }
+
   q.exec("SET FOREIGN_KEY_CHECKS = 1;");
 
-  if (dbLocal.commit()) {
-    qDebug() << "Cambio de codigo y descripcion propagado de" << oldCod << "a" << newCod;
-    return true;
-  } else {
+  if (!dbLocal.commit()) {
     qDebug() << "Error al hacer commit del cambio de codigo";
     dbLocal.rollback();
     return false;
   }
+
+  // 5. Si la conexión con la Nube está abierta, propagar inmediatamente a las tablas *_nube
+  if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
+      QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen()) {
+    QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+    QSqlQuery qN(dbNube);
+    bool existeNewEnNube = false;
+    qN.prepare("SELECT COUNT(*) FROM articulos WHERE cod = ?");
+    qN.addBindValue(newCod);
+    if (qN.exec() && qN.next() && qN.value(0).toInt() > 0) {
+      existeNewEnNube = true;
+    }
+    if (!existeNewEnNube) {
+      qN.prepare("UPDATE articulos SET cod = ? WHERE cod = ?");
+      qN.addBindValue(newCod);
+      qN.addBindValue(oldCod);
+      qN.exec();
+    } else {
+      qN.prepare("DELETE FROM articulos WHERE cod = ?");
+      qN.addBindValue(oldCod);
+      qN.exec();
+    }
+    if (!nuevaFotoBD.isEmpty()) {
+      qN.prepare("UPDATE articulos SET foto = ? WHERE cod = ?");
+      qN.addBindValue(nuevaFotoBD);
+      qN.addBindValue(newCod);
+      qN.exec();
+    }
+
+    const QList<QPair<QString, QString>> tablasNube = {
+        {"lineasticket_nube", "cod"},
+        {"lineaspedido_nube", "cod"},
+        {"salidas_nube", "cod"},
+        {"stock_tiendas_nube", "cod"},
+        {"historico_stock_nube", "ean"},
+        {"codaux", "cod"}};
+    for (const auto &par : tablasNube) {
+      qN.prepare(QString("UPDATE %1 SET %2 = ? WHERE %2 = ?").arg(par.first, par.second));
+      qN.addBindValue(newCod);
+      qN.addBindValue(oldCod);
+      qN.exec();
+    }
+  }
+
+  qDebug() << "Cambio de codigo propagado con exito de" << oldCod << "a" << newCod;
+  return true;
 }
 
 bool baseDatos::existeArticuloEnNube(QString cod) {
@@ -861,14 +1016,14 @@ bool baseDatos::actualizarArticuloDesdeRecord(QString cod, const QSqlRecord &rec
 
   // Campos a sincronizar desde la nube al local (ignorando stock)
   q.prepare("UPDATE articulos SET descripcion = ?, pvp = ?, iva = ?, familia = ?, "
-            "fabricante = ?, precio_venta = ? WHERE cod = ?");
+            "fabricante = ?, precio_compra = ? WHERE cod = ?");
 
   q.addBindValue(record.value("descripcion"));
   q.addBindValue(record.value("pvp"));
   q.addBindValue(record.value("iva"));
   q.addBindValue(record.value("familia"));
   q.addBindValue(record.value("fabricante"));
-  q.addBindValue(record.value("precio_venta"));
+  q.addBindValue(record.value("precio_compra"));
   q.addBindValue(cod);
 
   if (!q.exec()) {
@@ -1248,15 +1403,15 @@ bool baseDatos::modificarTienda(QStringList datos) {
   consulta.bindValue(13, datos.at(14)); // ssl_ca
   consulta.bindValue(14, datos.at(0));  // id
   if (consulta.exec()) {
-    // Si se marcó como local, asegurar que ninguna otra tienda quede como local
-    if (datos.at(10) == "1") {
+    // Si se marcó como local (índice 11), asegurar que ninguna otra tienda quede como local
+    if (datos.at(11) == "1") {
       QSqlQuery qReset(QSqlDatabase::database(conf->getConexionLocal()));
       qReset.prepare("UPDATE tiendas SET local = 0 WHERE id != ?");
       qReset.bindValue(0, datos.at(0));
       qReset.exec();
     }
-    // Si se marcó como master, asegurar que ninguna otra tienda quede como master
-    if (datos.at(9) == "1") {
+    // Si se marcó como master (índice 10), asegurar que ninguna otra tienda quede como master
+    if (datos.at(10) == "1") {
       QSqlQuery qResetM(QSqlDatabase::database(conf->getConexionLocal()));
       qResetM.prepare("UPDATE tiendas SET master = 0 WHERE id != ?");
       qResetM.bindValue(0, datos.at(0));
@@ -1943,18 +2098,49 @@ QStringList baseDatos::listadoPrestamistas() {
 QStringList baseDatos::datosFactura(QSqlDatabase db, QString nFactura) {
   QStringList datos;
   datos.clear();
+
+  // Consultar primero en la tabla de facturas
   QSqlQuery consulta(db);
-  consulta.prepare("SELECT * FROM facturas WHERE nFactura = ?");
+  consulta.prepare("SELECT nFactura, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS fecha_str, "
+                   "idProveedor, totalBase, totalIva, totalRe, total, "
+                   "DATE_FORMAT(vencimiento, '%Y-%m-%d') AS vencimiento_str, pagada, notas "
+                   "FROM facturas WHERE nFactura = ?");
   consulta.bindValue(0, nFactura);
-  if (!consulta.exec()) {
-    datos.append("ERROR");
+  if (consulta.exec() && consulta.next()) {
+    datos << consulta.value("nFactura").toString();
+    datos << consulta.value("fecha_str").toString();
+    datos << nombreProveedor(consulta.value("idProveedor").toString(), conf ? conf->getConexionLocal() : "DB");
+    datos << QString::number(consulta.value("totalBase").toDouble(), 'f', 2);
+    datos << QString::number(consulta.value("totalIva").toDouble(), 'f', 2);
+    datos << QString::number(consulta.value("totalRe").toDouble(), 'f', 2);
+    datos << QString::number(consulta.value("total").toDouble(), 'f', 2);
+    datos << consulta.value("vencimiento_str").toString();
+    datos << consulta.value("pagada").toString();
+    datos << consulta.value("notas").toString();
     return datos;
   }
-  consulta.first();
-  QSqlRecord resultado = consulta.record();
-  for (int i = 1; i < resultado.count(); i++) {
-    datos << resultado.value(i).toString();
+
+  // Si no se encuentra en facturas, buscar en albaranes
+  QSqlQuery consultaAlb(db);
+  consultaAlb.prepare("SELECT nFactura, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS fecha_str, "
+                      "idProveedor, totalBase, totalIva, totalRe, total, "
+                      "facturada, idFactura, notas "
+                      "FROM albaranes WHERE nFactura = ?");
+  consultaAlb.bindValue(0, nFactura);
+  if (consultaAlb.exec() && consultaAlb.next()) {
+    datos << consultaAlb.value("nFactura").toString();
+    datos << consultaAlb.value("fecha_str").toString();
+    datos << nombreProveedor(consultaAlb.value("idProveedor").toString(), conf ? conf->getConexionLocal() : "DB");
+    datos << QString::number(consultaAlb.value("totalBase").toDouble(), 'f', 2);
+    datos << QString::number(consultaAlb.value("totalIva").toDouble(), 'f', 2);
+    datos << QString::number(consultaAlb.value("totalRe").toDouble(), 'f', 2);
+    datos << QString::number(consultaAlb.value("total").toDouble(), 'f', 2);
+    datos << consultaAlb.value("facturada").toString();
+    datos << consultaAlb.value("idFactura").toString();
+    datos << consultaAlb.value("notas").toString();
+    return datos;
   }
+
   return datos;
 }
 
@@ -2186,36 +2372,41 @@ bool baseDatos::cambiarProveedorFactura(QString base, QString nDoc, QString idPr
 
   db.commit();
 
-  // 6. Actualizar inmediatamente en la nube si está conectada
+  // 6. Actualizar inmediatamente en la nube si está conectada (filtrando por id_tienda local)
   if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
       QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen()) {
     QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
-    
+    int idTiendaLocal = conf ? conf->getIdTienda() : 1;
+
     QSqlQuery qPedNube(dbNube);
     if (!idProveedorViejo.isEmpty()) {
-      qPedNube.prepare("UPDATE pedidos_nube SET idProveedor = ? WHERE (npedido = ? OR nFactura = ?) AND idProveedor = ?");
+      qPedNube.prepare("UPDATE pedidos_nube SET idProveedor = ? WHERE id_tienda = ? AND (npedido = ? OR nFactura = ?) AND idProveedor = ?");
       qPedNube.bindValue(0, idProveedorNuevo);
-      qPedNube.bindValue(1, nDoc);
+      qPedNube.bindValue(1, idTiendaLocal);
       qPedNube.bindValue(2, nDoc);
-      qPedNube.bindValue(3, idProveedorViejo);
+      qPedNube.bindValue(3, nDoc);
+      qPedNube.bindValue(4, idProveedorViejo);
     } else {
-      qPedNube.prepare("UPDATE pedidos_nube SET idProveedor = ? WHERE (npedido = ? OR nFactura = ?)");
+      qPedNube.prepare("UPDATE pedidos_nube SET idProveedor = ? WHERE id_tienda = ? AND (npedido = ? OR nFactura = ?)");
       qPedNube.bindValue(0, idProveedorNuevo);
-      qPedNube.bindValue(1, nDoc);
+      qPedNube.bindValue(1, idTiendaLocal);
       qPedNube.bindValue(2, nDoc);
+      qPedNube.bindValue(3, nDoc);
     }
     qPedNube.exec();
 
     QSqlQuery qLinNube(dbNube);
     if (!idProveedorViejo.isEmpty()) {
-      qLinNube.prepare("UPDATE lineaspedido_nube SET idProveedor = ? WHERE nDocumento = ? AND idProveedor = ?");
+      qLinNube.prepare("UPDATE lineaspedido_nube SET idProveedor = ? WHERE id_tienda = ? AND nDocumento = ? AND idProveedor = ?");
       qLinNube.bindValue(0, idProveedorNuevo);
-      qLinNube.bindValue(1, nDoc);
-      qLinNube.bindValue(2, idProveedorViejo);
+      qLinNube.bindValue(1, idTiendaLocal);
+      qLinNube.bindValue(2, nDoc);
+      qLinNube.bindValue(3, idProveedorViejo);
     } else {
-      qLinNube.prepare("UPDATE lineaspedido_nube SET idProveedor = ? WHERE nDocumento = ?");
+      qLinNube.prepare("UPDATE lineaspedido_nube SET idProveedor = ? WHERE id_tienda = ? AND nDocumento = ?");
       qLinNube.bindValue(0, idProveedorNuevo);
-      qLinNube.bindValue(1, nDoc);
+      qLinNube.bindValue(1, idTiendaLocal);
+      qLinNube.bindValue(2, nDoc);
     }
     qLinNube.exec();
   }
@@ -2339,23 +2530,30 @@ bool baseDatos::convertirFacturaAAlbaran(QString base, const QString &nFactura, 
 
     db.commit();
 
-    // 8. Actualizar base de datos de la nube si está configurada y conectada
+    // 8. Actualizar base de datos de la nube si está configurada y conectada (filtrando por id_tienda)
     if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
         QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen()) {
         QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+        int idTiendaLocal = conf ? conf->getIdTienda() : 1;
+
         QSqlQuery qPedNube(dbNube);
-        qPedNube.prepare("UPDATE pedidos_nube SET nDocumento = ? WHERE nDocumento = ? AND idProveedor = ?");
+        qPedNube.prepare("UPDATE pedidos_nube SET npedido = ?, nFactura = '0' "
+                         "WHERE id_tienda = ? AND (npedido = ? OR nFactura = ?) AND idProveedor = ?");
         qPedNube.bindValue(0, nuevoNDoc);
-        qPedNube.bindValue(1, nFactura);
-        qPedNube.bindValue(2, idProveedor);
+        qPedNube.bindValue(1, idTiendaLocal);
+        qPedNube.bindValue(2, nFactura);
+        qPedNube.bindValue(3, nFactura);
+        qPedNube.bindValue(4, idProveedor);
         qPedNube.exec();
 
         if (nuevoNDoc != nFactura) {
             QSqlQuery qLinNube(dbNube);
-            qLinNube.prepare("UPDATE lineaspedido_nube SET nDocumento = ? WHERE nDocumento = ? AND idProveedor = ?");
+            qLinNube.prepare("UPDATE lineaspedido_nube SET nDocumento = ? "
+                             "WHERE id_tienda = ? AND nDocumento = ? AND idProveedor = ?");
             qLinNube.bindValue(0, nuevoNDoc);
-            qLinNube.bindValue(1, nFactura);
-            qLinNube.bindValue(2, idProveedor);
+            qLinNube.bindValue(1, idTiendaLocal);
+            qLinNube.bindValue(2, nFactura);
+            qLinNube.bindValue(3, idProveedor);
             qLinNube.exec();
         }
     }
@@ -2478,23 +2676,31 @@ bool baseDatos::convertirAlbaranAFactura(QString base, const QString &nAlbaran, 
 
     db.commit();
 
-    // 7. Actualizar base de datos de la nube si está configurada y conectada
+    // 7. Actualizar base de datos de la nube si está configurada y conectada (filtrando por id_tienda)
     if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
         QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen()) {
         QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+        int idTiendaLocal = conf ? conf->getIdTienda() : 1;
+
         QSqlQuery qPedNube(dbNube);
-        qPedNube.prepare("UPDATE pedidos_nube SET nDocumento = ? WHERE nDocumento = ? AND idProveedor = ?");
+        qPedNube.prepare("UPDATE pedidos_nube SET npedido = ?, nFactura = ? "
+                         "WHERE id_tienda = ? AND (npedido = ? OR nFactura = ?) AND idProveedor = ?");
         qPedNube.bindValue(0, nuevoNDoc);
-        qPedNube.bindValue(1, nAlbaran);
-        qPedNube.bindValue(2, idProveedor);
+        qPedNube.bindValue(1, nuevoNDoc);
+        qPedNube.bindValue(2, idTiendaLocal);
+        qPedNube.bindValue(3, nAlbaran);
+        qPedNube.bindValue(4, nAlbaran);
+        qPedNube.bindValue(5, idProveedor);
         qPedNube.exec();
 
         if (nuevoNDoc != nAlbaran) {
             QSqlQuery qLinNube(dbNube);
-            qLinNube.prepare("UPDATE lineaspedido_nube SET nDocumento = ? WHERE nDocumento = ? AND idProveedor = ?");
+            qLinNube.prepare("UPDATE lineaspedido_nube SET nDocumento = ? "
+                             "WHERE id_tienda = ? AND nDocumento = ? AND idProveedor = ?");
             qLinNube.bindValue(0, nuevoNDoc);
-            qLinNube.bindValue(1, nAlbaran);
-            qLinNube.bindValue(2, idProveedor);
+            qLinNube.bindValue(1, idTiendaLocal);
+            qLinNube.bindValue(2, nAlbaran);
+            qLinNube.bindValue(3, idProveedor);
             qLinNube.exec();
         }
     }
@@ -2505,6 +2711,39 @@ bool baseDatos::convertirAlbaranAFactura(QString base, const QString &nAlbaran, 
                     .arg(nAlbaran, nuevoNDoc, idProveedor));
 
     return true;
+}
+
+/**
+ * @brief Reconcilia automáticamente cualquier albarán o factura que resida en 'pedidos'
+ *        pero falte en las tablas 'albaranes' o 'facturas' debido a errores históricos o migraciones.
+ * @param base Nombre de la conexión a la base de datos local.
+ */
+void baseDatos::reconciliarAlbaranesYFacturas(QString base) {
+    QSqlDatabase db = QSqlDatabase::database(base);
+    if (!db.isOpen()) return;
+
+    QSqlQuery q(db);
+    // 1. Reconciliar albaranes (pedidos con nFactura vacío o '0' que falten en albaranes)
+    q.exec("INSERT INTO albaranes (nFactura, fechaFactura, idProveedor, totalBase, totalIva, totalRe, total, facturada, idFactura, notas) "
+           "SELECT p.npedido, p.fechaPedido, p.idProveedor, p.totalbase, p.totaliva, p.totalre, p.total, "
+           "CASE WHEN p.nFactura IS NOT NULL AND p.nFactura != '' AND p.nFactura != '0' THEN 1 ELSE 0 END, "
+           "CASE WHEN p.nFactura IS NOT NULL AND p.nFactura != '' AND p.nFactura != '0' THEN p.nFactura ELSE '' END, "
+           "p.notas "
+           "FROM pedidos p "
+           "WHERE (p.nFactura = '0' OR p.nFactura = '' OR p.nFactura IS NULL) "
+           "AND NOT EXISTS ( "
+           "    SELECT 1 FROM albaranes a WHERE a.nFactura = p.npedido AND a.idProveedor = p.idProveedor "
+           ")");
+
+    // 2. Reconciliar facturas (pedidos con nFactura válida que falten en facturas)
+    q.exec("INSERT INTO facturas (nFactura, fechaFactura, idProveedor, totalBase, totalIva, totalRe, total, vencimiento, pagada, notas) "
+           "SELECT p.npedido, p.fechaPedido, p.idProveedor, p.totalbase, p.totaliva, p.totalre, p.total, "
+           "p.fechaPedido, 0, p.notas "
+           "FROM pedidos p "
+           "WHERE p.nFactura IS NOT NULL AND p.nFactura != '' AND p.nFactura != '0' "
+           "AND NOT EXISTS ( "
+           "    SELECT 1 FROM facturas f WHERE f.nFactura = p.npedido AND f.idProveedor = p.idProveedor "
+           ")");
 }
 
 bool baseDatos::pasarLineaPedidoAHistorico(QString base, QStringList datos) {
@@ -2805,7 +3044,8 @@ bool baseDatos::enviarArqueoGoogleSheets(const QStringList &datos,
  */
 bool baseDatos::enviarArqueoPorIdGoogleSheets(int idArqueo, QString base, QObject *parent) {
   QSqlQuery consulta(QSqlDatabase::database(base));
-  consulta.prepare("SELECT DATE_FORMAT(fecha, '%Y-%m-%d'), hora, vefectivo, vtarjeta, entradas, efectivo, descuadre, efectivoContado, usuario FROM arqueos WHERE id = ?");
+  consulta.prepare("SELECT DATE_FORMAT(fecha, '%Y-%m-%d'), hora, ventasEfectivo, ventasTarjeta, "
+                   "entradas, efectivoReal, descuadre, efectivoContado, usuario FROM arqueos WHERE id = ?");
   consulta.bindValue(0, idArqueo);
   if (consulta.exec() && consulta.next()) {
     QStringList datos;
@@ -2926,6 +3166,47 @@ int baseDatos::nAnticiposNoEfectivoDesdeUltimoArqueo(QString fechaI, QString hor
   }
 
   return nIngresos - nDevoluciones;
+}
+
+/**
+ * @brief Suma el total neto de anticipos en encargos abonados o devueltos en EFECTIVO desde el último arqueo.
+ */
+double baseDatos::anticiposEfectivoDesdeUltimoArqueo(QString fechaI, QString horaI, QString base) {
+  QString fechaHoraUltimoArqueo = fechaI + " " + horaI;
+  QSqlQuery consultaIngresos(QSqlDatabase::database(base));
+
+  // 1. Suma de ingresos por anticipos en efectivo registrados desde el último arqueo
+  consultaIngresos.prepare(
+      "SELECT SUM(e.anticipo) "
+      "FROM encargos e "
+      "LEFT JOIN fpago f ON (e.forma_pago = f.tipo OR e.forma_pago = CAST(f.id AS CHAR)) "
+      "WHERE e.fecha_encargo >= ? AND e.anticipo > 0 AND "
+      "(f.efectivo = 1 OR (f.efectivo IS NULL AND (LOWER(e.forma_pago) LIKE '%efectivo%' OR LOWER(e.forma_pago) LIKE '%contado%' OR TRIM(COALESCE(e.forma_pago, '')) = '')))"
+  );
+  consultaIngresos.bindValue(0, fechaHoraUltimoArqueo);
+
+  double ingresos = 0.0;
+  if (consultaIngresos.exec() && consultaIngresos.first()) {
+    ingresos = consultaIngresos.value(0).toDouble();
+  }
+
+  // 2. Suma de devoluciones de anticipos mediante efectivo realizadas desde el último arqueo
+  QSqlQuery consultaDevoluciones(QSqlDatabase::database(base));
+  consultaDevoluciones.prepare(
+      "SELECT SUM(e.dev_anticipo) "
+      "FROM encargos e "
+      "LEFT JOIN fpago f ON (e.dev_forma_pago = f.tipo OR e.dev_forma_pago = CAST(f.id AS CHAR)) "
+      "WHERE e.dev_fecha >= ? AND e.dev_anticipo > 0 AND "
+      "(f.efectivo = 1 OR (f.efectivo IS NULL AND (LOWER(e.dev_forma_pago) LIKE '%efectivo%' OR LOWER(e.dev_forma_pago) LIKE '%contado%' OR TRIM(COALESCE(e.dev_forma_pago, '')) = '')))"
+  );
+  consultaDevoluciones.bindValue(0, fechaHoraUltimoArqueo);
+
+  double devoluciones = 0.0;
+  if (consultaDevoluciones.exec() && consultaDevoluciones.first()) {
+    devoluciones = consultaDevoluciones.value(0).toDouble();
+  }
+
+  return ingresos - devoluciones;
 }
 
 QSqlQuery baseDatos::devolverTablaCompleta(QString base, QString nombreTabla) {
@@ -3132,14 +3413,45 @@ void baseDatos::disminuirLote(QString cod, QString fecha, int uds) {
 
 void baseDatos::crearLote(QString base, QString ean, QString lote,
                           QString fecha, QString uds) {
-  QSqlQuery consulta(QSqlDatabase::database(base));
+  double cantidadNueva = uds.toDouble();
+  if (qFuzzyIsNull(cantidadNueva)) {
+    return;
+  }
+  QString fechaLimpia = fecha.trimmed().isEmpty() ? "2000-01-01" : fecha.trimmed();
+  QString loteLimpio = lote.trimmed();
+
+  QSqlDatabase db = QSqlDatabase::database(base);
+  QSqlQuery qExist(db);
+  // Unificar al insertar si ya existe un lote con el mismo (ean, lote, fecha)
+  qExist.prepare("SELECT id, cantidad FROM lotes WHERE ean = ? AND COALESCE(lote, '') = ? AND fecha = ? ORDER BY id ASC LIMIT 1");
+  qExist.bindValue(0, ean);
+  qExist.bindValue(1, loteLimpio);
+  qExist.bindValue(2, fechaLimpia);
+  if (qExist.exec() && qExist.next()) {
+    int idExist = qExist.value(0).toInt();
+    double cantTotal = qExist.value(1).toDouble() + cantidadNueva;
+    QSqlQuery qUp(db);
+    if (qFuzzyIsNull(cantTotal)) {
+      qUp.prepare("DELETE FROM lotes WHERE id = ?");
+      qUp.bindValue(0, idExist);
+    } else {
+      qUp.prepare("UPDATE lotes SET cantidad = ? WHERE id = ?");
+      qUp.bindValue(0, cantTotal);
+      qUp.bindValue(1, idExist);
+    }
+    qUp.exec();
+    return;
+  }
+
+  QSqlQuery consulta(db);
   consulta.prepare("INSERT INTO lotes VALUES (NULL,?,?,?,?)");
   consulta.bindValue(0, ean);
-  consulta.bindValue(1, lote);
-  consulta.bindValue(2, fecha);
-  consulta.bindValue(3, uds);
-  consulta.exec();
-  qDebug() << consulta.lastError().text();
+  consulta.bindValue(1, loteLimpio);
+  consulta.bindValue(2, fechaLimpia);
+  consulta.bindValue(3, cantidadNueva);
+  if (!consulta.exec()) {
+    qDebug() << consulta.lastError().text();
+  }
 }
 
 int baseDatos::compensarStockNegativo(QString base, QString cod, int udsPositivas) {
@@ -3184,14 +3496,15 @@ int baseDatos::compensarStockNegativo(QString base, QString cod, int udsPositiva
 }
 
 QSqlQuery baseDatos::lotesProducto(QString cod, QString nombreConnexion) {
-  // Devuelve los diferentes lotes de un producto.
-  // Usamos DATE_FORMAT para que la fecha llegue como QString "yyyy-MM-dd" y no
-  // como QDate, evitando que Qt 6 la convierta con el locale del sistema al
-  // llamar a toString() sin formato explícito.
-  // Sumamos las cantidades por fecha para no ocultar unidades si existen dos números de lote con igual caducidad.
+  // Devuelve los lotes reales de un producto agrupando únicamente cuando coinciden
+  // tanto el código de lote como la fecha de caducidad (sin ocultar lotes distintos con igual fecha).
+  // Usamos DATE_FORMAT para que la fecha llegue como QString "yyyy-MM-dd".
   QSqlQuery consulta(QSqlDatabase::database(nombreConnexion));
-  consulta.prepare("SELECT id, ean, lote, DATE_FORMAT(fecha,'%Y-%m-%d') AS fecha, SUM(cantidad) AS cantidad "
-                   "FROM lotes WHERE ean = ? AND cantidad != 0 GROUP BY fecha HAVING SUM(cantidad) != 0");
+  consulta.prepare("SELECT MIN(id) AS id, ean, COALESCE(lote, '') AS lote, "
+                   "DATE_FORMAT(fecha,'%Y-%m-%d') AS fecha, SUM(cantidad) AS cantidad "
+                   "FROM lotes WHERE ean = ? AND cantidad != 0 "
+                   "GROUP BY ean, COALESCE(lote, ''), fecha "
+                   "HAVING SUM(cantidad) != 0 ORDER BY fecha ASC, id ASC");
   consulta.bindValue(0, cod);
   if (!consulta.exec()) {
     qDebug() << consulta.lastError();
@@ -3423,7 +3736,7 @@ QString baseDatos::devolverDirectorio(QString tipo) {
   // Valores predeterminados si no está configurado en la base de datos
   if (dir.isEmpty()) {
     if (tipo == "imagenes") {
-      dir = "./imagenes";
+      dir = QDir("/opt/tienda/imagenes").exists() ? "/opt/tienda/imagenes" : "./imagenes";
     } else if (tipo == "documentos") {
       dir = "./documentos";
     } else if (tipo == "cseg") {
@@ -3491,10 +3804,16 @@ QString baseDatos::resolverRutaImagen(QString nombreFoto) {
 QString baseDatos::nombreConexionMaster() {
   QString conn = (conf && !conf->getConexionLocal().isEmpty()) ? conf->getConexionLocal() : "DB";
   QSqlQuery consulta(QSqlDatabase::database(conn));
-  if (consulta.exec("SELECT nombre FROM tiendas WHERE master = 1 OR master = '1' LIMIT 1") && consulta.next()) {
-    return consulta.value(0).toString().trimmed();
+  if (consulta.exec("SELECT nombre, local FROM tiendas WHERE master = 1 OR master = '1' LIMIT 1") && consulta.next()) {
+    QString nombre = consulta.value(0).toString().trimmed();
+    bool esLocal = (consulta.value(1).toInt() == 1);
+    // Si la tienda master es la propia tienda local, su conexión activa en Qt es conn ("DB")
+    if (esLocal && !QSqlDatabase::contains(nombre)) {
+      return conn;
+    }
+    return nombre;
   }
-  return "";
+  return conn;
 }
 
 QString baseDatos::nombreConexionLocal() {
@@ -4149,13 +4468,17 @@ QSqlQuery baseDatos::estadisticasTopArticulosRentables(const QString &db,
 
 QSqlQuery baseDatos::estadisticasArticulosSinMovimiento(const QString &db,
                                                         int diasSinVenta) {
-  // Devuelve los artículos que no se han vendido en los últimos X días o nunca
+  // Devuelve los artículos que no se han vendido en los últimos X días o nunca,
+  // calculando el stock real consolidado desde la tabla de lotes
   QSqlQuery query(QSqlDatabase::database(db));
-  query.prepare("SELECT cod, descripcion, stock, ultima_venta "
-                "FROM articulos "
-                "WHERE ultima_venta IS NULL OR DATEDIFF(CURRENT_DATE(), "
-                "ultima_venta) >= :dias "
-                "ORDER BY ultima_venta ASC, stock DESC");
+  query.prepare("SELECT a.cod, a.descripcion, "
+                "COALESCE(SUM(l.cantidad), 0) AS stock, a.ultima_venta "
+                "FROM articulos a "
+                "LEFT JOIN lotes l ON a.cod = l.ean "
+                "WHERE a.ultima_venta IS NULL OR DATEDIFF(CURRENT_DATE(), "
+                "a.ultima_venta) >= :dias "
+                "GROUP BY a.cod, a.descripcion, a.ultima_venta "
+                "ORDER BY a.ultima_venta ASC, stock DESC");
   query.bindValue(":dias", diasSinVenta);
   query.exec();
   if (query.lastError().isValid())
@@ -4195,7 +4518,7 @@ QSqlQuery baseDatos::estadisticasMejoresClientes(const QString &db,
     sql = QString("SELECT c.nif, CONCAT(c.nombre, ' ', c.apellidos) AS "
                   "nombre_completo, SUM(t.total) AS total_compras "
                   "FROM tickets t JOIN clientes c ON t.cliente = c.idCliente "
-                  "WHERE t.fecha BETWEEN :desde AND :hasta AND t.cliente != 0 "
+                  "WHERE t.fecha BETWEEN :desde AND :hasta AND t.cliente > 1 "
                   "AND t.cliente IS NOT NULL "
                   "GROUP BY c.idCliente ORDER BY total_compras DESC LIMIT %1")
               .arg(limite);
@@ -4317,9 +4640,10 @@ int baseDatos::estadisticasClientesActivos(const QString &db,
     query.bindValue(":desde2", desde.toString("yyyy-MM-dd"));
     query.bindValue(":hasta2", hasta.toString("yyyy-MM-dd"));
   } else {
+    // Excluimos el idCliente = 1 (Cliente contado) para contabilizar solo clientes identificados
     query.prepare(
         "SELECT COUNT(DISTINCT cliente) FROM tickets WHERE fecha BETWEEN "
-        ":desde AND :hasta AND cliente IS NOT NULL AND cliente > 0");
+        ":desde AND :hasta AND cliente IS NOT NULL AND cliente > 1");
     query.bindValue(":desde", desde.toString("yyyy-MM-dd"));
     query.bindValue(":hasta", hasta.toString("yyyy-MM-dd"));
   }
@@ -4337,11 +4661,9 @@ double baseDatos::estadisticasTotalCompras(const QString &db,
                                            const QDate &desde,
                                            const QDate &hasta) {
   QSqlQuery query(QSqlDatabase::database(db));
-  // Asumiendo que albaranes tiene total o algo similar. Usamos
-  // base_datos.sumarBasesPedido Si la tabla facturas o pedidos tiene el total,
-  // lo sumaremos de ahí. Verifiquemos si existe 'total' en albaranes o facturas
-  query.prepare("SELECT COALESCE(SUM(total), 0) FROM facturas WHERE "
-                "fechaFactura BETWEEN :desde AND :hasta");
+  // Contabilizar todas las compras recibidas (facturas y albaranes sin facturar) desde pedidos
+  query.prepare("SELECT COALESCE(SUM(total), 0) FROM pedidos WHERE "
+                "fechaPedido BETWEEN :desde AND :hasta");
   query.bindValue(":desde", desde.toString("yyyy-MM-dd"));
   query.bindValue(":hasta", hasta.toString("yyyy-MM-dd"));
   if (query.exec() && query.first()) {
@@ -4431,14 +4753,9 @@ double baseDatos::estadisticasTotalVentasNube(const QDate &desde, const QDate &h
   }
   QSqlQuery query(db);
   if (idTienda > 0) {
-    if (idTienda == 1) {
-      query.prepare("SELECT COALESCE(SUM(total), 0) FROM tickets_nube "
-                    "WHERE fecha BETWEEN :desde AND :hasta AND id_tienda IN (0, 1)");
-    } else {
-      query.prepare("SELECT COALESCE(SUM(total), 0) FROM tickets_nube "
-                    "WHERE fecha BETWEEN :desde AND :hasta AND id_tienda = :idTienda");
-      query.bindValue(":idTienda", idTienda);
-    }
+    query.prepare("SELECT COALESCE(SUM(total), 0) FROM tickets_nube "
+                  "WHERE fecha BETWEEN :desde AND :hasta AND id_tienda = :idTienda");
+    query.bindValue(":idTienda", idTienda);
   } else {
     query.prepare("SELECT COALESCE(SUM(total), 0) FROM tickets_nube "
                   "WHERE fecha BETWEEN :desde AND :hasta");
@@ -4468,14 +4785,9 @@ int baseDatos::estadisticasNumeroTicketsNube(const QDate &desde, const QDate &ha
   }
   QSqlQuery query(db);
   if (idTienda > 0) {
-    if (idTienda == 1) {
-      query.prepare("SELECT COUNT(*) FROM tickets_nube "
-                    "WHERE fecha BETWEEN :desde AND :hasta AND id_tienda IN (0, 1)");
-    } else {
-      query.prepare("SELECT COUNT(*) FROM tickets_nube "
-                    "WHERE fecha BETWEEN :desde AND :hasta AND id_tienda = :idTienda");
-      query.bindValue(":idTienda", idTienda);
-    }
+    query.prepare("SELECT COUNT(*) FROM tickets_nube "
+                  "WHERE fecha BETWEEN :desde AND :hasta AND id_tienda = :idTienda");
+    query.bindValue(":idTienda", idTienda);
   } else {
     query.prepare("SELECT COUNT(*) FROM tickets_nube "
                   "WHERE fecha BETWEEN :desde AND :hasta");
@@ -4505,14 +4817,9 @@ double baseDatos::estadisticasTotalComprasNube(const QDate &desde, const QDate &
   }
   QSqlQuery query(db);
   if (idTienda > 0) {
-    if (idTienda == 1) {
-      query.prepare("SELECT COALESCE(SUM(total), 0) FROM pedidos_nube "
-                    "WHERE fechaPedido BETWEEN :desde AND :hasta AND id_tienda IN (0, 1)");
-    } else {
-      query.prepare("SELECT COALESCE(SUM(total), 0) FROM pedidos_nube "
-                    "WHERE fechaPedido BETWEEN :desde AND :hasta AND id_tienda = :idTienda");
-      query.bindValue(":idTienda", idTienda);
-    }
+    query.prepare("SELECT COALESCE(SUM(total), 0) FROM pedidos_nube "
+                  "WHERE fechaPedido BETWEEN :desde AND :hasta AND id_tienda = :idTienda");
+    query.bindValue(":idTienda", idTienda);
   } else {
     query.prepare("SELECT COALESCE(SUM(total), 0) FROM pedidos_nube "
                   "WHERE fechaPedido BETWEEN :desde AND :hasta");
@@ -4542,16 +4849,10 @@ int baseDatos::estadisticasClientesActivosNube(const QDate &desde, const QDate &
   }
   QSqlQuery query(db);
   if (idTienda > 0) {
-    if (idTienda == 1) {
-      query.prepare("SELECT COUNT(DISTINCT cliente) FROM tickets_nube "
-                    "WHERE fecha BETWEEN :desde AND :hasta AND cliente IS NOT NULL AND cliente > 1 "
-                    "AND id_tienda IN (0, 1)");
-    } else {
-      query.prepare("SELECT COUNT(DISTINCT cliente) FROM tickets_nube "
-                    "WHERE fecha BETWEEN :desde AND :hasta AND cliente IS NOT NULL AND cliente > 1 "
-                    "AND id_tienda = :idTienda");
-      query.bindValue(":idTienda", idTienda);
-    }
+    query.prepare("SELECT COUNT(DISTINCT cliente) FROM tickets_nube "
+                  "WHERE fecha BETWEEN :desde AND :hasta AND cliente IS NOT NULL AND cliente > 1 "
+                  "AND id_tienda = :idTienda");
+    query.bindValue(":idTienda", idTienda);
   } else {
     query.prepare("SELECT COUNT(DISTINCT cliente) FROM tickets_nube "
                   "WHERE fecha BETWEEN :desde AND :hasta AND cliente IS NOT NULL AND cliente > 1");
@@ -4579,12 +4880,8 @@ int baseDatos::estadisticasTotalArticulosStockNube(int idTienda) {
   }
   QSqlQuery query(db);
   if (idTienda > 0) {
-    if (idTienda == 1) {
-      query.prepare("SELECT COALESCE(SUM(cantidad), 0) FROM stock_tiendas_nube WHERE id_tienda IN (0, 1)");
-    } else {
-      query.prepare("SELECT COALESCE(SUM(cantidad), 0) FROM stock_tiendas_nube WHERE id_tienda = :idTienda");
-      query.bindValue(":idTienda", idTienda);
-    }
+    query.prepare("SELECT COALESCE(SUM(cantidad), 0) FROM stock_tiendas_nube WHERE id_tienda = :idTienda");
+    query.bindValue(":idTienda", idTienda);
   } else {
     query.prepare("SELECT COALESCE(SUM(cantidad), 0) FROM stock_tiendas_nube");
   }
@@ -4621,7 +4918,7 @@ QSqlQuery baseDatos::estadisticasVentasPorPeriodoNube(const QDate &desde, const 
 
   QString sql;
   if (idTienda > 0) {
-    QString tiendaCond = (idTienda == 1) ? "id_tienda IN (0, 1)" : QString("id_tienda = %1").arg(idTienda);
+    QString tiendaCond = QString("id_tienda = %1").arg(idTienda);
     sql = QString("SELECT %1 AS periodo, SUM(total) AS total_ventas "
                   "FROM tickets_nube "
                   "WHERE fecha BETWEEN :desde AND :hasta AND %2 "
@@ -4661,7 +4958,7 @@ QSqlQuery baseDatos::estadisticasTopArticulosVendidosNube(const QDate &desde, co
   QSqlQuery query(db);
   QString sql;
   if (idTienda > 0) {
-    QString tiendaCond = (idTienda == 1) ? "id_tienda IN (0, 1)" : QString("id_tienda = %1").arg(idTienda);
+    QString tiendaCond = QString("id_tienda = %1").arg(idTienda);
     sql = QString("SELECT cod, descripcion, SUM(cantidad) AS cantidad_total "
                   "FROM lineasticket_nube "
                   "WHERE fecha BETWEEN :desde AND :hasta AND %1 "
@@ -4702,7 +4999,7 @@ QSqlQuery baseDatos::estadisticasTopArticulosRentablesNube(const QDate &desde, c
   QSqlQuery query(db);
   QString sql;
   if (idTienda > 0) {
-    QString tiendaCond = (idTienda == 1) ? "lt.id_tienda IN (0, 1)" : QString("lt.id_tienda = %1").arg(idTienda);
+    QString tiendaCond = QString("lt.id_tienda = %1").arg(idTienda);
     sql = QString("SELECT lt.cod, lt.descripcion, "
                   "ROUND(SUM(lt.cantidad * (lt.precio - COALESCE(a.precio_compra, 0))), 2) AS rentabilidad "
                   "FROM lineasticket_nube lt "
@@ -4747,7 +5044,7 @@ QSqlQuery baseDatos::estadisticasMejoresClientesNube(const QDate &desde, const Q
   QSqlQuery query(db);
   QString sql;
   if (idTienda > 0) {
-    QString tiendaCond = (idTienda == 1) ? "t.id_tienda IN (0, 1)" : QString("t.id_tienda = %1").arg(idTienda);
+    QString tiendaCond = QString("t.id_tienda = %1").arg(idTienda);
     sql = QString("SELECT c.nif, TRIM(CONCAT(COALESCE(c.nombre, ''), ' ', COALESCE(c.apellidos, ''))) AS nombre_completo, "
                   "SUM(t.total) AS total_compras "
                   "FROM tickets_nube t "
@@ -4790,7 +5087,7 @@ QSqlQuery baseDatos::estadisticasVentasPorUsuarioNube(const QDate &desde, const 
   QSqlQuery query(db);
   QString sql;
   if (idTienda > 0) {
-    QString tiendaCond = (idTienda == 1) ? "t.id_tienda IN (0, 1)" : QString("t.id_tienda = %1").arg(idTienda);
+    QString tiendaCond = QString("t.id_tienda = %1").arg(idTienda);
     sql = QString("SELECT u.nombre, SUM(t.total) AS total "
                   "FROM tickets_nube t "
                   "JOIN usuarios u ON t.usuario = u.id "
@@ -4829,7 +5126,7 @@ QSqlQuery baseDatos::estadisticasVentasPorFormaPagoNube(const QDate &desde, cons
   QSqlQuery query(db);
   QString sql;
   if (idTienda > 0) {
-    QString tiendaCond = (idTienda == 1) ? "t.id_tienda IN (0, 1)" : QString("t.id_tienda = %1").arg(idTienda);
+    QString tiendaCond = QString("t.id_tienda = %1").arg(idTienda);
     sql = QString("SELECT fp.id, fp.tipo, SUM(t.total) AS total "
                   "FROM tickets_nube t "
                   "JOIN fpago fp ON t.fpago = fp.id "
@@ -4868,7 +5165,7 @@ QSqlQuery baseDatos::estadisticasVentasPorFamiliaNube(const QDate &desde, const 
   QSqlQuery query(db);
   QString sql;
   if (idTienda > 0) {
-    QString tiendaCond = (idTienda == 1) ? "lt.id_tienda IN (0, 1)" : QString("lt.id_tienda = %1").arg(idTienda);
+    QString tiendaCond = QString("lt.id_tienda = %1").arg(idTienda);
     sql = QString("SELECT COALESCE(f.id, 0) AS id_fam, "
                   "COALESCE(f.descripcion, 'SIN FAMILIA') AS nombre_fam, "
                   "ROUND(SUM(COALESCE(lt.cantidad, 0) * COALESCE(lt.precio, 0)), 2) AS total "
@@ -6290,6 +6587,27 @@ bool baseDatos::inicializarEsquemaNube() {
   q.exec("ALTER TABLE `pedidos_nube` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
   q.exec("ALTER TABLE `tickets_nube` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
 
+  // 8b. Histórico de stock y mermas en la nube (necesario para SyncManager y estadísticas de mermas)
+  q.exec("CREATE TABLE IF NOT EXISTS `historico_stock_nube` ("
+         "  `id_tienda` INT NOT NULL,"
+         "  `id_local` INT NOT NULL,"
+         "  `ean` VARCHAR(20) NOT NULL,"
+         "  `lote` VARCHAR(50) NULL DEFAULT '',"
+         "  `fecha_caducidad_ant` DATE NULL,"
+         "  `fecha_caducidad_new` DATE NULL,"
+         "  `stock_ant` DOUBLE NOT NULL DEFAULT 0,"
+         "  `stock_new` DOUBLE NOT NULL DEFAULT 0,"
+         "  `motivo` VARCHAR(100) NULL DEFAULT '',"
+         "  `notas` TEXT NULL,"
+         "  `usuario` VARCHAR(50) NULL DEFAULT '',"
+         "  `fecha_hora` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+         "  `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+         "  PRIMARY KEY (`id_tienda`, `id_local`),"
+         "  INDEX `idx_tienda_fecha` (`id_tienda`, `fecha_hora`),"
+         "  INDEX `idx_ean` (`ean`),"
+         "  INDEX `idx_motivo` (`motivo`)"
+         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+
   // Índices analíticos adicionales para máxima velocidad en la nube
   q.exec("ALTER TABLE `lineaspedido_nube` ADD INDEX IF NOT EXISTS `idx_prov_cod` (`idProveedor`, `cod`)");
   q.exec("ALTER TABLE `lineasticket_nube` ADD INDEX IF NOT EXISTS `idx_cod_fecha` (`cod`, `fecha`)");
@@ -6306,7 +6624,8 @@ bool baseDatos::inicializarEsquemaNube() {
          "COALESCE(c.telefono, '') AS telefono_cliente, l.cod AS codigo_articulo, l.descripcion AS producto, "
          "l.cantidad, l.precio AS pvp_unitario, l.descuento AS descuento_linea, l.totallinea AS total, l.iva, "
          "COALESCE(t.fpago, ts.fpago, 1) AS id_forma_pago, "
-         "CASE WHEN COALESCE(t.fpago, ts.fpago, 1) = 1 THEN 'Efectivo' ELSE 'Tarjeta' END AS forma_pago, "
+         "CASE WHEN COALESCE(fp.efectivo, CASE WHEN COALESCE(t.fpago, ts.fpago, 1) = 1 THEN 1 ELSE 0 END) = 1 THEN 'Efectivo' ELSE 'Tarjeta' END AS forma_pago, "
+         "COALESCE(fp.efectivo, CASE WHEN COALESCE(t.fpago, ts.fpago, 1) = 1 THEN 1 ELSE 0 END) AS es_efectivo, "
          "COALESCE(b.id, 0) AS id_fabricante, COALESCE(b.nombre, 'Sin Marca') AS fabricante, "
          "COALESCE(f.id, 0) AS id_familia, COALESCE(f.descripcion, 'Sin Familia') AS familia, "
          "COALESCE(t.usuario, ts.usuario, 1) AS usuario_caja, "
@@ -6314,6 +6633,7 @@ bool baseDatos::inicializarEsquemaNube() {
          "FROM lineasticket_nube l "
          "LEFT JOIN tickets_nube t ON l.id_tienda = t.id_tienda AND l.nticket = CAST(t.ticket AS CHAR) AND l.nticket NOT LIKE 'B%' "
          "LEFT JOIN ticketss_nube ts ON l.id_tienda = ts.id_tienda AND l.nticket = CONCAT('B', ts.ticket) "
+         "LEFT JOIN fpago fp ON COALESCE(t.fpago, ts.fpago, 1) = fp.id "
          "LEFT JOIN articulos a ON l.cod = a.cod "
          "LEFT JOIN fabricantes b ON a.fabricante = b.id "
          "LEFT JOIN familias f ON a.familia = f.id "
@@ -6523,7 +6843,25 @@ bool baseDatos::crearTablasIA(QSqlDatabase &db) {
            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
 
     q.exec("ALTER TABLE `ia_logs_peticiones` ADD COLUMN IF NOT EXISTS `id_local` BIGINT DEFAULT NULL");
-    q.exec("ALTER TABLE `ia_logs_peticiones` ADD INDEX IF NOT EXISTS `idx_tienda_local` (`id_tienda`, `id_local`)");
+    // Asegurar que idx_tienda_local sea UNIQUE KEY para que ON DUPLICATE KEY UPDATE funcione al actualizar feedback
+    QSqlQuery qIdx(db);
+    if (qIdx.exec("SELECT non_unique FROM information_schema.statistics "
+                  "WHERE table_schema = DATABASE() AND table_name = 'ia_logs_peticiones' "
+                  "AND index_name = 'idx_tienda_local' LIMIT 1")) {
+      if (qIdx.next()) {
+        if (qIdx.value(0).toInt() != 0) {
+          // Eliminar duplicados previos conservando el registro más reciente por (id_tienda, id_local)
+          q.exec("DELETE t1 FROM `ia_logs_peticiones` t1 "
+                 "INNER JOIN `ia_logs_peticiones` t2 "
+                 "WHERE t1.id < t2.id AND t1.id_tienda = t2.id_tienda "
+                 "AND t1.id_local IS NOT NULL AND t1.id_local = t2.id_local");
+          q.exec("ALTER TABLE `ia_logs_peticiones` DROP INDEX `idx_tienda_local`");
+          q.exec("ALTER TABLE `ia_logs_peticiones` ADD UNIQUE INDEX `idx_tienda_local` (`id_tienda`, `id_local`)");
+        }
+      } else {
+        q.exec("ALTER TABLE `ia_logs_peticiones` ADD UNIQUE INDEX `idx_tienda_local` (`id_tienda`, `id_local`)");
+      }
+    }
   }
 
   return true;
@@ -6534,7 +6872,9 @@ bool baseDatos::crearTablasIA(QSqlDatabase &db) {
  */
 bool baseDatos::subirTicketNube(int idTienda, int nTicket, const QString &fecha, const QString &hora,
                                double total, int fpago, int cliente, int usuario,
-                               const QList<QVariantMap> &lineas) {
+                               const QList<QVariantMap> &lineas,
+                               double base, double iva, double descuento,
+                               int cobrado, double entrega, double cambio) {
   if (!QSqlDatabase::contains(SyncManager::CONEXION_NUBE)) {
     return false;
   }
@@ -6560,21 +6900,45 @@ bool baseDatos::subirTicketNube(int idTienda, int nTicket, const QString &fecha,
     if (!dbNube.isOpen()) return false;
   }
 
+  // Si base e iva vienen a 0 pero tenemos líneas, calcularlos a partir de las líneas
+  if (qFuzzyIsNull(base) && qFuzzyIsNull(iva) && !lineas.isEmpty()) {
+    double sumaBase = 0.0;
+    double sumaIva = 0.0;
+    for (const QVariantMap &l : lineas) {
+      double totLin = l.value("totallinea").toDouble();
+      double tipoIva = l.value("iva").toDouble();
+      double bLin = totLin / (1.0 + (tipoIva / 100.0));
+      sumaBase += bLin;
+      sumaIva += (totLin - bLin);
+    }
+    base = sumaBase;
+    iva = sumaIva;
+  }
+
   bool exito = true;
   {
     QSqlQuery q(dbNube);
-    q.prepare("INSERT INTO tickets_nube (id_tienda, ticket, usuario, cliente, fecha, hora, total, fpago) "
-              "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+    q.prepare("INSERT INTO tickets_nube (id_tienda, ticket, usuario, cliente, fecha, hora, "
+              "base, iva, descuento, total, fpago, cobrado, entrega, cambio) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
               "ON DUPLICATE KEY UPDATE usuario=VALUES(usuario), cliente=VALUES(cliente), "
-              "total=VALUES(total), fpago=VALUES(fpago)");
+              "fecha=VALUES(fecha), hora=VALUES(hora), base=VALUES(base), iva=VALUES(iva), "
+              "descuento=VALUES(descuento), total=VALUES(total), fpago=VALUES(fpago), "
+              "cobrado=VALUES(cobrado), entrega=VALUES(entrega), cambio=VALUES(cambio)");
     q.bindValue(0, idTienda);
     q.bindValue(1, nTicket);
-    q.bindValue(2, usuario);
-    q.bindValue(3, cliente);
+    q.bindValue(2, usuario > 0 ? usuario : 1);
+    q.bindValue(3, cliente > 0 ? cliente : 1);
     q.bindValue(4, fecha);
     q.bindValue(5, hora);
-    q.bindValue(6, total);
-    q.bindValue(7, fpago);
+    q.bindValue(6, base);
+    q.bindValue(7, iva);
+    q.bindValue(8, descuento);
+    q.bindValue(9, total);
+    q.bindValue(10, fpago);
+    q.bindValue(11, cobrado);
+    q.bindValue(12, entrega);
+    q.bindValue(13, cambio);
 
     if (!q.exec()) {
       qDebug() << "baseDatos::subirTicketNube error cabecera:" << q.lastError().text();
@@ -6624,48 +6988,82 @@ bool baseDatos::subirTicketNube(int idTienda, int nTicket, const QString &fecha,
 
 /**
  * @brief Sube un arqueo de caja a la base de datos central en la nube.
+ *        Utiliza una conexión clonada si se ejecuta desde un hilo secundario (QtConcurrent).
  */
 bool baseDatos::subirArqueoNube(int idTienda, int idLocal, const QString &fecha, const QString &hora,
-                               const QString &usuario, double totalVentas, double vEfectivo,
+                               const QString &usuario, double efectivoReal, double vEfectivo,
                                double vTarjeta, double descuadre, double contado, double entradasSalidas) {
-  if (!QSqlDatabase::contains(SyncManager::CONEXION_NUBE) ||
-      !QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen()) {
+  if (!QSqlDatabase::contains(SyncManager::CONEXION_NUBE)) {
     return false;
   }
 
-  QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
-  QSqlQuery q(dbNube);
-  q.prepare("INSERT INTO arqueos_nube (id_tienda, id_local, fecha, hora, usuario, totalVentas, vefectivo, vtarjeta, descuadre, contado, entradasSalidas) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON DUPLICATE KEY UPDATE usuario=VALUES(usuario), totalVentas=VALUES(totalVentas), "
-            "vefectivo=VALUES(vefectivo), vtarjeta=VALUES(vtarjeta), descuadre=VALUES(descuadre), "
-            "contado=VALUES(contado), entradasSalidas=VALUES(entradasSalidas)");
-  q.bindValue(0, idTienda);
-  q.bindValue(1, idLocal);
-  q.bindValue(2, fecha);
-  q.bindValue(3, hora);
-  q.bindValue(4, usuario);
-  q.bindValue(5, totalVentas);
-  q.bindValue(6, vEfectivo);
-  q.bindValue(7, vTarjeta);
-  q.bindValue(8, descuadre);
-  q.bindValue(9, contado);
-  q.bindValue(10, entradasSalidas);
-
-  if (!q.exec()) {
-    qDebug() << "baseDatos::subirArqueoNube error:" << q.lastError().text();
-    return false;
+  QString connName = SyncManager::CONEXION_NUBE;
+  bool connPropia = false;
+  if (QThread::currentThread() != QCoreApplication::instance()->thread()) {
+    connName = QString("NubeArqueoUpload_%1").arg(quintptr(QThread::currentThreadId()));
+    connPropia = true;
   }
-  return true;
+
+  QSqlDatabase dbNube;
+  if (connPropia) {
+    QSqlDatabase dbSrc = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+    dbNube = QSqlDatabase::cloneDatabase(dbSrc, connName);
+    if (!dbNube.open()) {
+      QSqlDatabase::removeDatabase(connName);
+      return false;
+    }
+  } else {
+    dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+    if (!dbNube.isOpen()) return false;
+  }
+
+  bool exito = true;
+  {
+    QSqlQuery q(dbNube);
+    q.prepare("INSERT INTO arqueos_nube (id_tienda, id_local, fecha, hora, "
+              "ventasEfectivo, ventasTarjeta, entradas, efectivoReal, "
+              "descuadre, efectivoContado, usuario) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+              "ON DUPLICATE KEY UPDATE fecha=VALUES(fecha), hora=VALUES(hora), "
+              "ventasEfectivo=VALUES(ventasEfectivo), ventasTarjeta=VALUES(ventasTarjeta), "
+              "entradas=VALUES(entradas), efectivoReal=VALUES(efectivoReal), "
+              "descuadre=VALUES(descuadre), efectivoContado=VALUES(efectivoContado), "
+              "usuario=VALUES(usuario)");
+    q.bindValue(0, idTienda);
+    q.bindValue(1, idLocal);
+    q.bindValue(2, fecha);
+    q.bindValue(3, hora);
+    q.bindValue(4, vEfectivo);
+    q.bindValue(5, vTarjeta);
+    q.bindValue(6, entradasSalidas);
+    q.bindValue(7, efectivoReal);
+    q.bindValue(8, descuadre);
+    q.bindValue(9, contado);
+    q.bindValue(10, usuario);
+
+    if (!q.exec()) {
+      qDebug() << "baseDatos::subirArqueoNube error:" << q.lastError().text();
+      exito = false;
+    }
+  }
+
+  if (connPropia) {
+    dbNube.close();
+    dbNube = QSqlDatabase();
+    QSqlDatabase::removeDatabase(connName);
+  }
+
+  return exito;
 }
 
 /**
- * @brief Sube un pedido a proveedor y sus líneas a la nube.
+ * @brief Sube un pedido a proveedor y sus líneas a la nube respetando el esquema real de pedidos_nube y lineaspedido_nube.
  */
 bool baseDatos::subirPedidoNube(int idTienda, int idLocal, const QString &nDoc, int idProv,
                                const QString &fechaPed, const QString &fechaEnt, double total,
                                const QString &estado, const QString &notas,
                                const QList<QVariantMap> &lineas) {
+  Q_UNUSED(fechaEnt);
   if (!QSqlDatabase::contains(SyncManager::CONEXION_NUBE) ||
       !QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen()) {
     return false;
@@ -6673,46 +7071,78 @@ bool baseDatos::subirPedidoNube(int idTienda, int idLocal, const QString &nDoc, 
 
   QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
   QSqlQuery q(dbNube);
-  q.prepare("INSERT INTO pedidos_nube (id_tienda, id_local, nDocumento, idProveedor, fechaPedido, fechaEntrega, total, estado, notas) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON DUPLICATE KEY UPDATE total=VALUES(total), estado=VALUES(estado), notas=VALUES(notas)");
+  int nLineas = lineas.size();
+  int nArticulos = 0;
+  double totalBase = 0.0;
+  double totalIva = 0.0;
+  double totalRe = 0.0;
+  for (const QVariantMap &l : lineas) {
+    nArticulos += l.value("cantidad").toInt();
+    totalBase += l.value("totalbase", l.value("totallinea")).toDouble();
+    totalIva += l.value("iva").toDouble();
+    totalRe += l.value("re").toDouble();
+  }
+
+  q.prepare("INSERT INTO pedidos_nube (id_tienda, id_local, idProveedor, npedido, fechaPedido, "
+            "nLineas, nArticulos, totalbase, totaliva, totalre, total, nFactura, notas) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON DUPLICATE KEY UPDATE idProveedor=VALUES(idProveedor), npedido=VALUES(npedido), "
+            "fechaPedido=VALUES(fechaPedido), nLineas=VALUES(nLineas), nArticulos=VALUES(nArticulos), "
+            "totalbase=VALUES(totalbase), totaliva=VALUES(totaliva), totalre=VALUES(totalre), "
+            "total=VALUES(total), nFactura=VALUES(nFactura), notas=VALUES(notas)");
   q.bindValue(0, idTienda);
   q.bindValue(1, idLocal);
-  q.bindValue(2, nDoc);
-  q.bindValue(3, idProv);
+  q.bindValue(2, idProv);
+  q.bindValue(3, nDoc);
   q.bindValue(4, fechaPed);
-  q.bindValue(5, fechaEnt);
-  q.bindValue(6, total);
-  q.bindValue(7, estado);
-  q.bindValue(8, notas);
+  q.bindValue(5, nLineas);
+  q.bindValue(6, nArticulos);
+  q.bindValue(7, totalBase);
+  q.bindValue(8, totalIva);
+  q.bindValue(9, totalRe);
+  q.bindValue(10, total);
+  q.bindValue(11, estado);
+  q.bindValue(12, notas);
 
   if (!q.exec()) {
     qDebug() << "baseDatos::subirPedidoNube error:" << q.lastError().text();
     return false;
   }
 
-  // Actualizar líneas
-  QSqlQuery qDel(dbNube);
-  qDel.prepare("DELETE FROM lineaspedido_nube WHERE id_tienda = ? AND nDocumento = ? AND idProveedor = ?");
-  qDel.bindValue(0, idTienda);
-  qDel.bindValue(1, nDoc);
-  qDel.bindValue(2, idProv);
-  qDel.exec();
-
+  // Actualizar líneas con id_local válido
   for (const QVariantMap &l : lineas) {
+    int idLineaLocal = l.value("id_local", l.value("id")).toInt();
+    if (idLineaLocal <= 0) {
+      continue;
+    }
     QSqlQuery qL(dbNube);
-    qL.prepare("INSERT INTO lineaspedido_nube (id_tienda, nDocumento, idProveedor, cod, descripcion, cantidad, precio, iva, bonificacion, totallinea) "
-               "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    qL.prepare("INSERT INTO lineaspedido_nube (id_tienda, id_local, nDocumento, idProveedor, cod, "
+               "descripcion, cantidad, bonificacion, lote, fc, costo, descuento1, base, tipoIva, "
+               "totalbase, iva, re, pvp) "
+               "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+               "ON DUPLICATE KEY UPDATE nDocumento=VALUES(nDocumento), idProveedor=VALUES(idProveedor), "
+               "cod=VALUES(cod), descripcion=VALUES(descripcion), cantidad=VALUES(cantidad), "
+               "bonificacion=VALUES(bonificacion), lote=VALUES(lote), fc=VALUES(fc), costo=VALUES(costo), "
+               "descuento1=VALUES(descuento1), base=VALUES(base), tipoIva=VALUES(tipoIva), "
+               "totalbase=VALUES(totalbase), iva=VALUES(iva), re=VALUES(re), pvp=VALUES(pvp)");
     qL.bindValue(0, idTienda);
-    qL.bindValue(1, nDoc);
-    qL.bindValue(2, idProv);
-    qL.bindValue(3, l.value("cod").toString());
-    qL.bindValue(4, l.value("descripcion").toString());
-    qL.bindValue(5, l.value("cantidad").toDouble());
-    qL.bindValue(6, l.value("precio").toDouble());
-    qL.bindValue(7, l.value("iva").toDouble());
-    qL.bindValue(8, l.value("bonificacion").toDouble());
-    qL.bindValue(9, l.value("totallinea").toDouble());
+    qL.bindValue(1, idLineaLocal);
+    qL.bindValue(2, nDoc);
+    qL.bindValue(3, idProv);
+    qL.bindValue(4, l.value("cod").toString());
+    qL.bindValue(5, l.value("descripcion").toString());
+    qL.bindValue(6, l.value("cantidad").toInt());
+    qL.bindValue(7, l.value("bonificacion").toInt());
+    qL.bindValue(8, l.value("lote").toString());
+    qL.bindValue(9, l.value("fc").toString().isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : l.value("fc"));
+    qL.bindValue(10, l.value("costo", l.value("precio")).toDouble());
+    qL.bindValue(11, l.value("descuento1").toDouble());
+    qL.bindValue(12, l.value("base").toDouble());
+    qL.bindValue(13, l.value("tipoIva").toDouble());
+    qL.bindValue(14, l.value("totalbase", l.value("totallinea")).toDouble());
+    qL.bindValue(15, l.value("iva").toDouble());
+    qL.bindValue(16, l.value("re").toDouble());
+    qL.bindValue(17, l.value("pvp").toDouble());
     qL.exec();
   }
 
@@ -6796,7 +7226,8 @@ bool baseDatos::volcarHistoricoLocalANube(int idTienda, const QString &fechaDesd
   // Subir Tickets asociando las líneas precargadas
   QSqlQuery qTickets(dbLocal);
   qTickets.prepare("SELECT ticket, usuario, cliente, DATE_FORMAT(fecha, '%Y-%m-%d') as fecha_fmt, "
-                   "hora, total, fpago FROM tickets WHERE fecha >= ?");
+                   "hora, base, iva, descuento, total, fpago, cobrado, entrega, cambio "
+                   "FROM tickets WHERE fecha >= ?");
   qTickets.bindValue(0, fechaDesde);
 
   if (qTickets.exec()) {
@@ -6804,23 +7235,30 @@ bool baseDatos::volcarHistoricoLocalANube(int idTienda, const QString &fechaDesd
       int nTkt = qTickets.value("ticket").toInt();
       QString f = qTickets.value("fecha_fmt").toString();
       QString h = qTickets.value("hora").toString();
+      double baseImp = qTickets.value("base").toDouble();
+      double ivaImp = qTickets.value("iva").toDouble();
+      double descImp = qTickets.value("descuento").toDouble();
       double tot = qTickets.value("total").toDouble();
       int fp = qTickets.value("fpago").toInt();
+      int cob = qTickets.value("cobrado").toInt();
+      double ent = qTickets.value("entrega").toDouble();
+      double cam = qTickets.value("cambio").toDouble();
       int cli = qTickets.value("cliente").toInt();
       int usu = qTickets.value("usuario").toInt();
 
       QList<QVariantMap> lineas = lineasPorTicket.value(nTkt);
 
-      if (subirTicketNube(idTienda, nTkt, f, h, tot, fp, cli, usu, lineas)) {
+      if (subirTicketNube(idTienda, nTkt, f, h, tot, fp, cli, usu, lineas,
+                          baseImp, ivaImp, descImp, cob, ent, cam)) {
         ticketsSubidos++;
       }
     }
   }
 
-  // 2. Subir Arqueos
+  // 2. Subir Arqueos usando las columnas reales de la tabla arqueos
   QSqlQuery qArqueos(dbLocal);
   qArqueos.prepare("SELECT id, DATE_FORMAT(fecha, '%Y-%m-%d') as fecha_fmt, hora, usuario, "
-                   "totalVentas, vefectivo, vtarjeta, descuadre, contado, entradasSalidas "
+                   "efectivoReal, ventasEfectivo, ventasTarjeta, descuadre, efectivoContado, entradas "
                    "FROM arqueos WHERE fecha >= ?");
   qArqueos.bindValue(0, fechaDesde);
 
@@ -6830,14 +7268,14 @@ bool baseDatos::volcarHistoricoLocalANube(int idTienda, const QString &fechaDesd
       QString f = qArqueos.value("fecha_fmt").toString();
       QString h = qArqueos.value("hora").toString();
       QString usu = qArqueos.value("usuario").toString();
-      double totV = qArqueos.value("totalVentas").toDouble();
-      double vEf = qArqueos.value("vefectivo").toDouble();
-      double vTar = qArqueos.value("vtarjeta").toDouble();
+      double efReal = qArqueos.value("efectivoReal").toDouble();
+      double vEf = qArqueos.value("ventasEfectivo").toDouble();
+      double vTar = qArqueos.value("ventasTarjeta").toDouble();
       double desc = qArqueos.value("descuadre").toDouble();
-      double cont = qArqueos.value("contado").toDouble();
-      double es = qArqueos.value("entradasSalidas").toDouble();
+      double cont = qArqueos.value("efectivoContado").toDouble();
+      double es = qArqueos.value("entradas").toDouble();
 
-      if (subirArqueoNube(idTienda, idLocal, f, h, usu, totV, vEf, vTar, desc, cont, es)) {
+      if (subirArqueoNube(idTienda, idLocal, f, h, usu, efReal, vEf, vTar, desc, cont, es)) {
         arqueosSubidos++;
       }
     }

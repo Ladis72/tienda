@@ -240,68 +240,72 @@ Tienda::Tienda(QWidget *parent) : QMainWindow(parent), ui(new Ui::Tienda) {
                          ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
                          conf->getConexionLocal());
 
-  base.ejecutarSentencia("DROP TRIGGER IF EXISTS `set_tienda_origen_precio`", conf->getConexionLocal());
-  base.ejecutarSentencia(
-      "CREATE TRIGGER `set_tienda_origen_precio` BEFORE UPDATE ON `articulos` "
-      "FOR EACH ROW "
-      "BEGIN "
-      "  IF @skip_sync IS NULL OR @skip_sync = 0 THEN "
-      "    IF NEW.pvp <> OLD.pvp OR NEW.precio_compra <> OLD.precio_compra THEN "
-      "      SET NEW.id_tienda_origen = (SELECT id FROM tiendas WHERE local = 1 LIMIT 1); "
-      "    END IF; "
-      "  END IF; "
-      "END;",
-      conf->getConexionLocal());
+  // Solo el puesto principal de la tienda ejecuta recreación de triggers y migraciones DDL al arranque,
+  // evitando bloqueos de metadatos y condiciones de carrera cuando se abren TPVs secundarios o sesiones remotas.
+  if (conf->esPuestoPrincipal()) {
+    base.ejecutarSentencia("DROP TRIGGER IF EXISTS `set_tienda_origen_precio`", conf->getConexionLocal());
+    base.ejecutarSentencia(
+        "CREATE TRIGGER `set_tienda_origen_precio` BEFORE UPDATE ON `articulos` "
+        "FOR EACH ROW "
+        "BEGIN "
+        "  IF @skip_sync IS NULL OR @skip_sync = 0 THEN "
+        "    IF NEW.pvp <> OLD.pvp OR NEW.precio_compra <> OLD.precio_compra THEN "
+        "      SET NEW.id_tienda_origen = (SELECT id FROM tiendas WHERE local = 1 LIMIT 1); "
+        "    END IF; "
+        "  END IF; "
+        "END;",
+        conf->getConexionLocal());
 
-  base.ejecutarSentencia("DROP TRIGGER IF EXISTS `log_cambio_precio`", conf->getConexionLocal());
-  base.ejecutarSentencia(
-      "CREATE TRIGGER `log_cambio_precio` AFTER UPDATE ON `articulos` "
-      "FOR EACH ROW "
-      "BEGIN "
-      "  IF NEW.pvp <> OLD.pvp THEN "
-      "    INSERT INTO historico_precios (cod_articulo, tipo, precio_viejo, precio_nuevo, fecha_cambio) "
-      "    VALUES (NEW.cod, 'PVP', OLD.pvp, NEW.pvp, NOW()); "
-      "  END IF; "
-      "  IF NEW.precio_compra <> OLD.precio_compra THEN "
-      "    INSERT INTO historico_precios (cod_articulo, tipo, precio_viejo, precio_nuevo, fecha_cambio) "
-      "    VALUES (NEW.cod, 'COSTO', OLD.precio_compra, NEW.precio_compra, NOW()); "
-      "  END IF; "
-      "END;",
-      conf->getConexionLocal());
+    base.ejecutarSentencia("DROP TRIGGER IF EXISTS `log_cambio_precio`", conf->getConexionLocal());
+    base.ejecutarSentencia(
+        "CREATE TRIGGER `log_cambio_precio` AFTER UPDATE ON `articulos` "
+        "FOR EACH ROW "
+        "BEGIN "
+        "  IF NEW.pvp <> OLD.pvp THEN "
+        "    INSERT INTO historico_precios (cod_articulo, tipo, precio_viejo, precio_nuevo, fecha_cambio) "
+        "    VALUES (NEW.cod, 'PVP', OLD.pvp, NEW.pvp, NOW()); "
+        "  END IF; "
+        "  IF NEW.precio_compra <> OLD.precio_compra THEN "
+        "    INSERT INTO historico_precios (cod_articulo, tipo, precio_viejo, precio_nuevo, fecha_cambio) "
+        "    VALUES (NEW.cod, 'COSTO', OLD.precio_compra, NEW.precio_compra, NOW()); "
+        "  END IF; "
+        "END;",
+        conf->getConexionLocal());
 
-  // Asegurar que la tabla configuracion tiene el campo precios_locales
-  base.ejecutarSentencia("ALTER TABLE `configuracion` ADD COLUMN IF NOT EXISTS "
-                         "`precios_locales` TINYINT(1) DEFAULT '0';",
-                         conf->getConexionLocal());
+    // Asegurar que la tabla configuracion tiene el campo precios_locales
+    base.ejecutarSentencia("ALTER TABLE `configuracion` ADD COLUMN IF NOT EXISTS "
+                           "`precios_locales` TINYINT(1) DEFAULT '0';",
+                           conf->getConexionLocal());
 
-  // Asegurar que la tabla configuracion tiene los campos para las teclas
-  // rápidas de vendedores
-  base.ejecutarSentencia("ALTER TABLE `configuracion` ADD COLUMN IF NOT EXISTS "
-                         "`vendedor_f1` INT DEFAULT NULL;",
-                         conf->getConexionLocal());
-  base.ejecutarSentencia("ALTER TABLE `configuracion` ADD COLUMN IF NOT EXISTS "
-                         "`vendedor_f2` INT DEFAULT NULL;",
-                         conf->getConexionLocal());
-  base.ejecutarSentencia("ALTER TABLE `configuracion` ADD COLUMN IF NOT EXISTS "
-                         "`vendedor_f3` INT DEFAULT NULL;",
-                         conf->getConexionLocal());
-  base.ejecutarSentencia("ALTER TABLE `configuracion` ADD COLUMN IF NOT EXISTS "
-                         "`vendedor_f4` INT DEFAULT NULL;",
-                         conf->getConexionLocal());
+    // Asegurar que la tabla configuracion tiene los campos para las teclas
+    // rápidas de vendedores
+    base.ejecutarSentencia("ALTER TABLE `configuracion` ADD COLUMN IF NOT EXISTS "
+                           "`vendedor_f1` INT DEFAULT NULL;",
+                           conf->getConexionLocal());
+    base.ejecutarSentencia("ALTER TABLE `configuracion` ADD COLUMN IF NOT EXISTS "
+                           "`vendedor_f2` INT DEFAULT NULL;",
+                           conf->getConexionLocal());
+    base.ejecutarSentencia("ALTER TABLE `configuracion` ADD COLUMN IF NOT EXISTS "
+                           "`vendedor_f3` INT DEFAULT NULL;",
+                           conf->getConexionLocal());
+    base.ejecutarSentencia("ALTER TABLE `configuracion` ADD COLUMN IF NOT EXISTS "
+                           "`vendedor_f4` INT DEFAULT NULL;",
+                           conf->getConexionLocal());
 
-  // SEC-02: Añadir columna salt a la tabla usuarios para hashing de contraseñas
-  base.ejecutarSentencia("ALTER TABLE `usuarios` ADD COLUMN IF NOT EXISTS "
-                         "`salt` VARCHAR(64) DEFAULT NULL;",
-                         conf->getConexionLocal());
+    // SEC-02: Añadir columna salt a la tabla usuarios para hashing de contraseñas
+    base.ejecutarSentencia("ALTER TABLE `usuarios` ADD COLUMN IF NOT EXISTS "
+                           "`salt` VARCHAR(64) DEFAULT NULL;",
+                           conf->getConexionLocal());
 
-  // SEC-02: Ampliar el tamaño de la columna clave a VARCHAR(64) para guardar hashes SHA-256 sin truncar
-  base.ejecutarSentencia("ALTER TABLE `usuarios` MODIFY COLUMN `clave` VARCHAR(64) NOT NULL;",
-                         conf->getConexionLocal());
+    // SEC-02: Ampliar el tamaño de la columna clave a VARCHAR(64) para guardar hashes SHA-256 sin truncar
+    base.ejecutarSentencia("ALTER TABLE `usuarios` MODIFY COLUMN `clave` VARCHAR(64) NOT NULL;",
+                           conf->getConexionLocal());
 
-  // Asegurar que la tabla verifactu_logs tiene el campo estado_envio (por defecto 1 = Enviado para registros anteriores)
-  base.ejecutarSentencia("ALTER TABLE `verifactu_logs` ADD COLUMN IF NOT EXISTS "
-                         "`estado_envio` INT DEFAULT '1';",
-                         conf->getConexionLocal());
+    // Asegurar que la tabla verifactu_logs tiene el campo estado_envio (por defecto 1 = Enviado para registros anteriores)
+    base.ejecutarSentencia("ALTER TABLE `verifactu_logs` ADD COLUMN IF NOT EXISTS "
+                           "`estado_envio` INT DEFAULT '1';",
+                           conf->getConexionLocal());
+  }
 
   /******************************************************************************
    * CONEXIÓN MAESTRA (NUBE)

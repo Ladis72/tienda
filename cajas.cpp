@@ -204,6 +204,12 @@ void Cajas::ventas()
         }
     }
 
+    // Sumar los anticipos netos de encargos en efectivo recibidos desde el último arqueo
+    double anticiposEfectivo = base->anticiposEfectivoDesdeUltimoArqueo(fechaUltimoArqueo,
+                                                                        horaUltimoArqueo,
+                                                                        conf->getConexionLocal());
+    ventasEfectivo += anticiposEfectivo;
+
     // Sumar los anticipos de encargos en tarjeta/no-efectivo recibidos desde el último arqueo
     double anticiposTarjeta = base->anticiposNoEfectivoDesdeUltimoArqueo(fechaUltimoArqueo,
                                                                           horaUltimoArqueo,
@@ -336,13 +342,13 @@ void Cajas::on_pushButtonAceptar_clicked()
             double vEf = datos.at(2).toDouble();
             double vTar = datos.at(3).toDouble();
             double es = datos.at(4).toDouble();
+            double efReal = datos.at(5).toDouble();
             double desc = datos.at(6).toDouble();
             double cont = datos.at(7).toDouble();
             QString usu = datos.at(8);
-            double totV = vEf + vTar;
 
-            QtConcurrent::run([idTienda, idLocal, f, h, usu, totV, vEf, vTar, desc, cont, es]() {
-                baseDatos::subirArqueoNube(idTienda, idLocal, f, h, usu, totV, vEf, vTar, desc, cont, es);
+            QtConcurrent::run([idTienda, idLocal, f, h, usu, efReal, vEf, vTar, desc, cont, es]() {
+                baseDatos::subirArqueoNube(idTienda, idLocal, f, h, usu, efReal, vEf, vTar, desc, cont, es);
             });
         }
         break;

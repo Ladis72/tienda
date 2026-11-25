@@ -124,13 +124,16 @@ void FacturarAlbaranes::loadAlbaranes(QString proveedor) {
     // como 'yyyy-MM-dd' desde la base de datos, evitando los fallos del
     // protocolo binario de MariaDB/Qt 6 que retornan fechas inválidas con
     // prepared statements.
-    QString sql = QString("SELECT id, nFactura, fechaFactura, "
-                          "totalBase, totalIva, totalRe, total "
-                          "FROM albaranes "
-                          "WHERE idProveedor = %1 AND (idFactura IS NULL OR "
-                          "idFactura = '0' OR idFactura = '') "
-                          "ORDER BY fechaFactura DESC")
-                      .arg(idProveedor);
+    QString sql =
+        QString("SELECT id, nFactura, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS "
+                "fecha_str, "
+                "totalBase, totalIva, totalRe, total "
+                "FROM albaranes "
+                "WHERE idProveedor = %1 "
+                "AND (facturada = 0 OR facturada IS NULL) "
+                "AND (idFactura IS NULL OR idFactura = '0' OR idFactura = '') "
+                "ORDER BY fechaFactura DESC")
+            .arg(idProveedor);
 
     if (q.exec(sql)) {
       int count = 0;
@@ -138,7 +141,7 @@ void FacturarAlbaranes::loadAlbaranes(QString proveedor) {
         count++;
 
         // Extraer la fecha ya formateada como yyyy-MM-dd
-        QString fechaStr = q.value("fechaFactura").toString();
+        QString fechaStr = q.value("fecha_str").toString();
 
         // Si viniese vacía por algún registro nulo, fallback a la fecha actual
         // en yyyy-MM-dd
@@ -243,7 +246,8 @@ void FacturarAlbaranes::facturar() {
 
   for (const QString &idAlb : albaranesSeleccionados) {
     QSqlQuery q(db);
-    q.prepare("UPDATE albaranes SET idFactura = ? WHERE id = ?");
+    // Marcar el albarán como facturado y vincularlo al número de factura
+    q.prepare("UPDATE albaranes SET idFactura = ?, facturada = 1 WHERE id = ?");
     q.bindValue(0, leFactura->text());
     q.bindValue(1, idAlb);
     if (!q.exec()) {

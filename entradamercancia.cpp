@@ -639,9 +639,9 @@ bool EntradaMercancia::procesarSalidaRemota(const QString &connRemota, int idLoc
     qDel.bindValue(0, idLocalEnRemota);
     bool delOk = qDel.exec();
 
-    // 4. Registrar log de auditoría en la base remota
+    // 4. Registrar log de auditoría en la base remota usando las columnas reales de 'logs'
     QSqlQuery qLog(dbRem);
-    qLog.prepare("INSERT INTO logs (tipo, usuario, accion, fecha, hora) VALUES ('Info', ?, ?, CURDATE(), CURTIME())");
+    qLog.prepare("INSERT INTO logs (categoria, usuario, mensaje) VALUES ('Traspaso', ?, ?)");
     qLog.bindValue(0, conf ? conf->getUsuario() : "admin");
     qLog.bindValue(1, QString("Salida traspaso aceptada bilateralmente hacia %1").arg(base->nombreConexionLocal()));
     qLog.exec();
@@ -732,13 +732,25 @@ void EntradaMercancia::on_pushButtonAceptarAmbas_clicked()
         return;
     }
 
+    QSqlDatabase dbLocal = QSqlDatabase::database(conf->getConexionLocal());
+    QSqlDatabase dbRem = QSqlDatabase::database(m_connRemota, false);
+    if (!dbRem.isValid() || !dbRem.isOpen()) {
+        QMessageBox::warning(this, tr("Conexión Perdida"),
+                             tr("Se ha perdido la conexión con la tienda remota '%1'. No se aplicaron cambios.").arg(m_nombreTiendaRemota));
+        return;
+    }
+
+    // Coordinar transacciones en ambas bases de datos para garantizar atomicidad del traspaso
+    bool txLocal = dbLocal.transaction();
+    bool txRem = dbRem.transaction();
+
     // 1. Procesar entrada en tienda local
     for (int i = 0; i < mTablaEntradas->rowCount(); ++i) {
         procesarLineaEntrada(mTablaEntradas->record(i));
     }
 
     // Limpieza de seguridad: borrar cualquier lote con cantidad 0 en la BD local
-    QSqlQuery qCleanLocal(QSqlDatabase::database(conf->getConexionLocal()));
+    QSqlQuery qCleanLocal(dbLocal);
     qCleanLocal.exec("DELETE FROM lotes WHERE cantidad = 0");
 
     base->insertarLog(conf->getConexionLocal(), "Info", conf->getUsuario(),
@@ -748,16 +760,44 @@ void EntradaMercancia::on_pushButtonAceptarAmbas_clicked()
 
     // 2. Procesar salida en la tienda remota
     bool okRemota = procesarSalidaRemota(m_connRemota, m_idTiendaLocalEnRemota);
+    if (!okRemota) {
+        if (txRem) dbRem.rollback();
+        if (txLocal) dbLocal.rollback();
+        actualizarTabla();
+        actualizarTablaRemota();
+        QMessageBox::warning(this, tr("Traspaso Revertido"),
+                             tr("No se pudo completar la salida en la tienda remota (%1). "
+                                "Se han revertido los cambios en ambas tiendas para mantener la coherencia.")
+                                 .arg(m_nombreTiendaRemota));
+        return;
+    }
 
+    // Confirmar primero la base remota y luego la local
+    bool commitRemOk = !txRem || dbRem.commit();
+    if (!commitRemOk) {
+        if (txRem) dbRem.rollback();
+        if (txLocal) dbLocal.rollback();
+        actualizarTabla();
+        actualizarTablaRemota();
+        QMessageBox::warning(this, tr("Traspaso Revertido"),
+                             tr("Error al confirmar la transacción en la tienda remota (%1). "
+                                "Se han revertido todos los cambios.")
+                                 .arg(dbRem.lastError().text()));
+        return;
+    }
+
+    bool commitLocalOk = !txLocal || dbLocal.commit();
     actualizarTabla();
     actualizarTablaRemota();
 
-    if (okRemota) {
+    if (commitLocalOk) {
         QMessageBox::information(this, tr("Traspaso Completado"),
                                  tr("El traspaso ha sido aceptado y procesado con éxito en ambas tiendas."));
     } else {
-        QMessageBox::warning(this, tr("Atención"),
-                             tr("La entrada local se procesó correctamente, pero hubo incidencias al procesar la salida en la tienda remota. Compruebe los registros."));
+        if (txLocal) dbLocal.rollback();
+        QMessageBox::critical(this, tr("Error Crítico al Confirmar Localmente"),
+                              tr("La tienda remota confirmó la salida, pero falló la confirmación en la base local:\n%1")
+                                  .arg(dbLocal.lastError().text()));
     }
 }
 

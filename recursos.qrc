@@ -4,6 +4,7 @@
         <file>Emeicjac logo.jpg</file>
         <file>logo.png</file>
         <file>Solo_Logo.svg</file>
+        <file>Solo_Logo.png</file>
         <file>documentos/Cabecera factura.png</file>
     </qresource>
     <qresource prefix="/">

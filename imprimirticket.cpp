@@ -344,11 +344,11 @@ bool ImprimirTicket::imprimirComprobanteEncargo(int idEncargo,
     QString horaFinal = QTime::currentTime().toString("hh:mm:ss");
     printer.imprimirLinea(QString("Fecha: %1  Hora: %2").arg(fechaFinal, horaFinal));
 
-    // Obtener nombre completo del cliente si está registrado
+    // Obtener nombre completo del cliente si está registrado (PK de clientes es idCliente)
     QString clienteInfo = codCliente;
     if (!codCliente.isEmpty() && codCliente != "0") {
         QSqlQuery qCli(QSqlDatabase::database(conf->getConexionLocal()));
-        qCli.prepare("SELECT nombre FROM clientes WHERE id = ?");
+        qCli.prepare("SELECT TRIM(CONCAT(COALESCE(nombre, ''), ' ', COALESCE(apellidos, ''))) FROM clientes WHERE idCliente = ?");
         qCli.bindValue(0, codCliente.toInt());
         if (qCli.exec() && qCli.next() && !qCli.value(0).toString().isEmpty()) {
             clienteInfo += " - " + qCli.value(0).toString();

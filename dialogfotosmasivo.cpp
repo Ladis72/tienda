@@ -186,7 +186,7 @@ void DialogFotosMasivo::on_pushButtonCargarLista_clicked()
         "WHERE a.descripcion IS NOT NULL AND TRIM(a.descripcion) != '' ";
 
     if (soloSinFoto) {
-        queryStr += "AND (a.foto IS NULL OR TRIM(a.foto) = '') ";
+        queryStr += "AND (a.foto IS NULL OR TRIM(a.foto) = '' OR TRIM(a.foto) = 'imagenes/1.jpg' OR TRIM(a.foto) = '1.jpg') ";
     }
 
     // Priorización de artículos con existencias
@@ -267,7 +267,11 @@ void DialogFotosMasivo::on_pushButtonCargarLista_clicked()
         ui->tableWidgetResultados->setItem(row, ColEstado, new QTableWidgetItem(tr("Pendiente")));
         ui->tableWidgetResultados->setItem(row, ColCandidatas, new QTableWidgetItem("-"));
         ui->tableWidgetResultados->setItem(row, ColResolucion, new QTableWidgetItem("-"));
-        ui->tableWidgetResultados->setItem(row, ColFotoActual, new QTableWidgetItem(art.fotoActual.isEmpty() ? tr("Sin foto") : tr("Foto existente")));
+        bool sinFotoReal = (art.fotoActual.isEmpty() || art.fotoActual == "imagenes/1.jpg" || art.fotoActual == "1.jpg");
+        if (sinFotoReal) {
+            art.fotoActual.clear();
+        }
+        ui->tableWidgetResultados->setItem(row, ColFotoActual, new QTableWidgetItem(sinFotoReal ? tr("Sin foto") : tr("Foto existente")));
 
         cargados++;
     }
@@ -693,6 +697,19 @@ bool DialogFotosMasivo::descargarYAsignarFoto(int rowArticulo, int indexCandidat
     file.write(data);
     file.close();
 
+    // Eliminar posibles extensiones obsoletas del mismo código (.jpg, .jpeg, .png, .webp)
+    if (!eanLimpio.isEmpty()) {
+        static const QStringList extensiones = {".jpg", ".jpeg", ".png", ".webp"};
+        const QString destinoAbs = QFileInfo(rutaDestinoAbsoluta).absoluteFilePath();
+        for (const QString &extAnt : extensiones) {
+            const QString rutaAnt = dirImagenes.absoluteFilePath(eanLimpio + extAnt);
+            if (QFileInfo(rutaAnt).absoluteFilePath() != destinoAbs &&
+                QFileInfo::exists(rutaAnt)) {
+                QFile::remove(rutaAnt);
+            }
+        }
+    }
+
     QString relativePath = dirImagenes.relativeFilePath(rutaDestinoAbsoluta);
     res.fotoGuardada = relativePath;
     res.guardadoEnBd = true;
@@ -786,8 +803,11 @@ void DialogFotosMasivo::actualizarPanelPrevisualizacion(int row)
 
     // Previsualización grande
     if (res.guardadoEnBd && !res.fotoGuardada.isEmpty()) {
-        QDir dirImg(m_directorioImagenes);
-        QString absPath = dirImg.absoluteFilePath(res.fotoGuardada);
+        baseDatos bd;
+        QString absPath = bd.resolverRutaImagen(res.fotoGuardada);
+        if (absPath.isEmpty() || !QFile::exists(absPath)) {
+            absPath = QDir(m_directorioImagenes).absoluteFilePath(res.fotoGuardada);
+        }
         QPixmap pixGuardada(absPath);
         if (!pixGuardada.isNull()) {
             ui->labelFotoPreviewGrande->setPixmap(pixGuardada.scaled(ui->labelFotoPreviewGrande->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
@@ -950,8 +970,11 @@ void DialogFotosMasivo::on_pushButtonVerGrande_clicked()
     const ResultadoFotoArticulo &res = m_resultados[row];
 
     if (res.guardadoEnBd && !res.fotoGuardada.isEmpty()) {
-        QDir dirImg(m_directorioImagenes);
-        QString absPath = dirImg.absoluteFilePath(res.fotoGuardada);
+        baseDatos bd;
+        QString absPath = bd.resolverRutaImagen(res.fotoGuardada);
+        if (absPath.isEmpty() || !QFile::exists(absPath)) {
+            absPath = QDir(m_directorioImagenes).absoluteFilePath(res.fotoGuardada);
+        }
         VisorImagenes visor(absPath, this);
         visor.exec();
     } else {

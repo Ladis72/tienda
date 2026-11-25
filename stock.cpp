@@ -126,17 +126,48 @@ void Stock::on_pushButtonValidar_clicked() {
     }
     ok = q.exec();
   } else {
-    // Para nuevos lotes, solo los insertamos si la cantidad es distinta de 0
-    if (newCant != 0) {
-      q.prepare(
-          "INSERT INTO lotes (ean, lote, fecha, cantidad) VALUES (?, ?, ?, ?)");
-      q.addBindValue(codProducto);
-      q.addBindValue(lote);
-      q.addBindValue(newCad.toString("yyyy-MM-dd"));
-      q.addBindValue(newCant);
-      ok = q.exec();
+    // Para nuevos lotes positivos, compensar primero cualquier stock negativo existente
+    // (FIFO) antes de insertar o unificar por (ean, lote, fecha)
+    double cantRestante = newCant;
+    if (cantRestante > 0.0 && base) {
+      int udsCompensar = static_cast<int>(cantRestante);
+      if (udsCompensar > 0) {
+        int udsRestantes = base->compensarStockNegativo(
+            conf->getConexionLocal(), codProducto, udsCompensar);
+        int udsCompensadas = udsCompensar - udsRestantes;
+        cantRestante -= udsCompensadas;
+      }
+    }
+
+    if (!qFuzzyIsNull(cantRestante)) {
+      QSqlQuery qExist(db);
+      qExist.prepare("SELECT id, cantidad FROM lotes WHERE ean = ? AND COALESCE(lote, '') = ? AND fecha = ? ORDER BY id ASC LIMIT 1");
+      qExist.addBindValue(codProducto);
+      qExist.addBindValue(lote.trimmed());
+      qExist.addBindValue(newCad.toString("yyyy-MM-dd"));
+      if (qExist.exec() && qExist.next()) {
+        int idExist = qExist.value(0).toInt();
+        double cantTotal = qExist.value(1).toDouble() + cantRestante;
+        if (qFuzzyIsNull(cantTotal)) {
+          q.prepare("DELETE FROM lotes WHERE id = ?");
+          q.addBindValue(idExist);
+        } else {
+          q.prepare("UPDATE lotes SET cantidad = ? WHERE id = ?");
+          q.addBindValue(cantTotal);
+          q.addBindValue(idExist);
+        }
+        ok = q.exec();
+      } else {
+        q.prepare(
+            "INSERT INTO lotes (ean, lote, fecha, cantidad) VALUES (?, ?, ?, ?)");
+        q.addBindValue(codProducto);
+        q.addBindValue(lote.trimmed());
+        q.addBindValue(newCad.toString("yyyy-MM-dd"));
+        q.addBindValue(cantRestante);
+        ok = q.exec();
+      }
     } else {
-      // No creamos lotes con cantidad 0
+      // Todo el stock entrante se destinó a saldar lotes negativos previos
       ok = true;
     }
   }

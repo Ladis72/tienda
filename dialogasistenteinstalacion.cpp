@@ -349,16 +349,36 @@ void DialogAsistenteInstalacion::on_pushButtonGuardar_clicked()
                     qDebug() << "✅ Configuración de la nube guardada con éxito en la tabla config_nube.";
                 }
 
-                // Si es Modo 2 (Unirse a grupo), importamos inicialmente usuarios y permisos para el login
+                // Si es Modo 2 (Unirse a grupo), importamos inicialmente usuarios, permisos y tiendas
                 if (index == 1) {
                     bool importUsers = importarTablaDesdeNube("usuarios", dbLocal, dbNube);
                     bool importPerms = importarTablaDesdeNube("permisos", dbLocal, dbNube);
+                    bool importTiendas = importarTablaDesdeNube("tiendas", dbLocal, dbNube);
+                    if (importTiendas && !nombreTienda.isEmpty()) {
+                        QSqlQuery qMarkLocal(dbLocal);
+                        qMarkLocal.exec("UPDATE tiendas SET local = 0");
+                        qMarkLocal.prepare("UPDATE tiendas SET local = 1 WHERE LOWER(TRIM(nombre)) = LOWER(TRIM(?))");
+                        qMarkLocal.addBindValue(nombreTienda);
+                        qMarkLocal.exec();
+                    }
                     if (importUsers && importPerms) {
-                        qDebug() << "Tablas 'usuarios' y 'permisos' importadas desde la nube con éxito.";
+                        qDebug() << "Tablas 'usuarios', 'permisos' y 'tiendas' importadas desde la nube con éxito.";
                     } else {
                         QMessageBox::warning(this, tr("Advertencia de Sincronización"),
                                              tr("⚠️ No se pudieron descargar completamente los usuarios y permisos desde la nube.\n"
                                                 "Es posible que deba crearlos manualmente en la base de datos local para poder iniciar sesión."));
+                    }
+                } else if (index == 0 && !nombreTienda.isEmpty()) {
+                    // En Modo 1 (Nueva Empresa), asegurar que la tienda instalada quede marcada con local = 1
+                    QSqlQuery qMarkLocal(dbLocal);
+                    qMarkLocal.exec("UPDATE tiendas SET local = 0");
+                    qMarkLocal.prepare("UPDATE tiendas SET local = 1 WHERE LOWER(TRIM(nombre)) = LOWER(TRIM(?))");
+                    qMarkLocal.addBindValue(nombreTienda);
+                    qMarkLocal.exec();
+                    if (qMarkLocal.numRowsAffected() == 0) {
+                        qMarkLocal.prepare("UPDATE tiendas SET nombre = ?, local = 1 ORDER BY id ASC LIMIT 1");
+                        qMarkLocal.addBindValue(nombreTienda);
+                        qMarkLocal.exec();
                     }
                 }
                 dbLocal.close();

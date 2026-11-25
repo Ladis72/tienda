@@ -19,9 +19,129 @@
 #include <QSqlRecord>
 #include <QUrl>
 #include <algorithm>
+#include <atomic>
 #include <functional>
 
 extern Configuracion *conf;
+
+namespace {
+// Estructura ligera para mapear tiendas configuradas en la BD sin hardcodear IDs ni nombres
+struct TiendaDisponibleIA {
+  int id = 0;
+  QString nombre;
+};
+
+/**
+ * @brief Consulta las tiendas registradas en BD (priorizando la nube si está abierta).
+ */
+QList<TiendaDisponibleIA> obtenerTiendasDisponibles() {
+  QList<TiendaDisponibleIA> resultado;
+  QSqlDatabase db;
+  if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
+      QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen()) {
+    db = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+  } else {
+    QString conn = conf ? conf->getConexionLocal() : "DB";
+    if (conn.isEmpty() || !QSqlDatabase::contains(conn))
+      conn = "DB";
+    if (QSqlDatabase::contains(conn) && QSqlDatabase::database(conn).isOpen())
+      db = QSqlDatabase::database(conn);
+  }
+  if (!db.isOpen())
+    return resultado;
+
+  QSqlQuery q(db);
+  if (q.exec("SELECT id, nombre FROM tiendas WHERE id > 0 ORDER BY id ASC")) {
+    while (q.next()) {
+      TiendaDisponibleIA t;
+      t.id = q.value("id").toInt();
+      t.nombre = q.value("nombre").toString().trimmed();
+      if (t.id > 0 && !t.nombre.isEmpty())
+        resultado.append(t);
+    }
+  }
+  return resultado;
+}
+
+/**
+ * @brief Resuelve dinámicamente uno o varios IDs de tienda a partir del filtro recibido.
+ */
+QList<int> resolverIdsTiendasFiltro(const QString &tiendaFiltro) {
+  QList<int> ids;
+  const QString tNorm = tiendaFiltro.trimmed().toLower();
+  if (tNorm.isEmpty() || tNorm == "todas" || tNorm == "all" || tNorm == "red")
+    return ids;
+
+  const int idLocal = (conf && conf->getIdTienda() > 0) ? conf->getIdTienda() : 0;
+  if ((tNorm == "local" || tNorm.contains("esta tienda") ||
+       tNorm.contains("mi tienda")) &&
+      idLocal > 0) {
+    ids.append(idLocal);
+    return ids;
+  }
+
+  bool esNumero = false;
+  const int idNum = tNorm.toInt(&esNumero);
+  if (esNumero && idNum > 0) {
+    ids.append(idNum);
+    return ids;
+  }
+
+  const QList<TiendaDisponibleIA> tiendas = obtenerTiendasDisponibles();
+  const QStringList tokens =
+      tNorm.split(QRegularExpression("[,;/\\s]+"), Qt::SkipEmptyParts);
+
+  for (const TiendaDisponibleIA &t : tiendas) {
+    const QString nLow = t.nombre.toLower();
+    if (nLow.contains(tNorm) || tNorm.contains(nLow)) {
+      if (!ids.contains(t.id))
+        ids.append(t.id);
+      continue;
+    }
+    for (const QString &tok : tokens) {
+      if (tok.length() >= 3 && tok != "tienda" && tok != "sucursal" &&
+          nLow.contains(tok)) {
+        if (!ids.contains(t.id))
+          ids.append(t.id);
+        break;
+      }
+    }
+  }
+
+  // Fallback si se especificó "local" o "sucursal" genérico sin nombre concreto
+  if (ids.isEmpty() && (tNorm.contains("local") || tNorm.contains("sucursal")) &&
+      idLocal > 0) {
+    ids.append(idLocal);
+  }
+  return ids;
+}
+
+/**
+ * @brief Resuelve un único ID de tienda a partir del filtro (0 = todas/no coincide).
+ */
+int resolverIdTiendaFiltro(const QString &tiendaFiltro) {
+  const QList<int> ids = resolverIdsTiendasFiltro(tiendaFiltro);
+  return ids.isEmpty() ? 0 : ids.first();
+}
+
+/**
+ * @brief Detecta en texto libre el nombre de alguna tienda registrada en BD.
+ */
+QString detectarNombreTiendaEnTexto(const QString &texto) {
+  const QString txtLow = texto.trimmed().toLower();
+  if (txtLow.isEmpty())
+    return QString();
+
+  const QList<TiendaDisponibleIA> tiendas = obtenerTiendasDisponibles();
+  for (const TiendaDisponibleIA &t : tiendas) {
+    if (txtLow.contains(t.nombre.toLower()))
+      return t.nombre;
+  }
+  if (txtLow.contains("esta tienda") || txtLow.contains("mi tienda"))
+    return QStringLiteral("local");
+  return QString();
+}
+} // namespace
 
 /**
  * @brief Constructor de AsistenteIA.
@@ -32,8 +152,8 @@ AsistenteIA::AsistenteIA(QObject *parent)
     : QObject(parent), m_netManager(new QNetworkAccessManager(this)),
       m_procesando(false), m_profundidadToolCalls(0), m_tiempoInicioMs(0),
       m_ultimoLogId(0) {
-  // Cargar configuración de Ollama desde tienda.ini global
-  QString iniPath = Configuracion::rutaIniGlobal();
+  // Cargar configuración de Ollama desde tienda.ini (escritura > global)
+  QString iniPath = Configuracion::rutaIniLectura("Ollama/url");
   QSettings settings(iniPath, QSettings::IniFormat);
   settings.beginGroup("Ollama");
   m_baseUrl =
@@ -170,9 +290,9 @@ QString AsistenteIA::obtenerModeloCentralizado() {
     }
   }
 
-  // 2. Si no se halló registro en BD, leer de tienda.ini global como respaldo
+  // 2. Si no se halló registro en BD, leer de tienda.ini como respaldo
   if (modelo.isEmpty()) {
-    QString iniPath = Configuracion::rutaIniGlobal();
+    QString iniPath = Configuracion::rutaIniLectura("Ollama/modelo");
     QSettings settings(iniPath, QSettings::IniFormat);
     settings.beginGroup("Ollama");
     modelo = settings.value("modelo", "qwen3:14b-64k").toString().trimmed();
@@ -228,8 +348,8 @@ bool AsistenteIA::guardarModeloCentralizado(const QString &nuevoModelo) {
     }
   }
 
-  // Guardar también en tienda.ini global como respaldo
-  QString iniPath = Configuracion::rutaIniGlobal();
+  // Guardar también en tienda.ini de escritura como respaldo
+  QString iniPath = Configuracion::rutaIniEscritura();
   QSettings settings(iniPath, QSettings::IniFormat);
   settings.beginGroup("Ollama");
   settings.setValue("modelo", mod);
@@ -266,9 +386,9 @@ int AsistenteIA::obtenerNumCtxCentralizado() {
     }
   }
 
-  // 2. Si no está en BD, consultar tienda.ini global
+  // 2. Si no está en BD, consultar tienda.ini como respaldo
   if (numCtx <= 0) {
-    QString iniPath = Configuracion::rutaIniGlobal();
+    QString iniPath = Configuracion::rutaIniLectura("Ollama/num_ctx");
     QSettings settings(iniPath, QSettings::IniFormat);
     settings.beginGroup("Ollama");
     numCtx = settings.value("num_ctx", 32768).toInt();
@@ -325,8 +445,8 @@ bool AsistenteIA::guardarNumCtxCentralizado(int nuevoNumCtx) {
     }
   }
 
-  // Guardar también en tienda.ini global
-  QString iniPath = Configuracion::rutaIniGlobal();
+  // Guardar también en tienda.ini de escritura
+  QString iniPath = Configuracion::rutaIniEscritura();
   QSettings settings(iniPath, QSettings::IniFormat);
   settings.beginGroup("Ollama");
   settings.setValue("num_ctx", nuevoNumCtx);
@@ -628,14 +748,17 @@ QJsonObject AsistenteIA::construirMensajeSistema() {
           "14. Facturas y Albaranes de Compra de un Producto -> "
           "'buscar_facturas_compra_articulo' (codigo: '8428532230061', "
           "producto: 'Ecomil almendra', proveedor: 'Biomafer', tienda: "
-          "'todas', limite: 1 si piden 'la última factura'). Úsalo SIEMPRE que "
+          "'todas', limite: 1 si piden 'la última factura'). Úsalo cuando "
           "pregunten por 'facturas de compra de un artículo', 'en qué factura "
           "entró', 'cuándo se compró X producto', o compras históricas "
-          "detalladas de un artículo a un proveedor.\n"
-          "15. Pedidos de Compra a Proveedores -> 'consultar_pedidos' "
-          "(id_pedido: 'NF26/419', proveedor: 'Nutrinat', producto: "
-          "'Citrobiotic', estado: 'aceptados'). Permite buscar pedidos o "
-          "albaranes aceptados o borradores sin aceptar.\n"
+          "detalladas de un artículo a un proveedor. Si piden un listado "
+          "general de facturas o albaranes de un proveedor o tienda sin "
+          "artículo concreto, usa 'consultar_pedidos'.\n"
+          "15. Pedidos, Facturas y Albaranes de Compra a Proveedores -> "
+          "'consultar_pedidos' (id_pedido: 'NF26/419', proveedor: 'Actibios', "
+          "tienda: 'Emeicjac', fecha_inicio, fecha_fin, estado: 'aceptados'). "
+          "Úsalo SIEMPRE para listar facturas, albaranes o pedidos de compra "
+          "de un proveedor o de una tienda en un mes o rango de fechas.\n"
           "16. Movimientos de Dinero y Caja Chica -> "
           "'consultar_movimientos_caja' (tienda: 'todas', fecha_inicio, "
           "fecha_fin, tipo: 'entradas'/'salidas', concepto: 'porte').\n"
@@ -644,11 +767,13 @@ QJsonObject AsistenteIA::construirMensajeSistema() {
           "true).\n"
           "18. Arqueos Diarios -> 'ultimos_arqueos' (tienda: 'todas', limite: "
           "10).\n"
-          "19. Horas Pico, Mejor Día o Tickets Medios -> "
-          "'facturacion_por_horas' (agrupar_por: 'dia_semana', 'mes' o "
-          "'horas', fecha_inicio, fecha_fin, tienda). Úsalo cuando pregunten "
-          "por 'número medio de tickets por día', 'tickets de cada mes', horas "
-          "con más facturación o evolución mensual.\n"
+          "19. Horas Pico, Productos por Franja Horaria, Mejor Día o Tickets "
+          "Medios -> 'facturacion_por_horas' (agrupar_por: 'dia_semana', "
+          "'mes', 'horas' o 'productos', hora_inicio: '11:00', hora_fin, "
+          "incluir_productos: true, fecha_inicio, fecha_fin, tienda). Úsalo "
+          "cuando pregunten por productos vendidos a partir de una hora o en "
+          "una franja horaria, 'número medio de tickets por día', 'tickets de "
+          "cada mes', horas con más facturación o evolución mensual.\n"
           "20. Usuarios y Rendimiento -> 'consultar_usuarios', "
           "'ventas_por_usuario' (usuario: 'nombre' o 'todos', agrupar_por: "
           "'ranking'/'dia'/'mes'), 'actividad_usuario'.\n"
@@ -822,8 +947,7 @@ AsistenteIA::construirDefinicionHerramientas(const QString &peticionUsuario) {
     bool pideCompras =
         txtContexto.contains("proveedor") || txtContexto.contains("compra") ||
         txtContexto.contains("pedido") || txtContexto.contains("albaran") ||
-        txtContexto.contains("factura de compra") ||
-        txtContexto.contains("facturas compra") ||
+        txtContexto.contains("factura") ||
         txtContexto.contains("recibido") ||
         txtContexto.contains("distribuidor");
 
@@ -1559,22 +1683,46 @@ AsistenteIA::construirDefinicionHerramientas(const QString &peticionUsuario) {
     func["name"] = "facturacion_por_horas";
     func["description"] =
         "Obtiene el ranking del mejor día de la semana (agrupar_por: "
-        "'dia_semana') o de las horas/franjas horarias con más facturación "
-        "(agrupar_por: 'horas'), filtrando por fechas o tienda.";
+        "'dia_semana'), la evolución mensual (agrupar_por: 'mes'), las franjas "
+        "horarias con más facturación (agrupar_por: 'horas') o los productos "
+        "vendidos en una franja horaria (agrupar_por: 'productos' o "
+        "incluir_productos: true), filtrando por horas, fechas o tienda.";
 
     QJsonObject props;
     QJsonObject propAgrupar;
     propAgrupar["type"] = "string";
     propAgrupar["description"] =
-        "'dia_semana' (para saber el mejor día de la semana: Lunes, Miércoles, "
-        "etc.) o 'horas' (para franjas horarias: 10:00-11:00, etc.). Por "
-        "defecto 'horas'.";
+        "'dia_semana' (mejor día de la semana), 'mes' (evolución mensual), "
+        "'horas' (franjas horarias: 10:00-11:00, etc.) o 'productos' (productos "
+        "vendidos en la franja horaria). Por defecto 'horas'.";
     props["agrupar_por"] = propAgrupar;
+
+    QJsonObject propHoraI;
+    propHoraI["type"] = "string";
+    propHoraI["description"] =
+        "Hora de inicio opcional para filtrar ventas desde esa hora (ej. '11' "
+        "o '11:00').";
+    props["hora_inicio"] = propHoraI;
+
+    QJsonObject propHoraF;
+    propHoraF["type"] = "string";
+    propHoraF["description"] =
+        "Hora de fin opcional para filtrar ventas hasta esa hora (ej. '14' o "
+        "'14:00').";
+    props["hora_fin"] = propHoraF;
+
+    QJsonObject propIncluirProd;
+    propIncluirProd["type"] = "boolean";
+    propIncluirProd["description"] =
+        "Si es true, devuelve el listado de productos vendidos en la franja "
+        "horaria indicada (con unidades, importe y tiendas).";
+    props["incluir_productos"] = propIncluirProd;
 
     QJsonObject propLim;
     propLim["type"] = "integer";
     propLim["description"] =
-        "Número de resultados a devolver (por defecto 3 o 7)";
+        "Número de resultados a devolver (por defecto 3 en ranking de horas, o "
+        "30 al listar productos)";
     props["limite"] = propLim;
 
     QJsonObject propFechaI;
@@ -1692,8 +1840,11 @@ AsistenteIA::construirDefinicionHerramientas(const QString &peticionUsuario) {
     QJsonObject func;
     func["name"] = "consultar_pedidos";
     func["description"] =
-        "Consulta pedidos a proveedores externos. Por defecto busca y muestra "
-        "ÚNICAMENTE pedidos ACEPTADOS/RECIBIDOS (histórico de compras reales). "
+        "Consulta y lista pedidos, albaranes y facturas de compra a proveedores "
+        "externos (con número de factura, fecha, tienda, proveedor e importes). "
+        "Es la herramienta principal para listar facturas o compras realizadas a "
+        "un proveedor o en una tienda. Por defecto busca y muestra ÚNICAMENTE "
+        "pedidos/facturas ACEPTADOS/RECIBIDOS (histórico real de compras). "
         "Solo consulta pedidos 'sin_aceptar' / 'pendientes' (borradores de lo "
         "que se va a pedir) si el usuario lo solicita explícitamente.";
 
@@ -2205,11 +2356,11 @@ AsistenteIA::construirDefinicionHerramientas(const QString &peticionUsuario) {
     QJsonObject func;
     func["name"] = "buscar_facturas_compra_articulo";
     func["description"] =
-        "Busca facturas y albaranes de compra a proveedores de un producto o "
-        "artículo específico por su código de barras (EAN), descripción o "
-        "proveedor. Muestra el número de factura/albarán, fecha, proveedor, "
-        "cantidad comprada, precio de costo, descuento, PVP y caducidad en "
-        "cualquier tienda.";
+        "Busca líneas de compra de un producto o artículo específico (por EAN o "
+        "descripción) o un número de documento concreto en las facturas y "
+        "albaranes de proveedores. Para listar las facturas o compras generales "
+        "de un proveedor/tienda sin buscar un artículo concreto, usa mejor "
+        "'consultar_pedidos'.";
 
     QJsonObject props;
 
@@ -3240,9 +3391,15 @@ void AsistenteIA::onChatReplyFinished(QNetworkReply *reply) {
           int maxP = qMin(topP.size(), 10);
           for (int pIdx = 0; pIdx < maxP; ++pIdx) {
             QJsonObject p = topP[pIdx].toObject();
+            QString nomProd = p.value("producto").toString();
+            QString codProd = p.value("codigo").toString().trimmed();
+            QString prodTexto =
+                codProd.isEmpty()
+                    ? nomProd
+                    : QString("[%1](articulo://%2)").arg(nomProd, codProd);
             md += QString("| %1 | %2 | %3 | %4 |\n")
                       .arg(p.value("posicion").toInt())
-                      .arg(p.value("producto").toString())
+                      .arg(prodTexto)
                       .arg(p.value("unidades_vendidas").toDouble())
                       .arg(p.value("total_facturado").toString());
           }
@@ -3723,14 +3880,14 @@ struct AreaSaludNatural {
 };
 
 static QList<AreaSaludNatural> g_cacheConocimiento;
-static bool g_conocimientoCargado = false;
+static std::atomic<bool> g_conocimientoCargado{false};
 
 /**
  * @brief Obtiene la base de conocimiento activa desde la base de datos (con
  * caché y fallback).
  */
 static QList<AreaSaludNatural> obtenerConocimientoFitoterapia() {
-  if (g_conocimientoCargado && !g_cacheConocimiento.isEmpty()) {
+  if (g_conocimientoCargado.load() && !g_cacheConocimiento.isEmpty()) {
     return g_cacheConocimiento;
   }
 
@@ -3850,12 +4007,16 @@ static QList<AreaSaludNatural> obtenerConocimientoFitoterapia() {
     }
   }
 
-  g_conocimientoCargado = true;
+  g_conocimientoCargado.store(true);
   return g_cacheConocimiento;
 }
 
+void AsistenteIA::invalidarCacheConocimiento() {
+  g_conocimientoCargado.store(false);
+}
+
 void AsistenteIA::recargarConocimiento() {
-  g_conocimientoCargado = false;
+  g_conocimientoCargado.store(false);
   obtenerConocimientoFitoterapia();
   qDebug() << "AsistenteIA: Base de conocimiento recargada con"
            << g_cacheConocimiento.size() << "categorías activas.";
@@ -3962,16 +4123,7 @@ QJsonObject AsistenteIA::toolConsultarStock(const QJsonObject &args) {
   if (tiendaFiltro.isEmpty())
     tiendaFiltro = "todas";
 
-  int idTiendaFiltro = 0;
-  QString tNorm = tiendaFiltro.toLower();
-  if (tNorm.contains("emeic"))
-    idTiendaFiltro = 1;
-  else if (tNorm.contains("casa"))
-    idTiendaFiltro = 2;
-  else if (tNorm.contains("cerv"))
-    idTiendaFiltro = 3;
-  else if (tNorm == "local" || tNorm.contains("sucursal"))
-    idTiendaFiltro = (conf ? conf->getIdTienda() : 4);
+  int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
 
   QJsonObject res;
   QJsonArray articulosArray;
@@ -4646,16 +4798,7 @@ QJsonObject AsistenteIA::toolArticulosBajoMinimo(const QJsonObject &args) {
   if (tiendaFiltro.isEmpty())
     tiendaFiltro = "todas";
 
-  int idTiendaFiltro = 0;
-  QString tNorm = tiendaFiltro.toLower();
-  if (tNorm.contains("emeic"))
-    idTiendaFiltro = 1;
-  else if (tNorm.contains("casa"))
-    idTiendaFiltro = 2;
-  else if (tNorm.contains("cerv"))
-    idTiendaFiltro = 3;
-  else if (tNorm == "local" || tNorm.contains("sucursal"))
-    idTiendaFiltro = (conf ? conf->getIdTienda() : 4);
+  int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
 
   QJsonObject res;
   QJsonArray articulosArray;
@@ -4812,20 +4955,7 @@ QJsonObject AsistenteIA::toolResumenVentas(const QJsonObject &args) {
   if (tiendaFiltro.isEmpty())
     tiendaFiltro = "todas";
 
-  QList<int> idsTiendas;
-  QString tNorm = tiendaFiltro.toLower();
-  if (tNorm != "todas" && tNorm != "all" && !tNorm.isEmpty()) {
-    if (tNorm.contains("emeic")) {
-      idsTiendas.append(1);
-      idsTiendas.append(0);
-    }
-    if (tNorm.contains("casa"))
-      idsTiendas.append(2);
-    if (tNorm.contains("cerv"))
-      idsTiendas.append(3);
-    if (tNorm.contains("local") || tNorm.contains("sucursal"))
-      idsTiendas.append(conf ? conf->getIdTienda() : 4);
-  }
+  QList<int> idsTiendas = resolverIdsTiendasFiltro(tiendaFiltro);
 
   // 3. Filtros adicionales de línea: familia, fabricante, producto
   QString familia = args.value("familia").toString().trimmed();
@@ -4955,62 +5085,143 @@ QJsonObject AsistenteIA::toolResumenVentas(const QJsonObject &args) {
       whereSql += "AND (v.producto LIKE :prod OR v.codigo_articulo = :prod2) ";
 
     // 1.1 Desglose por tienda y totales
-    QSqlQuery qT(dbNube);
-    QString sqlT =
-        "SELECT v.id_tienda, "
-        "CASE WHEN v.id_tienda IN (0, 1) THEN 'Emeicjac' ELSE v.tienda END as "
-        "nombre_tienda, "
-        "COUNT(DISTINCT CONCAT(v.id_tienda, '-', v.ticket)) as num_tickets, "
-        "COALESCE(SUM(v.cantidad), 0) as total_unidades, "
-        "COALESCE(SUM(v.total), 0) as total_ventas, "
-        "COALESCE(SUM(CASE WHEN v.id_forma_pago = 1 THEN v.total ELSE 0 END), "
-        "0) as total_efectivo, "
-        "COALESCE(SUM(CASE WHEN COALESCE(v.id_forma_pago, 0) != 1 THEN v.total "
-        "ELSE 0 END), 0) as total_tarjeta "
-        "FROM vista_ventas_detalladas v " +
-        whereSql +
-        "GROUP BY v.id_tienda, CASE WHEN v.id_tienda IN (0, 1) THEN 'Emeicjac' "
-        "ELSE v.tienda END ORDER BY total_ventas DESC";
-    qT.prepare(sqlT);
-    qT.bindValue(":f1", fechaI);
-    qT.bindValue(":f2", fechaF);
-    if (!fabricante.isEmpty()) {
-      qT.bindValue(":fab", "%" + fabricante + "%");
-      qT.bindValue(":fab2", "%" + fabricante + "%");
-    }
-    if (!familia.isEmpty()) {
-      qT.bindValue(":fam", "%" + familia + "%");
-      if (!familiaNegativa)
-        qT.bindValue(":fam2", "%" + familia + "%");
-    }
-    if (!producto.isEmpty()) {
-      qT.bindValue(":prod", "%" + producto + "%");
-      qT.bindValue(":prod2", producto);
+    // No fusionar id_tienda = 0 con Emeicjac (id_tienda = 1): si una tienda
+    // sincroniza con id_tienda = 0 por error de configuración, debe mostrarse
+    // separada ('Tienda 0') y no mezclarse con Emeicjac.
+    QString strIdsLista;
+    if (!idsTiendas.isEmpty()) {
+      QStringList strIds;
+      for (int idT : idsTiendas)
+        strIds.append(QString::number(idT));
+      strIdsLista = strIds.join(",");
     }
 
-    if (qT.exec()) {
-      consultadoNube = true;
-      while (qT.next()) {
-        int numT = qT.value("num_tickets").toInt();
-        double uds = qT.value("total_unidades").toDouble();
-        double vTot = qT.value("total_ventas").toDouble();
-        double vEfec = qT.value("total_efectivo").toDouble();
-        double vTarj = qT.value("total_tarjeta").toDouble();
+    if (!hayFiltrosDetalle && !incluirSerieB) {
+      // Sin filtros de detalle ni serie B: consultar tickets_nube + fpago para
+      // obtener los importes netos reales (tras descuentos globales y vales),
+      // cuadrando exactamente con Estadísticas, y sumar unidades desde líneas.
+      QMap<int, double> unidadesPorTienda;
+      QSqlQuery qU(dbNube);
+      QString sqlU =
+          "SELECT l.id_tienda, COALESCE(SUM(l.cantidad), 0) AS total_unidades "
+          "FROM lineasticket_nube l "
+          "WHERE l.fecha >= :f1 AND l.fecha <= :f2 AND l.nticket NOT LIKE 'B%' ";
+      if (!strIdsLista.isEmpty())
+        sqlU += QString("AND l.id_tienda IN (%1) ").arg(strIdsLista);
+      sqlU += "GROUP BY l.id_tienda";
+      qU.prepare(sqlU);
+      qU.bindValue(":f1", fechaI);
+      qU.bindValue(":f2", fechaF);
+      if (qU.exec()) {
+        while (qU.next()) {
+          unidadesPorTienda[qU.value("id_tienda").toInt()] =
+              qU.value("total_unidades").toDouble();
+        }
+      }
 
-        totalGlobalTickets += numT;
-        totalGlobalUnidades += uds;
-        totalGlobalVentas += vTot;
-        totalGlobalEfectivo += vEfec;
-        totalGlobalTarjeta += vTarj;
+      QSqlQuery qT(dbNube);
+      QString sqlT =
+          "SELECT t.id_tienda, "
+          "COALESCE(ti.nombre, CONCAT('Tienda ', t.id_tienda)) AS nombre_tienda, "
+          "COUNT(*) AS num_tickets, "
+          "COALESCE(SUM(t.total), 0) AS total_ventas, "
+          "COALESCE(SUM(CASE WHEN COALESCE(fp.efectivo, CASE WHEN t.fpago = 1 THEN 1 ELSE 0 END) = 1 "
+          "THEN t.total ELSE 0 END), 0) AS total_efectivo, "
+          "COALESCE(SUM(CASE WHEN COALESCE(fp.efectivo, CASE WHEN t.fpago = 1 THEN 1 ELSE 0 END) = 0 "
+          "THEN t.total ELSE 0 END), 0) AS total_tarjeta "
+          "FROM tickets_nube t "
+          "LEFT JOIN tiendas ti ON t.id_tienda = ti.id "
+          "LEFT JOIN fpago fp ON t.fpago = fp.id "
+          "WHERE t.fecha >= :f1 AND t.fecha <= :f2 ";
+      if (!strIdsLista.isEmpty())
+        sqlT += QString("AND t.id_tienda IN (%1) ").arg(strIdsLista);
+      sqlT += "GROUP BY t.id_tienda, nombre_tienda ORDER BY total_ventas DESC";
+      qT.prepare(sqlT);
+      qT.bindValue(":f1", fechaI);
+      qT.bindValue(":f2", fechaF);
 
-        QJsonObject tInfo;
-        tInfo["tienda"] = qT.value("nombre_tienda").toString();
-        tInfo["numero_tickets"] = numT;
-        tInfo["unidades_vendidas"] = uds;
-        tInfo["total_ventas"] = QString::number(vTot, 'f', 2) + " €";
-        tInfo["total_efectivo"] = QString::number(vEfec, 'f', 2) + " €";
-        tInfo["total_tarjeta"] = QString::number(vTarj, 'f', 2) + " €";
-        desgloseTiendas.append(tInfo);
+      if (qT.exec()) {
+        consultadoNube = true;
+        while (qT.next()) {
+          int idT = qT.value("id_tienda").toInt();
+          int numT = qT.value("num_tickets").toInt();
+          double uds = unidadesPorTienda.value(idT, 0.0);
+          double vTot = qT.value("total_ventas").toDouble();
+          double vEfec = qT.value("total_efectivo").toDouble();
+          double vTarj = qT.value("total_tarjeta").toDouble();
+
+          totalGlobalTickets += numT;
+          totalGlobalUnidades += uds;
+          totalGlobalVentas += vTot;
+          totalGlobalEfectivo += vEfec;
+          totalGlobalTarjeta += vTarj;
+
+          QJsonObject tInfo;
+          tInfo["tienda"] = qT.value("nombre_tienda").toString();
+          tInfo["numero_tickets"] = numT;
+          tInfo["unidades_vendidas"] = uds;
+          tInfo["total_ventas"] = QString::number(vTot, 'f', 2) + " €";
+          tInfo["total_efectivo"] = QString::number(vEfec, 'f', 2) + " €";
+          tInfo["total_tarjeta"] = QString::number(vTarj, 'f', 2) + " €";
+          desgloseTiendas.append(tInfo);
+        }
+      }
+    } else {
+      QSqlQuery qT(dbNube);
+      QString sqlT =
+          "SELECT v.id_tienda, "
+          "v.tienda as nombre_tienda, "
+          "COUNT(DISTINCT CONCAT(v.id_tienda, '-', v.ticket)) as num_tickets, "
+          "COALESCE(SUM(v.cantidad), 0) as total_unidades, "
+          "COALESCE(SUM(v.total), 0) as total_ventas, "
+          "COALESCE(SUM(CASE WHEN v.forma_pago = 'Efectivo' THEN v.total ELSE 0 END), "
+          "0) as total_efectivo, "
+          "COALESCE(SUM(CASE WHEN v.forma_pago != 'Efectivo' THEN v.total "
+          "ELSE 0 END), 0) as total_tarjeta "
+          "FROM vista_ventas_detalladas v " +
+          whereSql +
+          "GROUP BY v.id_tienda, v.tienda ORDER BY total_ventas DESC";
+      qT.prepare(sqlT);
+      qT.bindValue(":f1", fechaI);
+      qT.bindValue(":f2", fechaF);
+      if (!fabricante.isEmpty()) {
+        qT.bindValue(":fab", "%" + fabricante + "%");
+        qT.bindValue(":fab2", "%" + fabricante + "%");
+      }
+      if (!familia.isEmpty()) {
+        qT.bindValue(":fam", "%" + familia + "%");
+        if (!familiaNegativa)
+          qT.bindValue(":fam2", "%" + familia + "%");
+      }
+      if (!producto.isEmpty()) {
+        qT.bindValue(":prod", "%" + producto + "%");
+        qT.bindValue(":prod2", producto);
+      }
+
+      if (qT.exec()) {
+        consultadoNube = true;
+        while (qT.next()) {
+          int numT = qT.value("num_tickets").toInt();
+          double uds = qT.value("total_unidades").toDouble();
+          double vTot = qT.value("total_ventas").toDouble();
+          double vEfec = qT.value("total_efectivo").toDouble();
+          double vTarj = qT.value("total_tarjeta").toDouble();
+
+          totalGlobalTickets += numT;
+          totalGlobalUnidades += uds;
+          totalGlobalVentas += vTot;
+          totalGlobalEfectivo += vEfec;
+          totalGlobalTarjeta += vTarj;
+
+          QJsonObject tInfo;
+          tInfo["tienda"] = qT.value("nombre_tienda").toString();
+          tInfo["numero_tickets"] = numT;
+          tInfo["unidades_vendidas"] = uds;
+          tInfo["total_ventas"] = QString::number(vTot, 'f', 2) + " €";
+          tInfo["total_efectivo"] = QString::number(vEfec, 'f', 2) + " €";
+          tInfo["total_tarjeta"] = QString::number(vTarj, 'f', 2) + " €";
+          desgloseTiendas.append(tInfo);
+        }
       }
     }
 
@@ -5057,55 +5268,120 @@ QJsonObject AsistenteIA::toolResumenVentas(const QJsonObject &args) {
     // 1.3 Desglose diario (si el periodo comprende varios días)
     if (fechaI != fechaF || args.value("desglosar_dias").toBool(false) ||
         args.value("desglosar_por_dia").toBool(false)) {
-      QSqlQuery qD(dbNube);
-      QString sqlD =
-          "SELECT v.fecha, "
-          "CASE DAYOFWEEK(v.fecha) "
-          "  WHEN 1 THEN 'Domingo' WHEN 2 THEN 'Lunes' WHEN 3 THEN 'Martes' "
-          "  WHEN 4 THEN 'Miércoles' WHEN 5 THEN 'Jueves' WHEN 6 THEN "
-          "'Viernes' WHEN 7 THEN 'Sábado' END as dia_semana, "
-          "COUNT(DISTINCT CONCAT(v.id_tienda, '-', v.ticket)) as num_tickets, "
-          "COALESCE(SUM(v.cantidad), 0) as total_unidades, "
-          "COALESCE(SUM(v.total), 0) as total_ventas, "
-          "COALESCE(SUM(CASE WHEN v.id_forma_pago = 1 THEN v.total ELSE 0 "
-          "END), 0) as total_efectivo, "
-          "COALESCE(SUM(CASE WHEN COALESCE(v.id_forma_pago, 0) != 1 THEN "
-          "v.total ELSE 0 END), 0) as total_tarjeta "
-          "FROM vista_ventas_detalladas v " +
-          whereSql + "GROUP BY v.fecha ORDER BY v.fecha ASC";
-      qD.prepare(sqlD);
-      qD.bindValue(":f1", fechaI);
-      qD.bindValue(":f2", fechaF);
-      if (!fabricante.isEmpty()) {
-        qD.bindValue(":fab", "%" + fabricante + "%");
-        qD.bindValue(":fab2", "%" + fabricante + "%");
-      }
-      if (!familia.isEmpty()) {
-        qD.bindValue(":fam", "%" + familia + "%");
-        if (!familiaNegativa)
-          qD.bindValue(":fam2", "%" + familia + "%");
-      }
-      if (!producto.isEmpty()) {
-        qD.bindValue(":prod", "%" + producto + "%");
-        qD.bindValue(":prod2", producto);
-      }
-      if (qD.exec()) {
-        while (qD.next()) {
-          QJsonObject dInfo;
-          dInfo["fecha"] = qD.value("fecha").toDate().toString("yyyy-MM-dd");
-          dInfo["dia_semana"] = qD.value("dia_semana").toString();
-          dInfo["numero_tickets"] = qD.value("num_tickets").toInt();
-          dInfo["unidades_vendidas"] = qD.value("total_unidades").toDouble();
-          dInfo["total_ventas"] =
-              QString::number(qD.value("total_ventas").toDouble(), 'f', 2) +
-              " €";
-          dInfo["total_efectivo"] =
-              QString::number(qD.value("total_efectivo").toDouble(), 'f', 2) +
-              " €";
-          dInfo["total_tarjeta"] =
-              QString::number(qD.value("total_tarjeta").toDouble(), 'f', 2) +
-              " €";
-          desgloseDiasArray.append(dInfo);
+      if (!hayFiltrosDetalle && !incluirSerieB) {
+        QMap<QString, double> unidadesPorDia;
+        QSqlQuery qUD(dbNube);
+        QString sqlUD =
+            "SELECT DATE_FORMAT(l.fecha, '%Y-%m-%d') AS f_str, "
+            "COALESCE(SUM(l.cantidad), 0) AS total_unidades "
+            "FROM lineasticket_nube l "
+            "WHERE l.fecha >= :f1 AND l.fecha <= :f2 AND l.nticket NOT LIKE 'B%' ";
+        if (!strIdsLista.isEmpty())
+          sqlUD += QString("AND l.id_tienda IN (%1) ").arg(strIdsLista);
+        sqlUD += "GROUP BY f_str";
+        qUD.prepare(sqlUD);
+        qUD.bindValue(":f1", fechaI);
+        qUD.bindValue(":f2", fechaF);
+        if (qUD.exec()) {
+          while (qUD.next()) {
+            unidadesPorDia[qUD.value("f_str").toString()] =
+                qUD.value("total_unidades").toDouble();
+          }
+        }
+
+        QSqlQuery qD(dbNube);
+        QString sqlD =
+            "SELECT DATE_FORMAT(t.fecha, '%Y-%m-%d') AS f_str, "
+            "CASE DAYOFWEEK(t.fecha) "
+            "  WHEN 1 THEN 'Domingo' WHEN 2 THEN 'Lunes' WHEN 3 THEN 'Martes' "
+            "  WHEN 4 THEN 'Miércoles' WHEN 5 THEN 'Jueves' WHEN 6 THEN "
+            "'Viernes' WHEN 7 THEN 'Sábado' END AS dia_semana, "
+            "COUNT(*) AS num_tickets, "
+            "COALESCE(SUM(t.total), 0) AS total_ventas, "
+            "COALESCE(SUM(CASE WHEN COALESCE(fp.efectivo, CASE WHEN t.fpago = 1 THEN 1 ELSE 0 END) = 1 "
+            "THEN t.total ELSE 0 END), 0) AS total_efectivo, "
+            "COALESCE(SUM(CASE WHEN COALESCE(fp.efectivo, CASE WHEN t.fpago = 1 THEN 1 ELSE 0 END) = 0 "
+            "THEN t.total ELSE 0 END), 0) AS total_tarjeta "
+            "FROM tickets_nube t "
+            "LEFT JOIN fpago fp ON t.fpago = fp.id "
+            "WHERE t.fecha >= :f1 AND t.fecha <= :f2 ";
+        if (!strIdsLista.isEmpty())
+          sqlD += QString("AND t.id_tienda IN (%1) ").arg(strIdsLista);
+        sqlD += "GROUP BY f_str, dia_semana ORDER BY f_str ASC";
+        qD.prepare(sqlD);
+        qD.bindValue(":f1", fechaI);
+        qD.bindValue(":f2", fechaF);
+        if (qD.exec()) {
+          while (qD.next()) {
+            const QString fechaStr = qD.value("f_str").toString();
+            QJsonObject dInfo;
+            dInfo["fecha"] = fechaStr;
+            dInfo["dia_semana"] = qD.value("dia_semana").toString();
+            dInfo["numero_tickets"] = qD.value("num_tickets").toInt();
+            dInfo["unidades_vendidas"] = unidadesPorDia.value(fechaStr, 0.0);
+            dInfo["total_ventas"] =
+                QString::number(qD.value("total_ventas").toDouble(), 'f', 2) +
+                " €";
+            dInfo["total_efectivo"] =
+                QString::number(qD.value("total_efectivo").toDouble(), 'f', 2) +
+                " €";
+            dInfo["total_tarjeta"] =
+                QString::number(qD.value("total_tarjeta").toDouble(), 'f', 2) +
+                " €";
+            desgloseDiasArray.append(dInfo);
+          }
+        }
+      } else {
+        QSqlQuery qD(dbNube);
+        QString sqlD =
+            "SELECT DATE_FORMAT(v.fecha, '%Y-%m-%d') AS f_str, "
+            "CASE DAYOFWEEK(v.fecha) "
+            "  WHEN 1 THEN 'Domingo' WHEN 2 THEN 'Lunes' WHEN 3 THEN 'Martes' "
+            "  WHEN 4 THEN 'Miércoles' WHEN 5 THEN 'Jueves' WHEN 6 THEN "
+            "'Viernes' WHEN 7 THEN 'Sábado' END as dia_semana, "
+            "COUNT(DISTINCT CONCAT(v.id_tienda, '-', v.ticket)) as num_tickets, "
+            "COALESCE(SUM(v.cantidad), 0) as total_unidades, "
+            "COALESCE(SUM(v.total), 0) as total_ventas, "
+            "COALESCE(SUM(CASE WHEN v.forma_pago = 'Efectivo' THEN v.total ELSE 0 "
+            "END), 0) as total_efectivo, "
+            "COALESCE(SUM(CASE WHEN v.forma_pago != 'Efectivo' THEN "
+            "v.total ELSE 0 END), 0) as total_tarjeta "
+            "FROM vista_ventas_detalladas v " +
+            whereSql + "GROUP BY f_str, dia_semana ORDER BY f_str ASC";
+        qD.prepare(sqlD);
+        qD.bindValue(":f1", fechaI);
+        qD.bindValue(":f2", fechaF);
+        if (!fabricante.isEmpty()) {
+          qD.bindValue(":fab", "%" + fabricante + "%");
+          qD.bindValue(":fab2", "%" + fabricante + "%");
+        }
+        if (!familia.isEmpty()) {
+          qD.bindValue(":fam", "%" + familia + "%");
+          if (!familiaNegativa)
+            qD.bindValue(":fam2", "%" + familia + "%");
+        }
+        if (!producto.isEmpty()) {
+          qD.bindValue(":prod", "%" + producto + "%");
+          qD.bindValue(":prod2", producto);
+        }
+        if (qD.exec()) {
+          while (qD.next()) {
+            QJsonObject dInfo;
+            dInfo["fecha"] = qD.value("f_str").toString();
+            dInfo["dia_semana"] = qD.value("dia_semana").toString();
+            dInfo["numero_tickets"] = qD.value("num_tickets").toInt();
+            dInfo["unidades_vendidas"] = qD.value("total_unidades").toDouble();
+            dInfo["total_ventas"] =
+                QString::number(qD.value("total_ventas").toDouble(), 'f', 2) +
+                " €";
+            dInfo["total_efectivo"] =
+                QString::number(qD.value("total_efectivo").toDouble(), 'f', 2) +
+                " €";
+            dInfo["total_tarjeta"] =
+                QString::number(qD.value("total_tarjeta").toDouble(), 'f', 2) +
+                " €";
+            desgloseDiasArray.append(dInfo);
+          }
         }
       }
     }
@@ -5345,16 +5621,7 @@ QJsonObject AsistenteIA::toolUltimosArqueos(const QJsonObject &args) {
   if (tiendaFiltro.isEmpty())
     tiendaFiltro = "todas";
 
-  int idTiendaFiltro = 0;
-  QString tNorm = tiendaFiltro.toLower();
-  if (tNorm.contains("emeic"))
-    idTiendaFiltro = 1;
-  else if (tNorm.contains("casa"))
-    idTiendaFiltro = 2;
-  else if (tNorm.contains("cerv"))
-    idTiendaFiltro = 3;
-  else if (tNorm == "local" || tNorm.contains("sucursal"))
-    idTiendaFiltro = (conf ? conf->getIdTienda() : 4);
+  int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
 
   QJsonArray arqueosArray;
   QJsonArray ultimosPorTiendaArray;
@@ -6654,18 +6921,10 @@ QJsonObject AsistenteIA::toolProductosMasVendidos(const QJsonObject &args) {
   if (tiendaFiltro.isEmpty())
     tiendaFiltro = "todas";
 
-  int idTiendaFiltro = 0;
+  int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
   QString tNorm = tiendaFiltro.toLower();
-  if (tNorm.contains("emeic"))
-    idTiendaFiltro = 1;
-  else if (tNorm.contains("casa"))
-    idTiendaFiltro = 2;
-  else if (tNorm.contains("cerv"))
-    idTiendaFiltro = 3;
-  else if (tNorm == "local" || tNorm.contains("sucursal"))
-    idTiendaFiltro = (conf ? conf->getIdTienda() : 4);
-  else if (tNorm != "todas" && tNorm != "all" && tNorm != "red" &&
-           !tNorm.isEmpty()) {
+  if (idTiendaFiltro == 0 && tNorm != "todas" && tNorm != "all" &&
+      tNorm != "red" && !tNorm.isEmpty()) {
     // La IA confundió 'fabricante' o 'producto' y lo pasó en el argumento
     // 'tienda' (ej. tienda: "Santiveri")
     if (fabricante.isEmpty()) {
@@ -6674,7 +6933,6 @@ QJsonObject AsistenteIA::toolProductosMasVendidos(const QJsonObject &args) {
       termino = tiendaFiltro;
     }
     tiendaFiltro = "todas";
-    idTiendaFiltro = 0;
   }
 
   bool desglosarMeses = args.value("desglosar_por_mes").toBool(false);
@@ -7319,16 +7577,7 @@ QJsonObject AsistenteIA::toolComparativaVentas(const QJsonObject &args) {
   if (tiendaFiltro.isEmpty())
     tiendaFiltro = "todas";
 
-  int idTiendaFiltro = 0;
-  QString tNorm = tiendaFiltro.toLower();
-  if (tNorm.contains("emeic"))
-    idTiendaFiltro = 1;
-  else if (tNorm.contains("casa"))
-    idTiendaFiltro = 2;
-  else if (tNorm.contains("cerv"))
-    idTiendaFiltro = 3;
-  else if (tNorm == "local" || tNorm.contains("sucursal"))
-    idTiendaFiltro = (conf ? conf->getIdTienda() : 4);
+  int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
 
   // Soporte para incluir ventas especiales de serie B / consolidado
   bool incluirSerieB = args.value("incluir_serie_b").toBool(false);
@@ -8691,16 +8940,7 @@ QJsonObject AsistenteIA::toolConsultarCaducidades(const QJsonObject &args) {
   if (tiendaFiltro.isEmpty())
     tiendaFiltro = "todas";
 
-  int idTiendaFiltro = 0;
-  QString tNorm = tiendaFiltro.toLower();
-  if (tNorm.contains("emeic"))
-    idTiendaFiltro = 1;
-  else if (tNorm.contains("casa"))
-    idTiendaFiltro = 2;
-  else if (tNorm.contains("cerv"))
-    idTiendaFiltro = 3;
-  else if (tNorm == "local" || tNorm.contains("sucursal"))
-    idTiendaFiltro = (conf ? conf->getIdTienda() : 4);
+  int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
 
   QJsonObject res;
   QJsonArray lotesArray;
@@ -9208,18 +9448,58 @@ QJsonObject AsistenteIA::toolFacturacionPorHoras(const QJsonObject &args) {
       fechaF = QString("%1-12-31").arg(ano);
   }
 
+  // Normalizar hora_inicio y hora_fin (acepta "11", 11, "11:00", "11:30:00")
+  auto normalizarHora = [](const QJsonValue &val, bool esFin) -> QString {
+    if (val.isUndefined() || val.isNull())
+      return QString();
+    QString s = val.isDouble() ? QString::number(val.toInt())
+                               : val.toString().trimmed();
+    if (s.isEmpty())
+      return QString();
+    s.replace('.', ':');
+    static const QRegularExpression regH("^(\\d{1,2})(?::(\\d{1,2}))?(?::(\\d{1,2}))?$");
+    QRegularExpressionMatch m = regH.match(s);
+    if (!m.hasMatch())
+      return QString();
+    int hh = qBound(0, m.captured(1).toInt(), 23);
+    int mm = m.captured(2).isEmpty() ? (esFin ? 59 : 0)
+                                     : qBound(0, m.captured(2).toInt(), 59);
+    int ss = m.captured(3).isEmpty() ? (esFin ? 59 : 0)
+                                     : qBound(0, m.captured(3).toInt(), 59);
+    return QString("%1:%2:%3")
+        .arg(hh, 2, 10, QChar('0'))
+        .arg(mm, 2, 10, QChar('0'))
+        .arg(ss, 2, 10, QChar('0'));
+  };
+
+  QString horaI = normalizarHora(args.value("hora_inicio"), false);
+  if (horaI.isEmpty())
+    horaI = normalizarHora(args.value("desde_hora"), false);
+  QString horaF = normalizarHora(args.value("hora_fin"), true);
+  if (horaF.isEmpty())
+    horaF = normalizarHora(args.value("hasta_hora"), true);
+
+  const QString userText = obtenerUltimoTextoUsuario();
+  // Respaldo: extraer hora de inicio del texto si no la envió el modelo
+  if (horaI.isEmpty()) {
+    static const QRegularExpression regDesdeHora(
+        "(?:a partir de las|desde las|despues de las|después de las)\\s+"
+        "(\\d{1,2})(?::(\\d{2}))?");
+    QRegularExpressionMatch mH = regDesdeHora.match(userText);
+    if (mH.hasMatch()) {
+      int hh = qBound(0, mH.captured(1).toInt(), 23);
+      int mm = mH.captured(2).isEmpty() ? 0 : qBound(0, mH.captured(2).toInt(), 59);
+      horaI = QString("%1:%2:00")
+                  .arg(hh, 2, 10, QChar('0'))
+                  .arg(mm, 2, 10, QChar('0'));
+    }
+  }
+
   QString tiendaFiltro = args.value("tienda").toString().trimmed();
   if (tiendaFiltro.isEmpty())
     tiendaFiltro = "todas";
 
-  int idTiendaFiltro = 0;
-  QString tNorm = tiendaFiltro.toLower();
-  if (tNorm.contains("emeic"))
-    idTiendaFiltro = 1;
-  else if (tNorm.contains("casa"))
-    idTiendaFiltro = 2;
-  else if (tNorm.contains("cerv"))
-    idTiendaFiltro = 3;
+  int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
 
   QSqlDatabase db;
   bool esNube = false;
@@ -9242,9 +9522,123 @@ QJsonObject AsistenteIA::toolFacturacionPorHoras(const QJsonObject &args) {
   if (agruparPor.isEmpty())
     agruparPor = args.value("criterio").toString().trimmed().toLower();
 
-  bool esMensual = agruparPor.contains("mes") || agruparPor.contains("mensual");
-  bool esDiasSemana = !esMensual && (agruparPor.contains("dia") ||
-                                     agruparPor.contains("semana"));
+  bool incluirProductos = args.value("incluir_productos").toBool(false) ||
+                          agruparPor.contains("prod") ||
+                          agruparPor.contains("art") ||
+                          (!horaI.isEmpty() &&
+                           (userText.contains("producto") ||
+                            userText.contains("articul") ||
+                            userText.contains("artícul") ||
+                            userText.contains("que se ha vendido") ||
+                            userText.contains("qué se ha vendido")));
+
+  bool esMensual = !incluirProductos &&
+                   (agruparPor.contains("mes") || agruparPor.contains("mensual"));
+  bool esDiasSemana = !incluirProductos && !esMensual &&
+                      (agruparPor.contains("dia") ||
+                       agruparPor.contains("semana"));
+
+  // Rama 0: Productos vendidos en una franja horaria concreta
+  if (incluirProductos) {
+    if (fechaI.isEmpty() && fechaF.isEmpty() && ano <= 0) {
+      fechaI = hoy.toString("yyyy-MM-dd");
+      fechaF = fechaI;
+    }
+    int limProd = args.value("limite").toInt();
+    if (limProd <= 0)
+      limProd = args.value("limit").toInt(30);
+    if (limProd <= 0 || limProd > 100)
+      limProd = 30;
+
+    QJsonArray productosArray;
+    QSqlQuery qP(db);
+    QString sqlP;
+    if (esNube) {
+      sqlP = "SELECT l.cod, l.descripcion, "
+             "COALESCE(SUM(l.cantidad), 0) AS total_unidades, "
+             "ROUND(COALESCE(SUM(l.totallinea), 0), 2) AS total_facturado, "
+             "GROUP_CONCAT(DISTINCT COALESCE(ti.nombre, CONCAT('Tienda ', "
+             "l.id_tienda)) ORDER BY ti.nombre SEPARATOR ', ') AS tiendas "
+             "FROM lineasticket_nube l "
+             "LEFT JOIN tiendas ti ON l.id_tienda = ti.id "
+             "WHERE l.nticket NOT LIKE 'B%' ";
+      if (idTiendaFiltro > 0)
+        sqlP += QString("AND l.id_tienda = %1 ").arg(idTiendaFiltro);
+      if (!fechaI.isEmpty())
+        sqlP += "AND l.fecha >= :f1 ";
+      if (!fechaF.isEmpty())
+        sqlP += "AND l.fecha <= :f2 ";
+      if (!horaI.isEmpty())
+        sqlP += "AND l.hora >= :h1 ";
+      if (!horaF.isEmpty())
+        sqlP += "AND l.hora <= :h2 ";
+      sqlP += "GROUP BY l.cod, l.descripcion "
+              "ORDER BY total_unidades DESC, total_facturado DESC LIMIT :limite";
+    } else {
+      sqlP = "SELECT l.cod, l.descripcion, "
+             "COALESCE(SUM(l.cantidad), 0) AS total_unidades, "
+             "ROUND(COALESCE(SUM(l.totallinea), 0), 2) AS total_facturado, "
+             "'Tienda Local' AS tiendas "
+             "FROM lineasticket l "
+             "WHERE l.nticket NOT LIKE 'B%' ";
+      if (!fechaI.isEmpty())
+        sqlP += "AND l.fecha >= :f1 ";
+      if (!fechaF.isEmpty())
+        sqlP += "AND l.fecha <= :f2 ";
+      if (!horaI.isEmpty())
+        sqlP += "AND l.hora >= :h1 ";
+      if (!horaF.isEmpty())
+        sqlP += "AND l.hora <= :h2 ";
+      sqlP += "GROUP BY l.cod, l.descripcion "
+              "ORDER BY total_unidades DESC, total_facturado DESC LIMIT :limite";
+    }
+
+    qP.prepare(sqlP);
+    if (!fechaI.isEmpty())
+      qP.bindValue(":f1", fechaI);
+    if (!fechaF.isEmpty())
+      qP.bindValue(":f2", fechaF);
+    if (!horaI.isEmpty())
+      qP.bindValue(":h1", horaI);
+    if (!horaF.isEmpty())
+      qP.bindValue(":h2", horaF);
+    qP.bindValue(":limite", limProd);
+
+    double totalUnidades = 0.0;
+    double totalImporte = 0.0;
+    if (qP.exec()) {
+      int pos = 1;
+      while (qP.next()) {
+        double uds = qP.value("total_unidades").toDouble();
+        double imp = qP.value("total_facturado").toDouble();
+        totalUnidades += uds;
+        totalImporte += imp;
+
+        QJsonObject pObj;
+        pObj["posicion"] = pos++;
+        pObj["codigo"] = qP.value("cod").toString().trimmed();
+        pObj["producto"] = qP.value("descripcion").toString().trimmed();
+        pObj["unidades_vendidas"] = uds;
+        pObj["total_facturado"] = QString::number(imp, 'f', 2) + " €";
+        pObj["tiendas"] = qP.value("tiendas").toString();
+        productosArray.append(pObj);
+      }
+    }
+
+    res["tipo_resultado"] = "productos_vendidos_por_franja_horaria";
+    res["tienda_consultada"] = tiendaFiltro;
+    res["fecha_inicio"] = fechaI;
+    res["fecha_fin"] = fechaF;
+    if (!horaI.isEmpty())
+      res["hora_inicio"] = horaI;
+    if (!horaF.isEmpty())
+      res["hora_fin"] = horaF;
+    res["total_productos_distintos"] = productosArray.size();
+    res["total_unidades_mostradas"] = totalUnidades;
+    res["total_facturado_mostrado"] = QString::number(totalImporte, 'f', 2) + " €";
+    res["productos_vendidos"] = productosArray;
+    return res;
+  }
 
   // Rama 1: Agrupación Mensual (Evolución de tickets, medias diarias y
   // facturación por mes)
@@ -9474,6 +9868,11 @@ QJsonObject AsistenteIA::toolFacturacionPorHoras(const QJsonObject &args) {
     return res;
   }
 
+  if ((!horaI.isEmpty() || !horaF.isEmpty()) && args.value("limite").toInt() <= 0 &&
+      args.value("limit").toInt() <= 0) {
+    limite = 12;
+  }
+
   QJsonArray horasArray;
   QSqlQuery q(db);
   QString sql;
@@ -9492,6 +9891,10 @@ QJsonObject AsistenteIA::toolFacturacionPorHoras(const QJsonObject &args) {
       sql += "AND fecha >= :f1 ";
     if (!fechaF.isEmpty())
       sql += "AND fecha <= :f2 ";
+    if (!horaI.isEmpty())
+      sql += "AND hora >= :h1 ";
+    if (!horaF.isEmpty())
+      sql += "AND hora <= :h2 ";
     sql += "GROUP BY HOUR(hora) ORDER BY total_facturado DESC LIMIT :limite";
   } else {
     sql = "SELECT HOUR(hora) AS franja_horaria, "
@@ -9506,6 +9909,10 @@ QJsonObject AsistenteIA::toolFacturacionPorHoras(const QJsonObject &args) {
       sql += "AND fecha >= :f1 ";
     if (!fechaF.isEmpty())
       sql += "AND fecha <= :f2 ";
+    if (!horaI.isEmpty())
+      sql += "AND hora >= :h1 ";
+    if (!horaF.isEmpty())
+      sql += "AND hora <= :h2 ";
     sql += "GROUP BY HOUR(hora) ORDER BY total_facturado DESC LIMIT :limite";
   }
 
@@ -9514,6 +9921,10 @@ QJsonObject AsistenteIA::toolFacturacionPorHoras(const QJsonObject &args) {
     q.bindValue(":f1", fechaI);
   if (!fechaF.isEmpty())
     q.bindValue(":f2", fechaF);
+  if (!horaI.isEmpty())
+    q.bindValue(":h1", horaI);
+  if (!horaF.isEmpty())
+    q.bindValue(":h2", horaF);
   q.bindValue(":limite", limite);
 
   if (q.exec()) {
@@ -9625,12 +10036,9 @@ QJsonObject AsistenteIA::toolConsultarSalidasTiendas(const QJsonObject &args) {
   }
 
   if (origenFiltro.isEmpty() || origenFiltro == "todas") {
-    if (userText.contains("casablanca"))
-      origenFiltro = "Casablanca";
-    else if (userText.contains("emeicjac"))
-      origenFiltro = "Emeicjac";
-    else if (userText.contains("cervantes"))
-      origenFiltro = "Cervantes";
+    const QString tiendaDetectada = detectarNombreTiendaEnTexto(userText);
+    if (!tiendaDetectada.isEmpty())
+      origenFiltro = tiendaDetectada;
     else if (userText.contains("local"))
       origenFiltro = "local";
   }
@@ -9662,6 +10070,26 @@ QJsonObject AsistenteIA::toolConsultarSalidasTiendas(const QJsonObject &args) {
   if (fechaI.isEmpty())
     fechaI = args.value("fecha").toString().trimmed();
   QString fechaF = args.value("fecha_fin").toString().trimmed();
+
+  // Normalizar formato "yyyy-MM" si el modelo solo pasa año y mes
+  static const QRegularExpression regMes("^(\\d{4})-(\\d{2})$");
+  if (regMes.match(fechaI).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaI + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaI = dMes.toString("yyyy-MM-dd");
+      if (fechaF.isEmpty()) {
+        fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                     .toString("yyyy-MM-dd");
+      }
+    }
+  }
+  if (regMes.match(fechaF).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaF + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                   .toString("yyyy-MM-dd");
+    }
+  }
 
   int limite = args.value("limite").toInt();
   if (limite <= 0)
@@ -10097,6 +10525,26 @@ QJsonObject AsistenteIA::toolConsultarPedidos(const QJsonObject &args) {
     fechaI = args.value("fecha").toString().trimmed();
   QString fechaF = args.value("fecha_fin").toString().trimmed();
 
+  // Normalizar formato "yyyy-MM" si el modelo solo pasa año y mes
+  static const QRegularExpression regMes("^(\\d{4})-(\\d{2})$");
+  if (regMes.match(fechaI).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaI + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaI = dMes.toString("yyyy-MM-dd");
+      if (fechaF.isEmpty()) {
+        fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                     .toString("yyyy-MM-dd");
+      }
+    }
+  }
+  if (regMes.match(fechaF).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaF + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                   .toString("yyyy-MM-dd");
+    }
+  }
+
   QString tiendaFiltro = args.value("tienda").toString().trimmed();
   if (tiendaFiltro.isEmpty())
     tiendaFiltro = args.value("tienda_origen").toString().trimmed();
@@ -10105,32 +10553,46 @@ QJsonObject AsistenteIA::toolConsultarPedidos(const QJsonObject &args) {
   if (tiendaFiltro.isEmpty())
     tiendaFiltro = args.value("store").toString().trimmed();
 
+  // Corrección defensiva: si la IA confundió el nombre de una tienda con el proveedor
+  if (!proveedor.isEmpty()) {
+    if (!detectarNombreTiendaEnTexto(proveedor).isEmpty()) {
+      if (tiendaFiltro.isEmpty() || tiendaFiltro == "todas") {
+        tiendaFiltro = proveedor;
+      }
+      proveedor.clear();
+    }
+  }
+
   // Si la IA no pasó el argumento pero el usuario mencionó una tienda física en
   // el mensaje
   if (tiendaFiltro.isEmpty()) {
-    if (userText.contains("emeicjac"))
-      tiendaFiltro = "Emeicjac";
-    else if (userText.contains("casablanca"))
-      tiendaFiltro = "Casablanca";
-    else if (userText.contains("cervantes"))
-      tiendaFiltro = "Cervantes";
-    else if (userText.contains("local") || userText.contains("esta tienda"))
+    const QString tiendaDetectada = detectarNombreTiendaEnTexto(userText);
+    if (!tiendaDetectada.isEmpty())
+      tiendaFiltro = tiendaDetectada;
+    else if (userText.contains("local"))
       tiendaFiltro = "local";
   }
   if (tiendaFiltro.isEmpty())
     tiendaFiltro = "todas";
 
+  bool pideSoloListado =
+      producto.isEmpty() && idPedidoFiltro.isEmpty() &&
+      !userText.contains("articul") && !userText.contains("product") &&
+      !userText.contains("detall") && !userText.contains("que ha comprado") &&
+      (userText.contains("listad") || userText.contains("lista") ||
+       userText.contains("factur") || userText.contains("albaran"));
+
   bool incluirLineas = args.contains("incluir_lineas")
                            ? args.value("incluir_lineas").toBool(true)
-                           : true;
+                           : !pideSoloListado;
 
   int limite = args.value("limite").toInt();
   if (limite <= 0)
     limite = args.value("limit").toInt();
   if (esPeticionDeUnSoloRegistro(userText, args)) {
     limite = 1;
-  } else if (limite <= 0 || limite > 30) {
-    limite = 10;
+  } else if (limite <= 0 || limite > 50) {
+    limite = pideSoloListado ? 50 : 20;
   }
 
   QJsonObject res;
@@ -10402,16 +10864,7 @@ QJsonObject AsistenteIA::toolConsultarPedidos(const QJsonObject &args) {
     if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
         QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen()) {
       QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
-      int idTiendaFiltro = 0;
-      QString tNorm = tiendaFiltro.toLower();
-      if (tNorm.contains("emeic"))
-        idTiendaFiltro = 1;
-      else if (tNorm.contains("casa"))
-        idTiendaFiltro = 2;
-      else if (tNorm.contains("cerv"))
-        idTiendaFiltro = 3;
-      else if (tNorm == "local" || tNorm.contains("sucursal"))
-        idTiendaFiltro = (conf ? conf->getIdTienda() : 4);
+      int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
 
       QStringList docsMatchingNube;
       QList<QPair<int, int>> pedidosMatchingNube; // (id_tienda, id_local)
@@ -11038,20 +11491,31 @@ QJsonObject AsistenteIA::toolVentasPorUsuario(const QJsonObject &args) {
     fechaI = args.value("fecha").toString().trimmed();
   QString fechaF = args.value("fecha_fin").toString().trimmed();
 
+  // Normalizar formato "yyyy-MM" si el modelo solo pasa año y mes
+  static const QRegularExpression regMes("^(\\d{4})-(\\d{2})$");
+  if (regMes.match(fechaI).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaI + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaI = dMes.toString("yyyy-MM-dd");
+      if (fechaF.isEmpty()) {
+        fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                     .toString("yyyy-MM-dd");
+      }
+    }
+  }
+  if (regMes.match(fechaF).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaF + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                   .toString("yyyy-MM-dd");
+    }
+  }
+
   QString tiendaFiltro = args.value("tienda").toString().trimmed();
   if (tiendaFiltro.isEmpty())
     tiendaFiltro = "todas";
 
-  int idTiendaFiltro = 0;
-  QString tNorm = tiendaFiltro.toLower();
-  if (tNorm.contains("emeic"))
-    idTiendaFiltro = 1;
-  else if (tNorm.contains("casa"))
-    idTiendaFiltro = 2;
-  else if (tNorm.contains("cerv"))
-    idTiendaFiltro = 3;
-  else if (tNorm == "local" || tNorm.contains("sucursal"))
-    idTiendaFiltro = (conf ? conf->getIdTienda() : 4);
+  int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
 
   QString agruparPor = args.value("agrupar_por").toString().trimmed().toLower();
   if (agruparPor.isEmpty()) {
@@ -11406,20 +11870,31 @@ QJsonObject AsistenteIA::toolActividadUsuario(const QJsonObject &args) {
     fechaI = args.value("fecha").toString().trimmed();
   QString fechaF = args.value("fecha_fin").toString().trimmed();
 
+  // Normalizar formato "yyyy-MM" si el modelo solo pasa año y mes
+  static const QRegularExpression regMes("^(\\d{4})-(\\d{2})$");
+  if (regMes.match(fechaI).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaI + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaI = dMes.toString("yyyy-MM-dd");
+      if (fechaF.isEmpty()) {
+        fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                     .toString("yyyy-MM-dd");
+      }
+    }
+  }
+  if (regMes.match(fechaF).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaF + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                   .toString("yyyy-MM-dd");
+    }
+  }
+
   QString tiendaFiltro = args.value("tienda").toString().trimmed();
   if (tiendaFiltro.isEmpty())
     tiendaFiltro = "todas";
 
-  int idTiendaFiltro = 0;
-  QString tNorm = tiendaFiltro.toLower();
-  if (tNorm.contains("emeic"))
-    idTiendaFiltro = 1;
-  else if (tNorm.contains("casa"))
-    idTiendaFiltro = 2;
-  else if (tNorm.contains("cerv"))
-    idTiendaFiltro = 3;
-  else if (tNorm == "local" || tNorm.contains("sucursal"))
-    idTiendaFiltro = (conf ? conf->getIdTienda() : 4);
+  int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
 
   int limite = args.value("limite").toInt(20);
   if (limite <= 0)
@@ -11729,6 +12204,26 @@ QJsonObject AsistenteIA::toolConsultarMovimientosCaja(const QJsonObject &args) {
     fechaI = args.value("fecha").toString().trimmed();
   QString fechaF = args.value("fecha_fin").toString().trimmed();
 
+  // Normalizar formato "yyyy-MM" si el modelo solo pasa año y mes
+  static const QRegularExpression regMes("^(\\d{4})-(\\d{2})$");
+  if (regMes.match(fechaI).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaI + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaI = dMes.toString("yyyy-MM-dd");
+      if (fechaF.isEmpty()) {
+        fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                     .toString("yyyy-MM-dd");
+      }
+    }
+  }
+  if (regMes.match(fechaF).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaF + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                   .toString("yyyy-MM-dd");
+    }
+  }
+
   QString tipo = args.value("tipo").toString().trimmed().toLower();
   QString concepto = args.value("concepto").toString().trimmed();
   if (concepto.isEmpty())
@@ -11746,16 +12241,7 @@ QJsonObject AsistenteIA::toolConsultarMovimientosCaja(const QJsonObject &args) {
     limite = 30;
   }
 
-  int idTiendaFiltro = 0;
-  QString tNorm = tiendaFiltro.toLower();
-  if (tNorm.contains("emeic"))
-    idTiendaFiltro = 1;
-  else if (tNorm.contains("casa"))
-    idTiendaFiltro = 2;
-  else if (tNorm.contains("cerv"))
-    idTiendaFiltro = 3;
-  else if (tNorm == "local" || tNorm.contains("sucursal"))
-    idTiendaFiltro = (conf ? conf->getIdTienda() : 4);
+  int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
 
   QJsonArray arrayMovimientos;
   double totalEntradas = 0.0;
@@ -12164,6 +12650,26 @@ QJsonObject AsistenteIA::toolAuditoriaDescuadresCaja(const QJsonObject &args) {
     fechaI = args.value("fecha").toString().trimmed();
   QString fechaF = args.value("fecha_fin").toString().trimmed();
 
+  // Normalizar formato "yyyy-MM" si el modelo solo pasa año y mes
+  static const QRegularExpression regMes("^(\\d{4})-(\\d{2})$");
+  if (regMes.match(fechaI).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaI + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaI = dMes.toString("yyyy-MM-dd");
+      if (fechaF.isEmpty()) {
+        fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                     .toString("yyyy-MM-dd");
+      }
+    }
+  }
+  if (regMes.match(fechaF).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaF + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                   .toString("yyyy-MM-dd");
+    }
+  }
+
   bool soloConDescuadre = args.contains("solo_con_descuadre")
                               ? args.value("solo_con_descuadre").toBool(true)
                               : true;
@@ -12172,16 +12678,7 @@ QJsonObject AsistenteIA::toolAuditoriaDescuadresCaja(const QJsonObject &args) {
   if (limite <= 0)
     limite = 25;
 
-  int idTiendaFiltro = 0;
-  QString tNorm = tiendaFiltro.toLower();
-  if (tNorm.contains("emeic"))
-    idTiendaFiltro = 1;
-  else if (tNorm.contains("casa"))
-    idTiendaFiltro = 2;
-  else if (tNorm.contains("cerv"))
-    idTiendaFiltro = 3;
-  else if (tNorm == "local" || tNorm.contains("sucursal"))
-    idTiendaFiltro = (conf ? conf->getIdTienda() : 4);
+  int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
 
   QJsonArray arrayArqueos;
   double descuadreNetoAcumulado = 0.0;
@@ -12395,20 +12892,31 @@ AsistenteIA::toolResumenComprasProveedores(const QJsonObject &args) {
     fechaI = args.value("fecha").toString().trimmed();
   QString fechaF = args.value("fecha_fin").toString().trimmed();
 
+  // Normalizar formato "yyyy-MM" si el modelo solo pasa año y mes
+  static const QRegularExpression regMes("^(\\d{4})-(\\d{2})$");
+  if (regMes.match(fechaI).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaI + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaI = dMes.toString("yyyy-MM-dd");
+      if (fechaF.isEmpty()) {
+        fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                     .toString("yyyy-MM-dd");
+      }
+    }
+  }
+  if (regMes.match(fechaF).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaF + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                   .toString("yyyy-MM-dd");
+    }
+  }
+
   QString tiendaFiltro = args.value("tienda").toString().trimmed();
   if (tiendaFiltro.isEmpty())
     tiendaFiltro = "todas";
 
-  int idTiendaFiltro = 0;
-  QString tNorm = tiendaFiltro.toLower();
-  if (tNorm.contains("emeic"))
-    idTiendaFiltro = 1;
-  else if (tNorm.contains("casa"))
-    idTiendaFiltro = 2;
-  else if (tNorm.contains("cerv"))
-    idTiendaFiltro = 3;
-  else if (tNorm == "local" || tNorm.contains("sucursal"))
-    idTiendaFiltro = (conf ? conf->getIdTienda() : 4);
+  int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
 
   int limite = args.value("limite").toInt(20);
   if (limite <= 0)
@@ -12604,6 +13112,26 @@ AsistenteIA::toolConsultarTraspasosIntertiendas(const QJsonObject &args) {
   if (fechaI.isEmpty())
     fechaI = args.value("fecha").toString().trimmed();
   QString fechaF = args.value("fecha_fin").toString().trimmed();
+
+  // Normalizar formato "yyyy-MM" si el modelo solo pasa año y mes
+  static const QRegularExpression regMes("^(\\d{4})-(\\d{2})$");
+  if (regMes.match(fechaI).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaI + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaI = dMes.toString("yyyy-MM-dd");
+      if (fechaF.isEmpty()) {
+        fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                     .toString("yyyy-MM-dd");
+      }
+    }
+  }
+  if (regMes.match(fechaF).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaF + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                   .toString("yyyy-MM-dd");
+    }
+  }
 
   int limite = args.value("limite").toInt();
   if (limite <= 0)
@@ -12832,7 +13360,73 @@ AsistenteIA::toolBuscarFacturasCompraArticulo(const QJsonObject &args) {
     fechaI = args.value("fecha").toString().trimmed();
   QString fechaF = args.value("fecha_fin").toString().trimmed();
 
+  // Normalizar formato "yyyy-MM" si el modelo solo pasa año y mes
+  static const QRegularExpression regMes("^(\\d{4})-(\\d{2})$");
+  if (regMes.match(fechaI).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaI + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaI = dMes.toString("yyyy-MM-dd");
+      if (fechaF.isEmpty()) {
+        fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                     .toString("yyyy-MM-dd");
+      }
+    }
+  }
+  if (regMes.match(fechaF).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaF + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                   .toString("yyyy-MM-dd");
+    }
+  }
+
   QString userText = obtenerUltimoTextoUsuario();
+
+  // Corrección defensiva: limpiar valores genéricos o confundidos en 'producto'
+  if (!producto.isEmpty()) {
+    const QString prodLow = producto.toLower();
+    if (prodLow == "todos" || prodLow == "todo" || prodLow == "all" ||
+        prodLow == "*" || prodLow == "compras" || prodLow == "facturas" ||
+        prodLow == "albaranes" || prodLow == "articulos" ||
+        prodLow == "artículos" || prodLow == "productos") {
+      producto.clear();
+    } else if (!proveedor.isEmpty() &&
+               prodLow.compare(proveedor.toLower()) == 0) {
+      producto.clear();
+    } else if (!detectarNombreTiendaEnTexto(producto).isEmpty()) {
+      if (tiendaFiltro.isEmpty() || tiendaFiltro == "todas") {
+        tiendaFiltro = producto;
+      }
+      producto.clear();
+    }
+  }
+
+  // Corrección defensiva: si la IA confundió el nombre de una tienda con el proveedor
+  if (!proveedor.isEmpty()) {
+    if (!detectarNombreTiendaEnTexto(proveedor).isEmpty()) {
+      if (tiendaFiltro.isEmpty() || tiendaFiltro == "todas") {
+        tiendaFiltro = proveedor;
+      }
+      proveedor.clear();
+    }
+  }
+
+  // Si no se busca un artículo ni un documento concreto, delegar a toolConsultarPedidos
+  // para devolver el listado completo de cabeceras de facturas/pedidos agrupados por documento y tienda.
+  if (codigo.isEmpty() && producto.isEmpty() && numDoc.isEmpty() &&
+      (!proveedor.isEmpty() || tiendaFiltro != "todas")) {
+    QJsonObject argsPed = args;
+    argsPed["proveedor"] = proveedor;
+    argsPed["tienda"] = tiendaFiltro;
+    if (!fechaI.isEmpty())
+      argsPed["fecha_inicio"] = fechaI;
+    if (!fechaF.isEmpty())
+      argsPed["fecha_fin"] = fechaF;
+    if (!argsPed.contains("incluir_lineas"))
+      argsPed["incluir_lineas"] = false;
+    return toolConsultarPedidos(argsPed);
+  }
+
   int limite = args.value("limite").toInt();
   if (limite <= 0)
     limite = args.value("limit").toInt();
@@ -12900,6 +13494,9 @@ AsistenteIA::toolBuscarFacturasCompraArticulo(const QJsonObject &args) {
     if (!dbNube.isOpen())
       return lineasEncontradas;
 
+    // Resolver el filtro de tienda para la consulta consolidada en la Nube
+    int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
+
     QString provClean = filtroProveedor.toLower().trimmed();
     provClean.replace("-", " ").replace("_", " ").replace(".", " ");
     QStringList tokensProv =
@@ -12925,6 +13522,10 @@ AsistenteIA::toolBuscarFacturasCompraArticulo(const QJsonObject &args) {
         "p.id_tienda "
         "LEFT JOIN tiendas t ON lp.id_tienda = t.id "
         "WHERE 1=1 ";
+
+    if (idTiendaFiltro > 0) {
+      sql += QString("AND lp.id_tienda = %1 ").arg(idTiendaFiltro);
+    }
 
     if (!codigosRelacionados.isEmpty()) {
       QStringList escaped;
@@ -13426,14 +14027,7 @@ QJsonObject AsistenteIA::toolConsultarValesClientes(const QJsonObject &args) {
   }
 
   QString tiendaFiltro = args.value("tienda").toString().trimmed();
-  int idTiendaFiltro = 0;
-  QString tNorm = tiendaFiltro.toLower();
-  if (tNorm.contains("emeic"))
-    idTiendaFiltro = 1;
-  else if (tNorm.contains("casa"))
-    idTiendaFiltro = 2;
-  else if (tNorm.contains("cerv"))
-    idTiendaFiltro = 3;
+  int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
 
   int limite = args.value("limite").toInt(30);
   if (limite <= 0 || limite > 100)

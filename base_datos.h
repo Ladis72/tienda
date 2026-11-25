@@ -163,6 +163,7 @@ public:
     bool cambiarProveedorFactura(QString base, QString nDoc, QString idProveedorViejo, QString idProveedorNuevo);
     bool convertirFacturaAAlbaran(QString base, const QString &nFactura, const QString &idProveedor, const QString &nuevoNDoc, const QString &fecha, const QString &notas);
     bool convertirAlbaranAFactura(QString base, const QString &nAlbaran, const QString &idProveedor, const QString &nuevoNDoc, const QString &fecha, const QString &vencimiento, int pagada, const QString &notas);
+    void reconciliarAlbaranesYFacturas(QString base);
 
     //Funciones CAJAS
     QSqlQuery ventas(QString fecha, QString tabla, QString base);
@@ -176,6 +177,7 @@ public:
     bool enviarArqueoPorIdGoogleSheets(int idArqueo, QString base, QObject *parent = nullptr);
     QSqlQuery ventasEntreFechas(QString fechaI, QString FechaF, QString tabla, QString base);
     int nTarjetasDesdeUltimoArqueo(QString fechaI, QString horaI, QString base);
+    double anticiposEfectivoDesdeUltimoArqueo(QString fechaI, QString horaI, QString base);
     //Funciones GENERALISTAS
     QSqlQuery devolverTablaCompleta(QString base, QString nombreTabla);
     QSqlQuery ejecutarSentencia(QString sentencia, QString base);
@@ -328,9 +330,11 @@ public:
     static bool crearTablasIA(QSqlDatabase &db);
     static bool subirTicketNube(int idTienda, int nTicket, const QString &fecha, const QString &hora,
                                 double total, int fpago, int cliente, int usuario,
-                                const QList<QVariantMap> &lineas);
+                                const QList<QVariantMap> &lineas,
+                                double base = 0.0, double iva = 0.0, double descuento = 0.0,
+                                int cobrado = 1, double entrega = 0.0, double cambio = 0.0);
     static bool subirArqueoNube(int idTienda, int idLocal, const QString &fecha, const QString &hora,
-                                const QString &usuario, double totalVentas, double vEfectivo,
+                                const QString &usuario, double efectivoReal, double vEfectivo,
                                 double vTarjeta, double descuadre, double contado, double entradasSalidas);
     static bool subirPedidoNube(int idTienda, int idLocal, const QString &nDoc, int idProv,
                                 const QString &fechaPed, const QString &fechaEnt, double total,

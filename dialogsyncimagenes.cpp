@@ -47,11 +47,22 @@ DialogSyncImagenes::DialogSyncImagenes(QWidget *parent)
         actualizarContadorArchivosLocales();
     });
 
-    // Cargar lista de equipos desde tienda.ini global o usar los predeterminados del script
-    QSettings settings(Configuracion::rutaIniGlobal(), QSettings::IniFormat);
+    // Cargar lista de equipos desde tienda.ini (respetando override de usuario si /opt/tienda no fue escribible)
+    QSettings settings(Configuracion::rutaIniLectura("SyncImagenes/equipos"), QSettings::IniFormat);
     QStringList guardados = settings.value("SyncImagenes/equipos").toStringList();
     if (guardados.isEmpty()) {
         guardados = equiposPredeterminados();
+    } else {
+        // Migrar entradas antiguas con IPs desactualizadas (ej. Casablanca antiguo 100.107.42.78 -> Emeicjac)
+        for (QString &entry : guardados) {
+            if (entry.contains("Casablanca (antiguo)|casablanca@100.107.42.78")) {
+                entry = QStringLiteral("Emeicjac|emeicjac@100.107.42.78|/opt/tienda/imagenes/");
+            } else if (entry.startsWith("Emeicjac|emeicjac@100.68.226.81")) {
+                entry = QStringLiteral("Emeicjac (secundario)|emeicjac@100.68.226.81|/opt/tienda/imagenes/");
+            } else if (entry.startsWith("Casablanca (reserva1)|casablanca@100.107.250.3")) {
+                entry = QStringLiteral("Casablanca|casablanca@100.107.250.3|/opt/tienda/imagenes/");
+            }
+        }
     }
     cargarEquiposEnTabla(guardados);
 
@@ -89,82 +100,77 @@ QString DialogSyncImagenes::normalizarRutaRsync(const QString &ruta)
 }
 
 /**
- * @brief Determina el directorio local de imágenes según el hostname o la configuración activa.
- * Replica la lógica del script sincronizar-imagenes-tpv priorizando /opt/tienda/imagenes/ si se ejecuta desde /opt/tienda.
+ * @brief Determina el directorio local de imágenes priorizando siempre el directorio configurado en la aplicación
+ *        (base.devolverDirectorio("imagenes")), con /opt/tienda/imagenes/ como valor por defecto.
  */
 QString DialogSyncImagenes::detectarDirectorioLocal() const
 {
-    const QString host = QHostInfo::localHostName();
-
-    // Si estamos ejecutando la instalación global en /opt/tienda, usar /opt/tienda/imagenes/
-    if (Configuracion::rutaDirectorioBase() == "/opt/tienda" && QDir("/opt/tienda/imagenes").exists()) {
-        return QStringLiteral("/opt/tienda/imagenes/");
-    }
-
-    // Mapeo directo por nombre de máquina según sincronizar-imagenes-tpv
-    if (host.compare("LadisCasa", Qt::CaseInsensitive) == 0) {
-        if (QDir("/home/ladis/Proyectos/qt/tienda/build/imagenes").exists()) {
-            return QStringLiteral("/home/ladis/Proyectos/qt/tienda/build/imagenes/");
-        }
-    } else if (host.compare("herbolario-emeicjac", Qt::CaseInsensitive) == 0) {
-        return QStringLiteral("/home/emeicjac/TPV/imagenes/");
-    } else if (host.compare("herbolario-cervantes", Qt::CaseInsensitive) == 0) {
-        return QStringLiteral("/home/cervantes/tpv/imagenes/");
-    } else if (host.compare("reserva1", Qt::CaseInsensitive) == 0) {
-        return QStringLiteral("/home/casablanca/TPV/imagenes/");
-    } else if (host.compare("ladislao-ms7817", Qt::CaseInsensitive) == 0) {
-        return QStringLiteral("/opt/tienda/imagenes/");
-    }
-
-    // Fallback al directorio de imágenes configurado en la aplicación
     baseDatos bd;
     QString dirConf = bd.devolverDirectorio("imagenes");
+    if (!dirConf.isEmpty()) {
+        QFileInfo fi(dirConf);
+        if (fi.exists() && fi.isDir()) {
+            return normalizarRutaRsync(fi.absoluteFilePath());
+        }
+    }
+
+    if (QDir(QStringLiteral("/opt/tienda/imagenes")).exists()) {
+        return QStringLiteral("/opt/tienda/imagenes/");
+    }
+
     if (!dirConf.isEmpty()) {
         return normalizarRutaRsync(QFileInfo(dirConf).absoluteFilePath());
     }
 
-    return normalizarRutaRsync(QDir::homePath() + "/TPV/imagenes/");
+    return QStringLiteral("/opt/tienda/imagenes/");
 }
 
 /**
- * @brief Lista original de los 5 equipos definidos en sincronizar-imagenes-tpv.
+ * @brief Lista de equipos definidos en la red Tailscale para la sincronización unificada de imágenes.
+ *        Actualiza dinámicamente las IPs de las tiendas principales si están definidas en la tabla 'tiendas'.
  */
 QStringList DialogSyncImagenes::equiposPredeterminados()
 {
+    QString ipCervantes = QStringLiteral("100.89.11.2");
+    QString ipCasablanca = QStringLiteral("100.107.250.3");
+    QString ipEmeicjac = QStringLiteral("100.107.42.78");
+
+    if (QSqlDatabase::contains("DB") && QSqlDatabase::database("DB").isOpen()) {
+        QSqlQuery q(QSqlDatabase::database("DB"));
+        if (q.exec("SELECT nombre, ip FROM tiendas WHERE ip IS NOT NULL AND TRIM(ip) <> ''")) {
+            while (q.next()) {
+                const QString nom = q.value(0).toString().trimmed();
+                const QString ip = q.value(1).toString().trimmed();
+                if (ip == QLatin1String("localhost") || ip == QLatin1String("127.0.0.1")) {
+                    continue;
+                }
+                if (nom.contains(QStringLiteral("cervantes"), Qt::CaseInsensitive)) {
+                    ipCervantes = ip;
+                } else if (nom.contains(QStringLiteral("casablanca"), Qt::CaseInsensitive)) {
+                    ipCasablanca = ip;
+                } else if (nom.contains(QStringLiteral("emeicjac"), Qt::CaseInsensitive)) {
+                    ipEmeicjac = ip;
+                }
+            }
+        }
+    }
+
     return {
-        QStringLiteral("LadisCasa|ladis@100.103.89.50|/home/ladis/Proyectos/qt/tienda/build/imagenes/"),
-        QStringLiteral("Emeicjac|emeicjac@100.68.226.81|/home/emeicjac/TPV/imagenes/"),
-        QStringLiteral("Cervantes|cervantes@100.89.11.2|/home/cervantes/tpv/imagenes/"),
-        QStringLiteral("Casablanca (reserva1)|casablanca@100.107.250.3|/home/casablanca/TPV/imagenes/"),
-        QStringLiteral("Casablanca (antiguo)|casablanca@100.107.42.78|/opt/tienda/imagenes/")
+        QStringLiteral("Cervantes|cervantes@%1|/opt/tienda/imagenes/").arg(ipCervantes),
+        QStringLiteral("Casablanca|casablanca@%1|/opt/tienda/imagenes/").arg(ipCasablanca),
+        QStringLiteral("Emeicjac|emeicjac@%1|/opt/tienda/imagenes/").arg(ipEmeicjac),
+        QStringLiteral("Emeicjac (secundario)|emeicjac@100.68.226.81|/opt/tienda/imagenes/"),
+        QStringLiteral("LadisCasa|ladis@100.103.89.50|/opt/tienda/imagenes/")
     };
 }
 
 /**
  * @brief Determina si un destino "usuario@IP" corresponde al propio equipo local
- * comprobando tanto el mapeo de hostname como las interfaces de red locales (Tailscale/LAN).
+ * comprobando las interfaces de red activas (Tailscale/LAN) y el mapeo de hostname.
  */
 bool DialogSyncImagenes::esEquipoLocal(const QString &hostUsuarioIp) const
 {
-    const QString hostName = QHostInfo::localHostName();
-    QString selfIpPorHost;
-    if (hostName.compare("LadisCasa", Qt::CaseInsensitive) == 0) {
-        selfIpPorHost = QStringLiteral("100.103.89.50");
-    } else if (hostName.compare("herbolario-emeicjac", Qt::CaseInsensitive) == 0) {
-        selfIpPorHost = QStringLiteral("100.68.226.81");
-    } else if (hostName.compare("herbolario-cervantes", Qt::CaseInsensitive) == 0) {
-        selfIpPorHost = QStringLiteral("100.89.11.2");
-    } else if (hostName.compare("reserva1", Qt::CaseInsensitive) == 0) {
-        selfIpPorHost = QStringLiteral("100.107.250.3");
-    } else if (hostName.compare("ladislao-ms7817", Qt::CaseInsensitive) == 0) {
-        selfIpPorHost = QStringLiteral("100.107.42.78");
-    }
-
-    if (!selfIpPorHost.isEmpty() && hostUsuarioIp.contains(selfIpPorHost)) {
-        return true;
-    }
-
-    // Extraer la parte de IP tras '@' y compararla con las IPs activas de este equipo
+    // 1. Extraer la parte de IP tras '@' y compararla con las IPs reales activas de este equipo
     const QString ipParte = hostUsuarioIp.contains('@')
                                 ? hostUsuarioIp.section('@', 1, 1).trimmed()
                                 : hostUsuarioIp.trimmed();
@@ -176,6 +182,26 @@ bool DialogSyncImagenes::esEquipoLocal(const QString &hostUsuarioIp) const
             }
         }
     }
+
+    // 2. Mapeo de respaldo por hostname si la interfaz Tailscale aún no estuviera levantada
+    const QString hostName = QHostInfo::localHostName();
+    QString selfIpPorHost;
+    if (hostName.compare("LadisCasa", Qt::CaseInsensitive) == 0) {
+        selfIpPorHost = QStringLiteral("100.103.89.50");
+    } else if (hostName.compare("herbolario-cervantes", Qt::CaseInsensitive) == 0) {
+        selfIpPorHost = QStringLiteral("100.89.11.2");
+    } else if (hostName.compare("reserva1", Qt::CaseInsensitive) == 0) {
+        selfIpPorHost = QStringLiteral("100.107.250.3");
+    } else if (hostName.compare("ladislao-ms7817", Qt::CaseInsensitive) == 0) {
+        selfIpPorHost = QStringLiteral("100.107.42.78");
+    } else if (hostName.compare("herbolario-emeicjac", Qt::CaseInsensitive) == 0) {
+        selfIpPorHost = QStringLiteral("100.68.226.81");
+    }
+
+    if (!selfIpPorHost.isEmpty() && hostUsuarioIp.contains(selfIpPorHost)) {
+        return true;
+    }
+
     return false;
 }
 
@@ -283,11 +309,7 @@ void DialogSyncImagenes::on_pushButtonGuardarEquipos_clicked()
         }
     }
 
-    QString iniPath = Configuracion::rutaIniGlobal();
-    QSettings settings(iniPath, QSettings::IniFormat);
-    if (!settings.isWritable()) {
-        iniPath = Configuracion::rutaIniUsuario();
-    }
+    QString iniPath = Configuracion::rutaIniEscritura();
     QSettings saveSettings(iniPath, QSettings::IniFormat);
     saveSettings.setValue("SyncImagenes/equipos", lista);
     saveSettings.sync();
@@ -447,9 +469,18 @@ void DialogSyncImagenes::ejecutarSiguienteTarea()
         if (itemEstado) itemEstado->setText(tr("⏳ Comprobando SSH (Paso 1)..."));
         agregarLog(tr("  - Conectando con %1 (%2)...").arg(tarea.nombre, tarea.host));
 
+        // Parámetros SSH para sincronización desatendida en la red Tailscale:
+        // - BatchMode=yes: no pide contraseñas interactivas.
+        // - StrictHostKeyChecking=no y UserKnownHostsFile=/dev/null: evita errores "Host key verification failed"
+        //   cuando cambia la IP de Tailscale, se renuevan certificados o se accede desde un nuevo usuario local.
+        // - LogLevel=ERROR: suprime advertencias sobre claves añadidas en el visor de log.
+        // - ConnectTimeout=8: margen suficiente para el establecimiento de túneles P2P / DERP en Tailscale.
         QStringList args = {
             QStringLiteral("-o"), QStringLiteral("BatchMode=yes"),
-            QStringLiteral("-o"), QStringLiteral("ConnectTimeout=5"),
+            QStringLiteral("-o"), QStringLiteral("StrictHostKeyChecking=no"),
+            QStringLiteral("-o"), QStringLiteral("UserKnownHostsFile=/dev/null"),
+            QStringLiteral("-o"), QStringLiteral("LogLevel=ERROR"),
+            QStringLiteral("-o"), QStringLiteral("ConnectTimeout=8"),
             tarea.host,
             QString("test -d '%1'").arg(tarea.rutaRemota)
         };
@@ -460,17 +491,18 @@ void DialogSyncImagenes::ejecutarSiguienteTarea()
         ui->labelEstado->setText(tr("Paso 1/2: Descargando novedades de %1...").arg(tarea.nombre));
         if (itemEstado) itemEstado->setText(tr("⬇️ Recibiendo novedades..."));
 
-        // -az: archivo + compresión
-        // --no-perms --no-owner --no-group: evita errores (código 23) de permisos/chown
-        // entre máquinas con diferentes usuarios o ficheros con propietarios heterogéneos.
+        // -rtulDz: recursivo, conserva mtime de ficheros (-t), actualiza solo si origen es más reciente (-u),
+        // enlaces, dispositivos, compresión.
+        // --no-perms --no-owner --no-group --omit-dir-times: evita errores (código 23)
+        // "Operation not permitted" en directorios compartidos que pertenecen a otro usuario.
         QStringList args = {
-            QStringLiteral("-az"),
-            QStringLiteral("-u"),
+            QStringLiteral("-rtulDz"),
             QStringLiteral("--no-perms"),
             QStringLiteral("--no-owner"),
             QStringLiteral("--no-group"),
+            QStringLiteral("--omit-dir-times"),
             QStringLiteral("--itemize-changes"),
-            QStringLiteral("-e"), QStringLiteral("ssh -o BatchMode=yes -o ConnectTimeout=5"),
+            QStringLiteral("-e"), QStringLiteral("ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=8"),
             QString("%1:%2").arg(tarea.host, tarea.rutaRemota),
             localDir
         };
@@ -484,7 +516,10 @@ void DialogSyncImagenes::ejecutarSiguienteTarea()
 
         QStringList args = {
             QStringLiteral("-o"), QStringLiteral("BatchMode=yes"),
-            QStringLiteral("-o"), QStringLiteral("ConnectTimeout=5"),
+            QStringLiteral("-o"), QStringLiteral("StrictHostKeyChecking=no"),
+            QStringLiteral("-o"), QStringLiteral("UserKnownHostsFile=/dev/null"),
+            QStringLiteral("-o"), QStringLiteral("LogLevel=ERROR"),
+            QStringLiteral("-o"), QStringLiteral("ConnectTimeout=8"),
             tarea.host,
             QString("mkdir -p '%1'").arg(tarea.rutaRemota)
         };
@@ -495,17 +530,16 @@ void DialogSyncImagenes::ejecutarSiguienteTarea()
         ui->labelEstado->setText(tr("Paso 2/2: Subiendo catálogo unificado a %1...").arg(tarea.nombre));
         if (itemEstado) itemEstado->setText(tr("⬆️ Enviando catálogo..."));
 
-        // -az: archivo + compresión
-        // --no-perms --no-owner --no-group: evita errores (código 23) de permisos/chown
-        // entre máquinas con diferentes usuarios o ficheros con propietarios heterogéneos.
+        // -rtulDz --no-perms --no-owner --no-group --omit-dir-times:
+        // sobrescribe fotos modificadas cuando la fecha sea más reciente (-u) sin fallar por permisos de directorio.
         QStringList args = {
-            QStringLiteral("-az"),
-            QStringLiteral("-u"),
+            QStringLiteral("-rtulDz"),
             QStringLiteral("--no-perms"),
             QStringLiteral("--no-owner"),
             QStringLiteral("--no-group"),
+            QStringLiteral("--omit-dir-times"),
             QStringLiteral("--itemize-changes"),
-            QStringLiteral("-e"), QStringLiteral("ssh -o BatchMode=yes -o ConnectTimeout=5"),
+            QStringLiteral("-e"), QStringLiteral("ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=8"),
             localDir,
             QString("%1:%2").arg(tarea.host, tarea.rutaRemota)
         };
@@ -517,6 +551,7 @@ void DialogSyncImagenes::ejecutarSiguienteTarea()
 
 /**
  * @brief Captura en tiempo real la salida de rsync/ssh y la muestra en el área de registro.
+ *        Contabiliza únicamente las líneas de --itemize-changes que corresponden a ficheros transferidos (>f, <f, cf).
  */
 void DialogSyncImagenes::onProcesoOutputListo()
 {
@@ -525,7 +560,11 @@ void DialogSyncImagenes::onProcesoOutputListo()
     for (const QString &linea : lineas) {
         const QString limpia = linea.trimmed();
         if (!limpia.isEmpty()) {
-            ++m_archivosTransferidosActual;
+            if (limpia.startsWith(QLatin1String(">f")) ||
+                limpia.startsWith(QLatin1String("<f")) ||
+                limpia.startsWith(QLatin1String("cf"))) {
+                ++m_archivosTransferidosActual;
+            }
             agregarLog(QStringLiteral("      ") + limpia);
         }
     }

@@ -36,6 +36,10 @@ public:
   /// @brief Obtiene el ID numérico de la tienda local actual desde la base de datos
   int getIdTienda();
 
+  /// @brief Indica si este terminal es el puesto principal de la tienda (conectado a su propio MariaDB local en "DB").
+  /// Devuelve false si es un TPV secundario que apunta al MariaDB de otro equipo o si se cambió a una tienda remota en Login.
+  bool esPuestoPrincipal() const;
+
   QString getUsuario();
   void setUsuario(QString user);
   int getRol();
@@ -63,6 +67,15 @@ public:
   /// Si el usuario tiene su propia conexión en ~/.config/Ladis/tienda.ini, devuelve rutaIniUsuario();
   /// en caso contrario, devuelve rutaIniGlobal() (/opt/tienda/tienda.ini).
   static QString rutaIniConexion();
+
+  /// @brief Devuelve la ruta del archivo tienda.ini donde se deben guardar cambios de configuración:
+  /// Si rutaIniGlobal() es escribible (y no hay override por usuario), devuelve rutaIniGlobal();
+  /// si no tiene permisos de escritura, hace fallback automático a rutaIniUsuario().
+  static QString rutaIniEscritura();
+
+  /// @brief Devuelve la ruta del archivo tienda.ini del que leer una clave o grupo:
+  /// Si la clave existe en rutaIniUsuario(), prioriza rutaIniUsuario(); si no, devuelve rutaIniGlobal().
+  static QString rutaIniLectura(const QString &clave = QString());
 
 private:
   QStringList nombreconexiones;

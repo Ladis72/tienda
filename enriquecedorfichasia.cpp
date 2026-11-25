@@ -37,8 +37,8 @@ EnriquecedorFichasIA::EnriquecedorFichasIA(QObject *parent)
       m_serperPendientes(0),
       m_paginasPendientes(0)
 {
-    // Cargar configuración de Ollama desde tienda.ini global
-    QString iniPath = Configuracion::rutaIniGlobal();
+    // Cargar configuración de Ollama desde tienda.ini (escritura > global)
+    QString iniPath = Configuracion::rutaIniLectura("Ollama/url");
     QSettings settings(iniPath, QSettings::IniFormat);
     settings.beginGroup("Ollama");
     m_baseUrlOllama = settings.value("url", "http://localhost:11434").toString().trimmed();
@@ -68,19 +68,18 @@ EnriquecedorFichasIA::~EnriquecedorFichasIA()
  */
 QString EnriquecedorFichasIA::obtenerClaveSerper()
 {
-    QString iniPath = Configuracion::rutaIniGlobal();
-    QSettings settings(iniPath, QSettings::IniFormat);
-
-    // Intentar primero en sección [Serper]
-    settings.beginGroup("Serper");
-    QString key = settings.value("apiKey", "").toString().trimmed();
-    settings.endGroup();
+    // Intentar primero en sección [Serper] (escritura > global)
+    QSettings settingsSerper(Configuracion::rutaIniLectura("Serper/apiKey"), QSettings::IniFormat);
+    settingsSerper.beginGroup("Serper");
+    QString key = settingsSerper.value("apiKey", "").toString().trimmed();
+    settingsSerper.endGroup();
 
     // Si no está, buscar en [IA]
     if (key.isEmpty()) {
-        settings.beginGroup("IA");
-        key = settings.value("serperKey", "").toString().trimmed();
-        settings.endGroup();
+        QSettings settingsIA(Configuracion::rutaIniLectura("IA/serperKey"), QSettings::IniFormat);
+        settingsIA.beginGroup("IA");
+        key = settingsIA.value("serperKey", "").toString().trimmed();
+        settingsIA.endGroup();
     }
 
     // Fallback a variable de entorno SERPER_KEY
@@ -92,11 +91,11 @@ QString EnriquecedorFichasIA::obtenerClaveSerper()
 }
 
 /**
- * @brief Guarda la clave de Serper API en tienda.ini.
+ * @brief Guarda la clave de Serper API en tienda.ini de escritura.
  */
 void EnriquecedorFichasIA::guardarClaveSerper(const QString &apiKey)
 {
-    QString iniPath = Configuracion::rutaIniGlobal();
+    QString iniPath = Configuracion::rutaIniEscritura();
     QSettings settings(iniPath, QSettings::IniFormat);
     settings.beginGroup("Serper");
     settings.setValue("apiKey", apiKey.trimmed());
@@ -109,19 +108,18 @@ void EnriquecedorFichasIA::guardarClaveSerper(const QString &apiKey)
  */
 QString EnriquecedorFichasIA::obtenerClaveTavily()
 {
-    QString iniPath = Configuracion::rutaIniGlobal();
-    QSettings settings(iniPath, QSettings::IniFormat);
-
-    // Intentar primero en sección [Tavily]
-    settings.beginGroup("Tavily");
-    QString key = settings.value("apiKey", "").toString().trimmed();
-    settings.endGroup();
+    // Intentar primero en sección [Tavily] (escritura > global)
+    QSettings settingsTavily(Configuracion::rutaIniLectura("Tavily/apiKey"), QSettings::IniFormat);
+    settingsTavily.beginGroup("Tavily");
+    QString key = settingsTavily.value("apiKey", "").toString().trimmed();
+    settingsTavily.endGroup();
 
     // Si no está, buscar en [IA]
     if (key.isEmpty()) {
-        settings.beginGroup("IA");
-        key = settings.value("tavilyKey", "").toString().trimmed();
-        settings.endGroup();
+        QSettings settingsIA(Configuracion::rutaIniLectura("IA/tavilyKey"), QSettings::IniFormat);
+        settingsIA.beginGroup("IA");
+        key = settingsIA.value("tavilyKey", "").toString().trimmed();
+        settingsIA.endGroup();
     }
 
     // Fallback a variable de entorno TAVILY_KEY
@@ -133,11 +131,11 @@ QString EnriquecedorFichasIA::obtenerClaveTavily()
 }
 
 /**
- * @brief Guarda la clave de Tavily API en tienda.ini.
+ * @brief Guarda la clave de Tavily API en tienda.ini de escritura.
  */
 void EnriquecedorFichasIA::guardarClaveTavily(const QString &apiKey)
 {
-    QString iniPath = Configuracion::rutaIniGlobal();
+    QString iniPath = Configuracion::rutaIniEscritura();
     QSettings settings(iniPath, QSettings::IniFormat);
     settings.beginGroup("Tavily");
     settings.setValue("apiKey", apiKey.trimmed());

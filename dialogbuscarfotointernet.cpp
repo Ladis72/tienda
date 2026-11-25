@@ -397,6 +397,21 @@ void DialogBuscarFotoInternet::descargarYGuardarFoto(const QString &url, const Q
         file.write(data);
         file.close();
 
+        // Limpiar archivos obsoletos del mismo código con otra extensión (.jpg, .jpeg, .png, .webp)
+        const QFileInfo destInfo(rutaDestino);
+        const QString baseStem = destInfo.completeBaseName();
+        if (!baseStem.isEmpty()) {
+            static const QStringList extensiones = {".jpg", ".jpeg", ".png", ".webp"};
+            const QDir dirDest = destInfo.dir();
+            for (const QString &extAnt : extensiones) {
+                const QString rutaAnt = dirDest.absoluteFilePath(baseStem + extAnt);
+                if (QFileInfo(rutaAnt).absoluteFilePath() != destInfo.absoluteFilePath() &&
+                    QFileInfo::exists(rutaAnt)) {
+                    QFile::remove(rutaAnt);
+                }
+            }
+        }
+
         // Obtener ruta relativa respecto al directorio base de imágenes
         QDir dirImagenes(m_directorioImagenes);
         m_ficheroGuardadoRelativo = dirImagenes.relativeFilePath(rutaDestino);

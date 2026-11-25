@@ -119,7 +119,7 @@ QString IndexadorEmbeddings::limpiarTextoParaEmbedding(const QString &texto, int
  */
 QString IndexadorEmbeddings::obtenerUrlOllama()
 {
-    QString iniPath = Configuracion::rutaIniGlobal();
+    QString iniPath = Configuracion::rutaIniLectura("Ollama/url");
     QSettings settings(iniPath, QSettings::IniFormat);
     settings.beginGroup("Ollama");
     QString url = settings.value("url", "").toString().trimmed();
@@ -139,7 +139,7 @@ QString IndexadorEmbeddings::obtenerUrlOllama()
  */
 QString IndexadorEmbeddings::obtenerModeloEmbeddings()
 {
-    QString iniPath = Configuracion::rutaIniGlobal();
+    QString iniPath = Configuracion::rutaIniLectura("Ollama/modelo_embedding");
     QSettings settings(iniPath, QSettings::IniFormat);
     settings.beginGroup("Ollama");
     QString modelo = settings.value("modelo_embedding", "").toString().trimmed();

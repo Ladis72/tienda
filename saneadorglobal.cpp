@@ -241,7 +241,7 @@ void SaneadorGlobal::on_pushButtonIgualar_clicked()
         int idLocal = idLStr.toInt();
         int idRemoto = idRStr.toInt();
 
-        if (estado == "DIFERENTE") {
+        if (estado.startsWith("DIFERENTE")) {
             if (ejecutarAlineacion(dbRemota(), idLocal, idRemoto, nombre)) exitos++;
         } else {
             log(QString("Saltando '%1': ya están alineados (ID %2).").arg(nombre, idLStr));
@@ -281,7 +281,7 @@ void SaneadorGlobal::on_pushButtonIgualarLocal_clicked()
         int idLocalActual = idLStr.toInt();
         int idNuevoLocal = idRStr.toInt(); 
 
-        if (estado == "DIFERENTE") {
+        if (estado.startsWith("DIFERENTE")) {
             if (ejecutarAlineacion(dbLocal(), idNuevoLocal, idLocalActual, nombre)) exitos++;
         } else {
             log(QString("Saltando '%1': ya están alineados (ID %2).").arg(nombre, idRStr));

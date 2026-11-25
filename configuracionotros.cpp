@@ -53,13 +53,12 @@ ConfiguracionOtros::ConfiguracionOtros(QWidget *parent)
     ui->comboBoxF3->setCurrentIndex(ui->comboBoxF3->findData(config.value("vendedor_f3").toString()));
     ui->comboBoxF4->setCurrentIndex(ui->comboBoxF4->findData(config.value("vendedor_f4").toString()));
 
-    // Cargar configuración de Google Sheets desde tienda.ini global
-    QString iniPath = Configuracion::rutaIniGlobal();
-    QSettings settings(iniPath, QSettings::IniFormat);
-    settings.beginGroup("GoogleSheets");
-    ui->checkBoxGoogleSheets->setChecked(settings.value("enviarGoogleSheets", false).toBool());
-    ui->lineEditUrlGoogleSheets->setText(settings.value("urlGoogleSheets", "").toString());
-    settings.endGroup();
+    // Cargar configuración de Google Sheets desde tienda.ini (respetando override de usuario si /opt/tienda no fue escribible)
+    QSettings settingsGS(Configuracion::rutaIniLectura("GoogleSheets/enviarGoogleSheets"), QSettings::IniFormat);
+    settingsGS.beginGroup("GoogleSheets");
+    ui->checkBoxGoogleSheets->setChecked(settingsGS.value("enviarGoogleSheets", false).toBool());
+    ui->lineEditUrlGoogleSheets->setText(settingsGS.value("urlGoogleSheets", "").toString());
+    settingsGS.endGroup();
 
     // Control de permisos: solo los Administradores (rol == 0) pueden modificar la configuración de IA
     bool esAdmin = (conf && conf->getRol() == 0);
@@ -73,9 +72,10 @@ ConfiguracionOtros::ConfiguracionOtros(QWidget *parent)
     }
 
     // Cargar configuración de Ollama: URL desde tienda.ini y modelo centralizado desde Nube / Local
-    settings.beginGroup("Ollama");
-    ui->lineEditUrlOllama->setText(settings.value("url", "http://localhost:11434").toString());
-    settings.endGroup();
+    QSettings settingsOllama(Configuracion::rutaIniLectura("Ollama/url"), QSettings::IniFormat);
+    settingsOllama.beginGroup("Ollama");
+    ui->lineEditUrlOllama->setText(settingsOllama.value("url", "http://localhost:11434").toString());
+    settingsOllama.endGroup();
 
     QString modeloGuardado = AsistenteIA::obtenerModeloCentralizado();
     if (!modeloGuardado.isEmpty()) {
@@ -119,8 +119,8 @@ void ConfiguracionOtros::on_pushButtonAceptar_clicked()
     base.GuardarConfiguracion(config);
     conf->setUsarPreciosLocales(ui->checkBoxNube->isChecked());
 
-    // Guardar configuración de Google Sheets y Ollama en tienda.ini global
-    QString iniPath = Configuracion::rutaIniGlobal();
+    // Guardar configuración de Google Sheets y Ollama en tienda.ini (con fallback a usuario si global no es escribible)
+    QString iniPath = Configuracion::rutaIniEscritura();
     QSettings settings(iniPath, QSettings::IniFormat);
     settings.beginGroup("GoogleSheets");
     settings.setValue("enviarGoogleSheets", ui->checkBoxGoogleSheets->isChecked());

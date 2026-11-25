@@ -71,8 +71,8 @@ struct UnificarMaestrosConfig {
     }
 
     static UnificarMaestrosConfig paraFormatos() {
-        // En articulos, el formato se guarda por nombre (string), no por ID.
-        return { "Unificar Formatos", "formatos", "id", "formato", "", {
+        // En articulos, el formato se guarda por nombre (string), no por ID, y la PK de formatos es idformato.
+        return { "Unificar Formatos", "formatos", "idformato", "formato", "", {
             {"articulos", "formato", "formato"}
         }};
     }
@@ -84,6 +84,28 @@ struct UnificarMaestrosConfig {
             {"historico_stock", "usuario", "usuario"}, // Por login (campo 'usuario' en maestro)
             {"encargos", "empleado", "usuario"},       // Por login (campo 'usuario' en maestro)
             {"entradasSalidas", "usuario", "usuario"}  // Por login (campo 'usuario' en maestro)
+        }};
+    }
+
+    static UnificarMaestrosConfig paraArticulos() {
+        return { "Unificar Artículos", "articulos", "cod", "descripcion", "", {
+            {"lineasticket", "cod", ""},
+            {"lineaspedido", "cod", ""},
+            {"lineaspedido_tmp", "cod", ""},
+            {"encargos", "cod_articulo", ""},
+            {"encargos_lineas", "cod_articulo", ""},
+            {"precios_tienda", "cod_articulo", ""},
+            {"lotes", "ean", ""},
+            {"etiquetas", "cod", ""},
+            {"codaux", "cod", ""},
+            {"entradaGenero", "cod", ""},
+            {"entradaGenero_tmp", "cod", ""},
+            {"salidaGenero", "cod", ""},
+            {"salidaGenero_tmp", "cod", ""},
+            {"historico_stock", "ean", ""},
+            {"historico_precios", "cod_articulo", ""},
+            {"ia_embeddings", "cod", ""},
+            {"lineasticket_tmp", "cod", ""}
         }};
     }
 

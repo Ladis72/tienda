@@ -35,8 +35,8 @@ VerifactuDialog::VerifactuDialog(QWidget *parent)
     ui->dateEditDesde->setDate(QDate::currentDate());
     ui->dateEditHasta->setDate(QDate::currentDate());
 
-    // Cargar los parámetros guardados de VeriFactu desde tienda.ini global (SEC-01)
-    QString iniPath = Configuracion::rutaIniGlobal();
+    // Cargar los parámetros guardados de VeriFactu desde tienda.ini (escritura > global)
+    QString iniPath = Configuracion::rutaIniLectura("VeriFactu/modo");
     QSettings settings(iniPath, QSettings::IniFormat);
     settings.beginGroup("VeriFactu");
     ui->comboBoxModo->setCurrentIndex(settings.value("modo", 0).toInt());
@@ -250,8 +250,8 @@ void VerifactuDialog::on_pushButtonCertificado_clicked()
  */
 void VerifactuDialog::accept()
 {
-    // Guardar datos en el archivo de configuración tienda.ini global (SEC-01)
-    QString iniPath = Configuracion::rutaIniGlobal();
+    // Guardar datos en el archivo de configuración tienda.ini de escritura (SEC-01)
+    QString iniPath = Configuracion::rutaIniEscritura();
     QSettings settings(iniPath, QSettings::IniFormat);
     settings.beginGroup("VeriFactu");
     settings.setValue("modo", ui->comboBoxModo->currentIndex());

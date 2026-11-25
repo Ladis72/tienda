@@ -106,6 +106,31 @@ void ventasUsuarioWidget::actualizarResumen()
     actualizarEstadisticas(desde, hasta, usuario);
 }
 
+// Helper interno para obtener los IDs de tiendas comerciales registrados en la tabla 'tiendas'
+static QString construirCondicionTiendaNube(int idTiendaLocal, const QString &prefijoCol = "id_tienda")
+{
+    QList<int> ids;
+    QStringList idsStr;
+    QString conn = (conf && !conf->getConexionLocal().isEmpty()) ? conf->getConexionLocal() : "DB";
+    QSqlQuery q(QSqlDatabase::database(conn));
+    if (q.exec("SELECT id FROM tiendas WHERE id > 0 AND LOWER(COALESCE(nombre, '')) NOT LIKE '%ladiscasa%' AND LOWER(COALESCE(nombre, '')) NOT LIKE '%sucursal%' AND LOWER(COALESCE(nombre, '')) NOT LIKE '%prueba%'")) {
+        while (q.next()) {
+            int idT = q.value(0).toInt();
+            ids << idT;
+            idsStr << QString::number(idT);
+        }
+    }
+    if (idsStr.isEmpty()) {
+        ids = {1, 2, 3};
+        idsStr = {"1", "2", "3"};
+    }
+    const QString inList = idsStr.join(", ");
+    if (ids.contains(idTiendaLocal)) {
+        return QString("%1 IN (%2) AND %1 != %3").arg(prefijoCol, inList).arg(idTiendaLocal);
+    }
+    return QString("%1 IN (%2)").arg(prefijoCol, inList);
+}
+
 void ventasUsuarioWidget::actualizarFechas(const QString &agrupacion,
                                          const QDate &desde,
                                          const QDate &hasta,
@@ -177,9 +202,7 @@ void ventasUsuarioWidget::actualizarFechas(const QString &agrupacion,
         QSqlDatabase dbNube = base.obtenerConexionNube();
         if (dbNube.isValid() && dbNube.isOpen()) {
             int idTiendaLocal = conf ? conf->getIdTienda() : 1;
-            QString condTiendaNube = (idTiendaLocal >= 1 && idTiendaLocal <= 3)
-                                         ? QString("id_tienda IN (1, 2, 3) AND id_tienda != %1").arg(idTiendaLocal)
-                                         : QString("id_tienda IN (1, 2, 3)");
+            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, "id_tienda");
             QSqlQuery qNube(dbNube);
             QString sqlNube = QString(R"(
                 SELECT
@@ -301,9 +324,7 @@ void ventasUsuarioWidget::actualizarHoras(const QDate &desde, const QDate &hasta
         QSqlDatabase dbNube = base.obtenerConexionNube();
         if (dbNube.isValid() && dbNube.isOpen()) {
             int idTiendaLocal = conf ? conf->getIdTienda() : 1;
-            QString condTiendaNube = (idTiendaLocal >= 1 && idTiendaLocal <= 3)
-                                         ? QString("id_tienda IN (1, 2, 3) AND id_tienda != %1").arg(idTiendaLocal)
-                                         : QString("id_tienda IN (1, 2, 3)");
+            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, "id_tienda");
             QSqlQuery qNube(dbNube);
             qNube.prepare(QString("SELECT HOUR(hora) as h, SUM(total) as t1, 0 as t2 FROM tickets_nube "
                                   "WHERE usuario = :usuario AND fecha BETWEEN :desde AND :hasta AND %1 GROUP BY h "
@@ -405,9 +426,7 @@ void ventasUsuarioWidget::actualizarSemana(const QDate &desde, const QDate &hast
         QSqlDatabase dbNube = base.obtenerConexionNube();
         if (dbNube.isValid() && dbNube.isOpen()) {
             int idTiendaLocal = conf ? conf->getIdTienda() : 1;
-            QString condTiendaNube = (idTiendaLocal >= 1 && idTiendaLocal <= 3)
-                                         ? QString("id_tienda IN (1, 2, 3) AND id_tienda != %1").arg(idTiendaLocal)
-                                         : QString("id_tienda IN (1, 2, 3)");
+            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, "id_tienda");
             QSqlQuery qNube(dbNube);
             qNube.prepare(QString("SELECT DAYOFWEEK(fecha) as d, SUM(total) as t1, 0 as t2 FROM tickets_nube "
                                   "WHERE usuario = :usuario AND fecha BETWEEN :desde AND :hasta AND %1 GROUP BY d "
@@ -533,9 +552,7 @@ void ventasUsuarioWidget::actualizarTickets(const QDate &desde, const QDate &has
         QSqlDatabase dbNube = base.obtenerConexionNube();
         if (dbNube.isValid() && dbNube.isOpen()) {
             int idTiendaLocal = conf ? conf->getIdTienda() : 1;
-            QString condTiendaNube = (idTiendaLocal >= 1 && idTiendaLocal <= 3)
-                                         ? QString("t.id_tienda IN (1, 2, 3) AND t.id_tienda != %1").arg(idTiendaLocal)
-                                         : QString("t.id_tienda IN (1, 2, 3)");
+            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, "t.id_tienda");
 
             QString sqlNube = QString(
                 "SELECT COALESCE(ti.nombre, CONCAT('Tienda ', t.id_tienda)) AS tienda, "
@@ -664,9 +681,7 @@ void ventasUsuarioWidget::actualizarProductos(const QDate &desde, const QDate &h
         QSqlDatabase dbNube = base.obtenerConexionNube();
         if (dbNube.isValid() && dbNube.isOpen()) {
             int idTiendaLocal = conf ? conf->getIdTienda() : 1;
-            QString condTiendaNube = (idTiendaLocal >= 1 && idTiendaLocal <= 3)
-                                         ? QString("t.id_tienda IN (1, 2, 3) AND t.id_tienda != %1").arg(idTiendaLocal)
-                                         : QString("t.id_tienda IN (1, 2, 3)");
+            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, "t.id_tienda");
 
             QString sqlNube = QString(R"(
                 SELECT COALESCE(NULLIF(TRIM(l.cod), ''), TRIM(l.descripcion)) AS clave_prod,
@@ -759,7 +774,11 @@ QStringList ventasUsuarioWidget::getListaConexiones()
     if (ui->chkGlobal->isChecked()) {
         QSqlDatabase dbNube = base.obtenerConexionNube();
         if (dbNube.isValid() && dbNube.isOpen()) {
-            if (idTiendaLocal >= 1 && idTiendaLocal <= 3) {
+            QSqlQuery qT(QSqlDatabase::database(conf->getConexionLocal()));
+            qT.prepare("SELECT COUNT(*) FROM tiendas WHERE id = ? AND LOWER(COALESCE(nombre, '')) NOT LIKE '%ladiscasa%' AND LOWER(COALESCE(nombre, '')) NOT LIKE '%sucursal%' AND LOWER(COALESCE(nombre, '')) NOT LIKE '%prueba%'");
+            qT.addBindValue(idTiendaLocal);
+            bool esComercial = (qT.exec() && qT.next() && qT.value(0).toInt() > 0);
+            if (esComercial) {
                 conexiones << conf->getConexionLocal();
             }
             return conexiones;
@@ -826,9 +845,7 @@ void ventasUsuarioWidget::actualizarEstadisticas(const QDate &desde, const QDate
         QSqlDatabase dbNube = base.obtenerConexionNube();
         if (dbNube.isValid() && dbNube.isOpen()) {
             int idTiendaLocal = conf ? conf->getIdTienda() : 1;
-            QString condTiendaNube = (idTiendaLocal >= 1 && idTiendaLocal <= 3)
-                                         ? QString("id_tienda IN (1, 2, 3) AND id_tienda != %1").arg(idTiendaLocal)
-                                         : QString("id_tienda IN (1, 2, 3)");
+            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, "id_tienda");
             QString sqlNube = QString("SELECT COUNT(*), COALESCE(SUM(total), 0) FROM tickets_nube "
                                       "WHERE usuario = :usuario AND fecha BETWEEN :desde AND :hasta AND %1")
                                   .arg(condTiendaNube);

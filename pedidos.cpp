@@ -5,12 +5,12 @@
 #include <QDebug>
 #include <QInputDialog>
 #include <QMessageBox>
-#include <QStandardItemModel>
 #include <QSqlDatabase>
-#include <QSqlQuery>
 #include <QSqlError>
-#include <QVariant>
+#include <QSqlQuery>
 #include <QSqlRecord>
+#include <QStandardItemModel>
+#include <QVariant>
 #include <QtMath>
 
 extern Configuracion *conf;
@@ -37,7 +37,7 @@ pedidos::pedidos(QString idPed, QString proveedor, QString ndoc,
   nDoc = ndoc;
   idPedido = idPed;
   idProveedor = base.idProveedor(proveedor, conf->getConexionLocal());
-  
+
   // Desactivar autoDefault para evitar inserciones accidentales al pulsar ENTER
   ui->pushButtonAnadir->setAutoDefault(false);
   ui->pushButtonModificar->setAutoDefault(false);
@@ -46,17 +46,33 @@ pedidos::pedidos(QString idPed, QString proveedor, QString ndoc,
   ui->pushButtonCerrar->setAutoDefault(false);
 
   // Cadena de navegación mediante la tecla ENTER (flujo rápido de datos)
-  connect(ui->leUds, &QLineEdit::returnPressed, [this](){ ui->leBon->setFocus(); ui->leBon->selectAll(); });
-  connect(ui->leBon, &QLineEdit::returnPressed, [this](){ ui->leLote->setFocus(); ui->leLote->selectAll(); });
-  connect(ui->leLote, &QLineEdit::returnPressed, [this](){ ui->lePvt->setFocus(); ui->lePvt->selectAll(); });
-  connect(ui->lePvt, &QLineEdit::returnPressed, [this](){ ui->leDescuento->setFocus(); ui->leDescuento->selectAll(); });
-  connect(ui->leDescuento, &QLineEdit::returnPressed, [this](){ ui->leIva->setFocus(); ui->leIva->selectAll(); });
-  connect(ui->leIva, &QLineEdit::returnPressed, this, &pedidos::on_pushButtonAnadir_clicked);
-  
+  connect(ui->leUds, &QLineEdit::returnPressed, [this]() {
+    ui->leBon->setFocus();
+    ui->leBon->selectAll();
+  });
+  connect(ui->leBon, &QLineEdit::returnPressed, [this]() {
+    ui->leLote->setFocus();
+    ui->leLote->selectAll();
+  });
+  connect(ui->leLote, &QLineEdit::returnPressed, [this]() {
+    ui->lePvt->setFocus();
+    ui->lePvt->selectAll();
+  });
+  connect(ui->lePvt, &QLineEdit::returnPressed, [this]() {
+    ui->leDescuento->setFocus();
+    ui->leDescuento->selectAll();
+  });
+  connect(ui->leDescuento, &QLineEdit::returnPressed, [this]() {
+    ui->leIva->setFocus();
+    ui->leIva->selectAll();
+  });
+  connect(ui->leIva, &QLineEdit::returnPressed, this,
+          &pedidos::on_pushButtonAnadir_clicked);
+
   // Llenar datos iniciales
   llenarTablaPedido(idPed);
   editando = false;
-  
+
   // Establecer fecha actual por defecto
   ui->dateEdit->setDate(QDate::currentDate());
 
@@ -65,123 +81,147 @@ pedidos::pedidos(QString idPed, QString proveedor, QString ndoc,
   queryNotes.prepare("SELECT notas FROM albaranes_tmp WHERE id = :id");
   queryNotes.bindValue(":id", idPedido);
   if (queryNotes.exec() && queryNotes.next()) {
-      ui->leNotasPedido->setText(queryNotes.value("notas").toString());
+    ui->leNotasPedido->setText(queryNotes.value("notas").toString());
   }
 
   // Guardar notas de forma reactiva al terminar de editar el campo
   connect(ui->leNotasPedido, &QLineEdit::editingFinished, this, [this]() {
-      QSqlQuery query(QSqlDatabase::database(conf->getConexionLocal()));
-      query.prepare("UPDATE albaranes_tmp SET notas = :notas WHERE id = :id");
-      query.bindValue(":notas", ui->leNotasPedido->text());
-      query.bindValue(":id", idPedido);
-      if (!query.exec()) {
-          qDebug() << "Error al guardar notas en albaranes_tmp: " << query.lastError().text();
-      }
+    QSqlQuery query(QSqlDatabase::database(conf->getConexionLocal()));
+    query.prepare("UPDATE albaranes_tmp SET notas = :notas WHERE id = :id");
+    query.bindValue(":notas", ui->leNotasPedido->text());
+    query.bindValue(":id", idPedido);
+    if (!query.exec()) {
+      qDebug() << "Error al guardar notas en albaranes_tmp: "
+               << query.lastError().text();
+    }
   });
 
   aplicarPermisos();
 }
 
-pedidos::~pedidos() {
-  delete ui;
-}
+pedidos::~pedidos() { delete ui; }
 
 /**
- * @brief Aplica las restricciones de permisos a los botones de líneas de pedidos.
+ * @brief Aplica las restricciones de permisos a los botones de líneas de
+ * pedidos.
  */
 void pedidos::aplicarPermisos() {
   if (!conf || !conf->permisos())
     return;
 
-  ui->pushButtonAnadir->setEnabled(conf->permisos()->tiene("pedidos.crear") || conf->permisos()->tiene("pedidos.modificar"));
-  ui->pushButtonModificar->setEnabled(conf->permisos()->tiene("pedidos.modificar"));
+  ui->pushButtonAnadir->setEnabled(
+      conf->permisos()->tiene("pedidos.crear") ||
+      conf->permisos()->tiene("pedidos.modificar"));
+  ui->pushButtonModificar->setEnabled(
+      conf->permisos()->tiene("pedidos.modificar"));
   ui->pushButtonBorrar->setEnabled(conf->permisos()->tiene("pedidos.borrar"));
-  ui->pushButtonImprimir->setEnabled(conf->permisos()->tiene("pedidos.imprimir"));
+  ui->pushButtonImprimir->setEnabled(
+      conf->permisos()->tiene("pedidos.imprimir"));
 }
 
 void pedidos::on_leCod_editingFinished() {
-    // Slot vacío reservado para futuras implementaciones
+  // Slot vacío reservado para futuras implementaciones
 }
 
 /**
  * @brief Calcula el total de la línea actual basándose en PvT, Unidades e IVA.
  * @return String con el total calculado.
  */
-QString pedidos::calcularTotalLinea()
-{
-    double pvt = ui->lePvt->text().toDouble();
-    double uds = ui->leUds->text().toDouble();
-    double desc = ui->leDescuento->text().toDouble();
-    
-    // Cálculo de la base imponible de la línea
-    double total = pvt * uds * ((100.0 - desc) / 100.0);
+QString pedidos::calcularTotalLinea() {
+  double pvt = ui->lePvt->text().toDouble();
+  double uds = ui->leUds->text().toDouble();
+  double desc = ui->leDescuento->text().toDouble();
 
-    // Consulta de impuestos para el margen
-    QSqlQuery q(QSqlDatabase::database(conf->getConexionLocal()));
-    q.prepare("SELECT porcentaje, recargo FROM impuestos WHERE porcentaje = :porcentaje");
-    q.bindValue(":porcentaje", ui->leIva->text());
+  // Cálculo de la base imponible de la línea
+  double total = pvt * uds * ((100.0 - desc) / 100.0);
 
-    double pi = 0, pr = 0;
-    if (q.exec() && q.first()) {
-        pi = q.value(0).toDouble();
-        pr = q.value(1).toDouble();
-    } else {
-        // Si no se encuentra el IVA, usamos el valor del campo como porcentaje por defecto
-        pi = ui->leIva->text().toDouble();
-        pr = 0;
-    }
+  // Consulta de impuestos para el margen
+  QSqlQuery q(QSqlDatabase::database(conf->getConexionLocal()));
+  q.prepare("SELECT porcentaje, recargo FROM impuestos WHERE porcentaje = "
+            ":porcentaje");
+  q.bindValue(":porcentaje", ui->leIva->text());
 
-    // El recargo de equivalencia solo se aplica si la tienda lo tiene configurado en la base de datos
-    bool esRE = base.leerConfiguracion().value("recargoeq").toBool();
-    if (!esRE) pr = 0;
+  double pi = 0, pr = 0;
+  if (q.exec() && q.first()) {
+    pi = q.value(0).toDouble();
+    pr = q.value(1).toDouble();
+  } else {
+    // Si no se encuentra el IVA, usamos el valor del campo como porcentaje por
+    // defecto
+    pi = ui->leIva->text().toDouble();
+    pr = 0;
+  }
 
-    // Venta bruta estimada (Unidades + Bonificadas) * PVP
-    double ventaTotal = (uds + ui->leBon->text().toDouble()) * ui->lePvp->text().toDouble();
+  // El recargo de equivalencia solo se aplica si la tienda lo tiene configurado
+  // en la base de datos
+  bool esRE = base.leerConfiguracion().value("recargoeq").toBool();
+  if (!esRE)
+    pr = 0;
 
-    double margen = 0;
-    if (esRE) {
-        // En Régimen de Recargo de Equivalencia, los impuestos de compra se consideran coste
-        double totalConImpuestos = total * (1.0 + (pi + pr) / 100.0);
-        if (ventaTotal > 0)
-            margen = (ventaTotal - totalConImpuestos) / ventaTotal * 100.0;
-    } else {
-        // En Régimen General, comparamos Base Imponible de Venta vs Base Imponible de Compra
-        double ventaNeta = ventaTotal / (1.0 + pi / 100.0);
-        if (ventaNeta > 0)
-            margen = (ventaNeta - total) / ventaNeta * 100.0;
-    }
+  // Venta bruta estimada (Unidades + Bonificadas) * PVP
+  double ventaTotal =
+      (uds + ui->leBon->text().toDouble()) * ui->lePvp->text().toDouble();
 
-    ui->leMargen->setText(QString::number(margen, 'f', 2));
-    ui->leTotalLinea->setText(QString::number(total, 'f', 2));
-    
-    return QString::number(total, 'f', 2);
+  double margen = 0;
+  if (esRE) {
+    // En Régimen de Recargo de Equivalencia, los impuestos de compra se
+    // consideran coste
+    double totalConImpuestos = total * (1.0 + (pi + pr) / 100.0);
+    if (ventaTotal > 0)
+      margen = (ventaTotal - totalConImpuestos) / ventaTotal * 100.0;
+  } else {
+    // En Régimen General, comparamos Base Imponible de Venta vs Base Imponible
+    // de Compra
+    double ventaNeta = ventaTotal / (1.0 + pi / 100.0);
+    if (ventaNeta > 0)
+      margen = (ventaNeta - total) / ventaNeta * 100.0;
+  }
+
+  ui->leMargen->setText(QString::number(margen, 'f', 2));
+  ui->leTotalLinea->setText(QString::number(total, 'f', 2));
+
+  return QString::number(total, 'f', 2);
 }
 
 /**
- * @brief Llena la tabla de líneas del pedido y calcula los totales agrupados por IVA.
+ * @brief Llena la tabla de líneas del pedido y calcula los totales agrupados
+ * por IVA.
  * @param idPedido ID del pedido a mostrar.
  */
 void pedidos::llenarTablaPedido(QString idPedido) {
-  // Comprobar el régimen de Recargo de Equivalencia configurado en el sistema para calcular el margen
+  // Comprobar el régimen de Recargo de Equivalencia configurado en el sistema
+  // para calcular el margen
   bool esRE = base.leerConfiguracion().value("recargoeq").toBool();
 
-  // Expresión SQL calculada para obtener el margen del producto (%) sin modificar la estructura de la base de datos:
-  // - En Régimen de Recargo de Equivalencia: el coste incluye Total Base + IVA + RE
-  // - En Régimen General: el coste para el cálculo del margen comercial incluye Total Base + IVA
-  // En ambos casos, las ventas estimadas brutas son (cantidad + bonificación) * PVP
-  QString formulaMargen = esRE
-      ? "ROUND(IF((cantidad + IFNULL(bonificacion, 0)) * IFNULL(pvp, 0) > 0, "
-        "(((cantidad + IFNULL(bonificacion, 0)) * pvp - (totalbase + iva + re)) / ((cantidad + IFNULL(bonificacion, 0)) * pvp)) * 100.0, 0.0), 2)"
-      : "ROUND(IF((cantidad + IFNULL(bonificacion, 0)) * IFNULL(pvp, 0) > 0, "
-        "(((cantidad + IFNULL(bonificacion, 0)) * pvp - (totalbase + iva)) / ((cantidad + IFNULL(bonificacion, 0)) * pvp)) * 100.0, 0.0), 2)";
+  // Expresión SQL calculada para obtener el margen del producto (%) sin
+  // modificar la estructura de la base de datos:
+  // - En Régimen de Recargo de Equivalencia: el coste incluye Total Base + IVA
+  // + RE
+  // - En Régimen General: el coste para el cálculo del margen comercial incluye
+  // Total Base + IVA En ambos casos, las ventas estimadas brutas son (cantidad
+  // + bonificación) * PVP
+  QString formulaMargen =
+      esRE
+          ? "ROUND(IF((cantidad + IFNULL(bonificacion, 0)) * IFNULL(pvp, 0) > "
+            "0, "
+            "(((cantidad + IFNULL(bonificacion, 0)) * pvp - (totalbase + iva + "
+            "re)) / ((cantidad + IFNULL(bonificacion, 0)) * pvp)) * 100.0, "
+            "0.0), 2)"
+          : "ROUND(IF((cantidad + IFNULL(bonificacion, 0)) * IFNULL(pvp, 0) > "
+            "0, "
+            "(((cantidad + IFNULL(bonificacion, 0)) * pvp - (totalbase + iva)) "
+            "/ ((cantidad + IFNULL(bonificacion, 0)) * pvp)) * 100.0, 0.0), 2)";
 
-  // Configuración del modelo principal formateando la fecha de caducidad como texto yyyy-MM-dd
-  // e incorporando la columna virtual 'margen'
+  // Configuración del modelo principal formateando la fecha de caducidad como
+  // texto yyyy-MM-dd e incorporando la columna virtual 'margen'
   QSqlQuery qPedido(QSqlDatabase::database(conf->getConexionLocal()));
-  QString sql = QString("SELECT id, idPedido, cod, descripcion, cantidad, bonificacion, lote, "
-                        "DATE_FORMAT(fc, '%Y-%m-%d') AS fc, costo, descuento1, base, tipoIva, "
+  QString sql = QString("SELECT id, idPedido, cod, descripcion, cantidad, "
+                        "bonificacion, lote, "
+                        "DATE_FORMAT(fc, '%Y-%m-%d') AS fc, costo, descuento1, "
+                        "base, tipoIva, "
                         "totalbase, iva, re, pvp, %1 AS margen "
-                        "FROM lineaspedido_tmp WHERE idPedido = ?").arg(formulaMargen);
+                        "FROM lineaspedido_tmp WHERE idPedido = ?")
+                    .arg(formulaMargen);
   qPedido.prepare(sql);
   qPedido.bindValue(0, idPedido);
   qPedido.exec();
@@ -202,7 +242,7 @@ void pedidos::llenarTablaPedido(QString idPedido) {
   modeloPedido->setHeaderData(16, Qt::Horizontal, "MARGEN %");
 
   ui->tableView->setModel(modeloPedido);
-  
+
   // Ocultar columnas internas
   ui->tableView->hideColumn(0);  // ID
   ui->tableView->hideColumn(1);  // idPedido
@@ -223,7 +263,8 @@ void pedidos::llenarTablaPedido(QString idPedido) {
                 "GROUP BY tipoIva");
   query.bindValue(0, idPedido);
   if (!query.exec()) {
-    QMessageBox::critical(this, "Error", "Error al consultar los totales por IVA");
+    QMessageBox::critical(this, "Error",
+                          "Error al consultar los totales por IVA");
     return;
   }
 
@@ -266,9 +307,11 @@ void pedidos::llenarTablaPedido(QString idPedido) {
   ui->lineEditRecargo->setText(QString::number(totalRe, 'f', 2));
   ui->lineEditTotal->setText(QString::number(totalGeneral, 'f', 2));
 
-  // Calcular el importe estimado resultante de la venta de todos los productos a PVP (incluyendo bonificaciones)
+  // Calcular el importe estimado resultante de la venta de todos los productos
+  // a PVP (incluyendo bonificaciones)
   QSqlQuery qTotalPvp(QSqlDatabase::database(conf->getConexionLocal()));
-  qTotalPvp.prepare("SELECT SUM((cantidad + IFNULL(bonificacion, 0)) * IFNULL(pvp, 0)) AS totalPvp "
+  qTotalPvp.prepare("SELECT SUM((cantidad + IFNULL(bonificacion, 0)) * "
+                    "IFNULL(pvp, 0)) AS totalPvp "
                     "FROM lineaspedido_tmp WHERE idPedido = ?");
   qTotalPvp.bindValue(0, idPedido);
   double totalPvp = 0.0;
@@ -276,10 +319,10 @@ void pedidos::llenarTablaPedido(QString idPedido) {
     totalPvp = qTotalPvp.value("totalPvp").toDouble();
   }
   ui->lineEditTotalPvp->setText(QString::number(totalPvp, 'f', 2));
-  
+
   contarArticulos();
   contarLineas();
-  
+
   ui->tableViewTotales->setModel(modelo);
   ui->tableViewTotales->resizeColumnsToContents();
 }
@@ -317,10 +360,12 @@ void pedidos::contarLineas() {
  * @brief Suma el total de unidades físicas (incluyendo bonificadas).
  */
 void pedidos::contarArticulos() {
-  float articulos = base.sumarColumna(conf->getConexionLocal(), "lineaspedido_tmp",
-                         "cantidad", "idPedido", idPedido);
-  float bonificacion = base.sumarColumna(conf->getConexionLocal(), "lineaspedido_tmp",
-                         "bonificacion", "idPedido", idPedido);
+  float articulos =
+      base.sumarColumna(conf->getConexionLocal(), "lineaspedido_tmp",
+                        "cantidad", "idPedido", idPedido);
+  float bonificacion =
+      base.sumarColumna(conf->getConexionLocal(), "lineaspedido_tmp",
+                        "bonificacion", "idPedido", idPedido);
   ui->lineEditUnidades->setText(QString::number(articulos + bonificacion));
 }
 
@@ -328,7 +373,9 @@ void pedidos::contarArticulos() {
 void pedidos::on_leUds_textChanged(const QString &) { calcularTotalLinea(); }
 void pedidos::on_lePvt_textChanged(const QString &) { calcularTotalLinea(); }
 void pedidos::on_leIva_textChanged(const QString &) { calcularTotalLinea(); }
-void pedidos::on_leDescuento_textChanged(const QString &) { calcularTotalLinea(); }
+void pedidos::on_leDescuento_textChanged(const QString &) {
+  calcularTotalLinea();
+}
 void pedidos::on_leBon_textChanged(const QString &) { calcularTotalLinea(); }
 void pedidos::on_lePvp_textChanged(const QString &) { calcularTotalLinea(); }
 
@@ -337,15 +384,17 @@ void pedidos::on_lePvp_textChanged(const QString &) { calcularTotalLinea(); }
  */
 void pedidos::on_pushButtonAnadir_clicked() {
   if (ui->leCod->text().isEmpty()) {
-      QMessageBox::warning(this, "Atención", "Debe introducir un código de producto.");
-      ui->leCod->setFocus();
-      return;
+    QMessageBox::warning(this, "Atención",
+                         "Debe introducir un código de producto.");
+    ui->leCod->setFocus();
+    return;
   }
 
   QStringList datos;
-  
+
   // Verificar existencia del producto
-  bool existe = base.existeDatoEnTabla(QSqlDatabase::database(conf->getConexionLocal()),
+  bool existe =
+      base.existeDatoEnTabla(QSqlDatabase::database(conf->getConexionLocal()),
                              "articulos", "cod", ui->leCod->text());
   if (existe) {
     double baseTotal = ui->leTotalLinea->text().toDouble();
@@ -355,49 +404,55 @@ void pedidos::on_pushButtonAnadir_clicked() {
 
     // Obtener los porcentajes reales de impuestos de la tabla maestra
     QSqlQuery query(QSqlDatabase::database(conf->getConexionLocal()));
-    query.prepare("SELECT porcentaje, recargo FROM impuestos WHERE porcentaje = :porcentaje");
+    query.prepare("SELECT porcentaje, recargo FROM impuestos WHERE porcentaje "
+                  "= :porcentaje");
     query.bindValue(":porcentaje", tipoIvaStr);
-    
+
     // Comprobar si la tienda está acogida al Régimen de Recargo de Equivalencia
     bool esRE = base.leerConfiguracion().value("recargoeq").toBool();
 
     if (query.exec() && query.first()) {
-        iva = baseTotal * query.value(0).toDouble() / 100.0;
-        // Solo se calcula y aplica el recargo si la tienda tiene activada la opción de recargo de equivalencia
-        re = esRE ? (baseTotal * query.value(1).toDouble() / 100.0) : 0.0;
+      iva = baseTotal * query.value(0).toDouble() / 100.0;
+      // Solo se calcula y aplica el recargo si la tienda tiene activada la
+      // opción de recargo de equivalencia
+      re = esRE ? (baseTotal * query.value(1).toDouble() / 100.0) : 0.0;
     } else {
-        QMessageBox::warning(this, "IVA no válido", "Debe introducir un porcentaje de IVA válido de la configuración.");
-        ui->leIva->setFocus();
-        ui->leIva->selectAll();
-        return;
+      QMessageBox::warning(
+          this, "IVA no válido",
+          "Debe introducir un porcentaje de IVA válido de la configuración.");
+      ui->leIva->setFocus();
+      ui->leIva->selectAll();
+      return;
     }
 
     double uds = ui->leUds->text().toDouble();
-    if (uds == 0) uds = 1.0; 
-    
+    if (uds == 0)
+      uds = 1.0;
+
     double baseProducto = baseTotal / uds;
 
     // Sanitizar valores numéricos para evitar errores SQL (cadena vacía -> "0")
-    auto sanitizeNum = [](QString val) { 
-        return (val.trimmed().isEmpty() ? "0" : val); 
+    auto sanitizeNum = [](QString val) {
+      return (val.trimmed().isEmpty() ? "0" : val);
     };
 
     // Preparar lista de datos para baseDatos (debe contener 15 elementos)
-    datos.append(idPedido);                                // 1. idPedido
-    datos.append(ui->leCod->text());                        // 2. cod
-    datos.append(ui->leDescripcion->text());                // 3. descripcion
-    datos.append(QString::number(uds));                     // 4. cantidad
-    datos.append(sanitizeNum(ui->leBon->text()));           // 5. bonificacion
-    datos.append(ui->leLote->text());                       // 6. lote
+    datos.append(idPedido);                       // 1. idPedido
+    datos.append(ui->leCod->text());              // 2. cod
+    datos.append(ui->leDescripcion->text());      // 3. descripcion
+    datos.append(QString::number(uds));           // 4. cantidad
+    datos.append(sanitizeNum(ui->leBon->text())); // 5. bonificacion
+    datos.append(ui->leLote->text());             // 6. lote
     datos.append(ui->dateEdit->date().toString("yyyy-MM-dd")); // 7. fc
-    datos.append(sanitizeNum(ui->lePvt->text()));           // 8. costo
-    datos.append(sanitizeNum(ui->leDescuento->text()));     // 9. descuento1
-    datos.append(QString::number(baseProducto, 'f', 4));    // 10. base (base unitaria)
-    datos.append(sanitizeNum(tipoIvaStr));                 // 11. tipoIva
-    datos.append(QString::number(baseTotal, 'f', 2));       // 12. totalbase
-    datos.append(QString::number(iva, 'f', 2));            // 13. iva
-    datos.append(QString::number(re, 'f', 2));             // 14. re
-    datos.append(sanitizeNum(ui->lePvp->text()));           // 15. pvp
+    datos.append(sanitizeNum(ui->lePvt->text()));              // 8. costo
+    datos.append(sanitizeNum(ui->leDescuento->text()));        // 9. descuento1
+    datos.append(
+        QString::number(baseProducto, 'f', 4)); // 10. base (base unitaria)
+    datos.append(sanitizeNum(tipoIvaStr));      // 11. tipoIva
+    datos.append(QString::number(baseTotal, 'f', 2)); // 12. totalbase
+    datos.append(QString::number(iva, 'f', 2));       // 13. iva
+    datos.append(QString::number(re, 'f', 2));        // 14. re
+    datos.append(sanitizeNum(ui->lePvp->text()));     // 15. pvp
 
     if (editando) {
       if (!lineaSeleccionada.isEmpty()) {
@@ -412,7 +467,8 @@ void pedidos::on_pushButtonAnadir_clicked() {
     borrarLineEdits();
     ui->leCod->setFocus();
   } else {
-    QMessageBox::information(this, "ERROR", "No hay un producto con ese código.");
+    QMessageBox::information(this, "ERROR",
+                             "No hay un producto con ese código.");
   }
 }
 
@@ -421,23 +477,24 @@ void pedidos::on_pushButtonAnadir_clicked() {
  */
 void pedidos::on_leCod_returnPressed() {
   QString cod = ui->leCod->text();
-  if (cod.isEmpty()) return;
+  if (cod.isEmpty())
+    return;
 
   QSqlRecord registro = base.consulta_producto(conf->getConexionLocal(), cod);
-  
+
   if (registro.isEmpty()) {
     // Intentar buscar por código auxiliar
     QString codReal = base.codigoDesdeAux(conf->getConexionLocal(), cod);
     if (!codReal.isEmpty()) {
-        registro = base.consulta_producto(conf->getConexionLocal(), codReal);
+      registro = base.consulta_producto(conf->getConexionLocal(), codReal);
     }
   }
-  
+
   if (!registro.isEmpty()) {
     ui->leCod->setText(registro.value("cod").toString());
     ui->leDescripcion->setText(registro.value("descripcion").toString());
-    ui->lePvt->setText(registro.value("precio_compra").toString().isEmpty() ? 
-                      registro.value("precio_venta").toString() : registro.value("precio_compra").toString());
+    // Usar únicamente la columna real de coste en articulos (precio_compra)
+    ui->lePvt->setText(registro.value("precio_compra").toString());
     QString ivaArt = registro.value("iva").toString();
     ui->leIva->setText(ivaArt.isEmpty() ? "21" : ivaArt);
     ui->lePvp->setText(registro.value("pvp").toString());
@@ -446,9 +503,10 @@ void pedidos::on_leCod_returnPressed() {
     ui->leUds->setFocus();
     ui->leUds->selectAll();
   } else {
-    if (QMessageBox::question(this, "Producto no encontrado", 
-                             "No se encuentra el producto. ¿Desea crearlo ahora?",
-                             QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
+    if (QMessageBox::question(
+            this, "Producto no encontrado",
+            "No se encuentra el producto. ¿Desea crearlo ahora?",
+            QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
       Articulos *articuloDialog = new Articulos(this);
       articuloDialog->exec();
       delete articuloDialog;
@@ -464,16 +522,18 @@ void pedidos::on_leCod_returnPressed() {
  */
 void pedidos::on_pushButtonBorrar_clicked() {
   if (lineaSeleccionada.isEmpty()) {
-    QMessageBox::information(this, "ATENCIÓN", "Seleccione una línea para borrar.");
+    QMessageBox::information(this, "ATENCIÓN",
+                             "Seleccione una línea para borrar.");
     return;
   }
-  
-  if (QMessageBox::question(this, "Confirmar borrado", 
-                           "¿Está seguro de que desea eliminar la línea seleccionada?",
-                           QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
-      base.borrarLineaPedido(conf->getConexionLocal(), lineaSeleccionada);
-      llenarTablaPedido(idPedido);
-      borrarLineEdits();
+
+  if (QMessageBox::question(
+          this, "Confirmar borrado",
+          "¿Está seguro de que desea eliminar la línea seleccionada?",
+          QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
+    base.borrarLineaPedido(conf->getConexionLocal(), lineaSeleccionada);
+    llenarTablaPedido(idPedido);
+    borrarLineEdits();
   }
 }
 
@@ -484,32 +544,41 @@ void pedidos::on_tableView_doubleClicked(const QModelIndex &index) {
   int fila = index.row();
   QModelIndex indexId = modeloPedido->index(fila, 0);
   lineaSeleccionada = modeloPedido->data(indexId, Qt::EditRole).toString();
-  
-  ui->leCod->setText(modeloPedido->data(modeloPedido->index(fila, 2)).toString());
-  ui->leDescripcion->setText(modeloPedido->data(modeloPedido->index(fila, 3)).toString());
-  ui->leUds->setText(modeloPedido->data(modeloPedido->index(fila, 4)).toString());
-  ui->leBon->setText(modeloPedido->data(modeloPedido->index(fila, 5)).toString());
-  ui->leLote->setText(modeloPedido->data(modeloPedido->index(fila, 6)).toString());
+
+  ui->leCod->setText(
+      modeloPedido->data(modeloPedido->index(fila, 2)).toString());
+  ui->leDescripcion->setText(
+      modeloPedido->data(modeloPedido->index(fila, 3)).toString());
+  ui->leUds->setText(
+      modeloPedido->data(modeloPedido->index(fila, 4)).toString());
+  ui->leBon->setText(
+      modeloPedido->data(modeloPedido->index(fila, 5)).toString());
+  ui->leLote->setText(
+      modeloPedido->data(modeloPedido->index(fila, 6)).toString());
   // Obtener y asignar correctamente la fecha de caducidad a dateEdit
   QVariant varFecha = modeloPedido->data(modeloPedido->index(fila, 7));
   if (varFecha.typeId() == QMetaType::QDate) {
-      ui->dateEdit->setDate(varFecha.toDate());
+    ui->dateEdit->setDate(varFecha.toDate());
   } else {
-      QDate d = QDate::fromString(varFecha.toString(), "yyyy-MM-dd");
-      if (!d.isValid()) {
-          d = QDate::fromString(varFecha.toString(), Qt::ISODate);
-      }
-      if (d.isValid()) {
-          ui->dateEdit->setDate(d);
-      } else {
-          ui->dateEdit->setDate(QDate::currentDate());
-      }
+    QDate d = QDate::fromString(varFecha.toString(), "yyyy-MM-dd");
+    if (!d.isValid()) {
+      d = QDate::fromString(varFecha.toString(), Qt::ISODate);
+    }
+    if (d.isValid()) {
+      ui->dateEdit->setDate(d);
+    } else {
+      ui->dateEdit->setDate(QDate::currentDate());
+    }
   }
-  ui->lePvt->setText(modeloPedido->data(modeloPedido->index(fila, 8)).toString());
-  ui->leDescuento->setText(modeloPedido->data(modeloPedido->index(fila, 9)).toString());
-  ui->leIva->setText(modeloPedido->data(modeloPedido->index(fila, 11)).toString());
-  ui->lePvp->setText(modeloPedido->data(modeloPedido->index(fila, 15)).toString());
-  
+  ui->lePvt->setText(
+      modeloPedido->data(modeloPedido->index(fila, 8)).toString());
+  ui->leDescuento->setText(
+      modeloPedido->data(modeloPedido->index(fila, 9)).toString());
+  ui->leIva->setText(
+      modeloPedido->data(modeloPedido->index(fila, 11)).toString());
+  ui->lePvp->setText(
+      modeloPedido->data(modeloPedido->index(fila, 15)).toString());
+
   calcularTotalLinea();
   editando = true;
   ui->leUds->setFocus();
@@ -522,19 +591,21 @@ void pedidos::on_tableView_clicked(const QModelIndex &index) {
 }
 
 /**
- * @brief Busca productos por descripción al pulsar ENTER en el campo de descripción.
+ * @brief Busca productos por descripción al pulsar ENTER en el campo de
+ * descripción.
  */
 void pedidos::on_leDescripcion_returnPressed() {
   QString busca = ui->leDescripcion->text();
-  if (busca.isEmpty()) return;
-  
-  consulta = base.buscarProducto(QSqlDatabase::database(conf->getConexionLocal()),
-                          "articulos", busca);
-  
+  if (busca.isEmpty())
+    return;
+
+  consulta = base.buscarProducto(
+      QSqlDatabase::database(conf->getConexionLocal()), "articulos", busca);
+
   BuscarProducto *buscarDialog = new BuscarProducto(this, consulta);
   if (buscarDialog->exec() == QDialog::Accepted) {
-      ui->leCod->setText(buscarDialog->resultado);
-      on_leCod_returnPressed();
+    ui->leCod->setText(buscarDialog->resultado);
+    on_leCod_returnPressed();
   }
   delete buscarDialog;
 }
@@ -547,15 +618,19 @@ void pedidos::on_pushButtonModificar_clicked() {
  * @brief Valida que el IVA introducido exista en la tabla de impuestos.
  */
 void pedidos::on_leIva_editingFinished() {
-  if (ui->leIva->text().isEmpty()) return;
-  
+  if (ui->leIva->text().isEmpty())
+    return;
+
   QSqlQuery query(QSqlDatabase::database(conf->getConexionLocal()));
   query.prepare("SELECT porcentaje FROM impuestos WHERE porcentaje = :por");
   query.bindValue(":por", ui->leIva->text());
   query.exec();
 
   if (!query.first()) {
-    QMessageBox::warning(this, "IVA no válido", "El porcentaje de IVA ingresado no existe en la configuración del sistema.\nPor favor, introduzca un valor correcto (ej: 0, 4, 10, 21).");
+    QMessageBox::warning(this, "IVA no válido",
+                         "El porcentaje de IVA ingresado no existe en la "
+                         "configuración del sistema.\nPor favor, introduzca un "
+                         "valor correcto (ej: 0, 4, 10, 21).");
     ui->leIva->setFocus();
     ui->leIva->selectAll();
   }
@@ -572,16 +647,11 @@ void pedidos::on_dateEdit_editingFinished() {
 void pedidos::on_pushButtonImprimir_clicked() {
   QString tienda = conf->getConexionLocal();
   QStringList cabecera;
-  cabecera << nDoc
-           << proveedorNombre
-           << ui->lineEditBase->text()
-           << ui->lineEditIVA->text()
-           << ui->lineEditRecargo->text()
+  cabecera << nDoc << proveedorNombre << ui->lineEditBase->text()
+           << ui->lineEditIVA->text() << ui->lineEditRecargo->text()
            << ui->lineEditTotal->text();
-           
+
   imprimirPedido pedido(tienda, cabecera, modeloPedido);
 }
 
-void pedidos::on_pushButtonCerrar_clicked() {
-  this->accept();
-}
+void pedidos::on_pushButtonCerrar_clicked() { this->accept(); }

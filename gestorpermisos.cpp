@@ -1,4 +1,5 @@
 #include "gestorpermisos.h"
+#include "skip_sync_guard.h"
 
 #include <QDebug>
 #include <QSqlDatabase>
@@ -204,6 +205,9 @@ void GestorPermisos::insertarPermisosPorDefecto(const QString &conexion) {
   QSqlDatabase db = QSqlDatabase::database(conexion);
   if (!db.isOpen())
     return;
+
+  // No encolar en sync_cola la inicialización por defecto de permisos en cada arranque
+  SkipSyncGuard guard(conexion);
 
   // ── Catálogo completo de claves de permiso ──
   // Cada clave es una cadena identificadora de una funcionalidad o acción.

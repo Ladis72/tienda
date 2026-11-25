@@ -74,6 +74,9 @@ public:
     /// @brief Recarga la base de conocimiento semántico desde la base de datos
     void recargarConocimiento();
 
+    /// @brief Invalida la caché semántica de forma thread-safe sin consultas SQL
+    static void invalidarCacheConocimiento();
+
     /// @brief Devuelve true si la IA está procesando una consulta actualmente
     bool estaProcesando() const { return m_procesando; }
 

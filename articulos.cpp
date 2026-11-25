@@ -19,7 +19,9 @@
 #include <QAction>
 #include <QDate>
 #include <QDir>
+#include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QInputDialog>
 #include <QList>
 #include <QMessageBox>
@@ -486,10 +488,13 @@ QStringList Articulos::recogerDatosFormulario() {
   } else {
     listaDatosFormulario.append(ui->lineEditCodFabricante->text());
   }
-  if (ui->lineEditFoto->text() == "") {
-    listaDatosFormulario.append("imagenes/1.jpg");
+  // Si no tiene foto asignada (o tiene el antiguo marcador por defecto 'imagenes/1.jpg'),
+  // guardar cadena vacía "" para que el buscador masivo de fotos pueda identificarlo como artículo sin imagen.
+  QString fotoForm = ui->lineEditFoto->text().trimmed();
+  if (fotoForm.isEmpty() || fotoForm == "imagenes/1.jpg" || fotoForm == "1.jpg") {
+    listaDatosFormulario.append("");
   } else {
-    listaDatosFormulario.append(ui->lineEditFoto->text());
+    listaDatosFormulario.append(fotoForm);
   }
   // Guardar las notas como HTML si tienen formato, o como texto plano si están
   // vacías. Esto garantiza retrocompatibilidad con registros que ya tenían
@@ -1013,6 +1018,79 @@ void Articulos::on_pushButtonBorrar_clicked() {
   }
 }
 
+namespace {
+/**
+ * @brief Obtiene la ruta de imagen actualmente guardada para un artículo en BD.
+ */
+QString obtenerFotoActualArticulo(const QString &conexionLocal,
+                                  const QString &codArticulo) {
+  const QString cod = codArticulo.trimmed();
+  if (cod.isEmpty())
+    return QString();
+  QSqlDatabase db = QSqlDatabase::database(conexionLocal);
+  if (!db.isValid() || !db.isOpen())
+    return QString();
+  QSqlQuery q(db);
+  q.prepare("SELECT foto FROM articulos WHERE cod = ? LIMIT 1");
+  q.bindValue(0, cod);
+  if (q.exec() && q.next())
+    return q.value(0).toString().trimmed();
+  return QString();
+}
+
+/**
+ * @brief Elimina del disco una imagen anterior si quedó sin referencias en BD
+ * y pertenece al directorio de imágenes del programa.
+ */
+void limpiarFotoObsoletaEnDisco(const QString &dirImagenes,
+                                const QString &fotoAnterior,
+                                const QString &fotoNueva,
+                                const QString &conexionLocal) {
+  QString ant = fotoAnterior.trimmed();
+  if (ant.isEmpty() || ant == fotoNueva.trimmed())
+    return;
+
+  if (QFileInfo(ant).fileName().compare("1.jpg", Qt::CaseInsensitive) == 0)
+    return;
+
+  QDir dirObj(dirImagenes);
+  if (ant.startsWith("imagenes/") &&
+      dirObj.dirName().compare("imagenes", Qt::CaseInsensitive) == 0 &&
+      !dirObj.exists(ant)) {
+    ant = ant.mid(9);
+  }
+
+  QSqlDatabase db = QSqlDatabase::database(conexionLocal);
+  if (db.isValid() && db.isOpen()) {
+    QSqlQuery qRef(db);
+    qRef.prepare("SELECT COUNT(*) FROM articulos WHERE foto = ? OR foto = ?");
+    qRef.bindValue(0, fotoAnterior.trimmed());
+    qRef.bindValue(1, ant);
+    if (qRef.exec() && qRef.next() && qRef.value(0).toInt() > 0)
+      return;
+  }
+
+  const QString dirCanon = QFileInfo(dirImagenes).canonicalFilePath();
+  const QFileInfo antInfo(dirObj.absoluteFilePath(ant));
+  const QString antCanon = antInfo.canonicalFilePath();
+  if (dirCanon.isEmpty() || antCanon.isEmpty() || !antInfo.exists())
+    return;
+
+  if (!antCanon.startsWith(dirCanon + "/") &&
+      !antCanon.startsWith(dirCanon + QDir::separator())) {
+    return;
+  }
+
+  if (!fotoNueva.trimmed().isEmpty()) {
+    const QFileInfo nuevaInfo(dirObj.absoluteFilePath(fotoNueva.trimmed()));
+    if (nuevaInfo.canonicalFilePath() == antCanon)
+      return;
+  }
+
+  QFile::remove(antCanon);
+}
+} // namespace
+
 void Articulos::on_pushButtonPonerFoto_clicked() {
   int curr = mapper ? mapper->currentIndex() : 0;
   QString dir = base.devolverDirectorio("imagenes");
@@ -1023,12 +1101,18 @@ void Articulos::on_pushButtonPonerFoto_clicked() {
   if (fichero.isEmpty())
     return;
 
+  const QString cod = ui->lineEditCod->text().trimmed();
+  const QString fotoAnterior =
+      obtenerFotoActualArticulo(conf->getConexionLocal(), cod);
+
   // Convertir a ruta relativa respecto al directorio de imágenes para mayor
   // portabilidad
   QString relativeFichero = QDir(absoluteDir).relativeFilePath(fichero);
 
   qDebug() << "Guardando imagen con ruta relativa:" << relativeFichero;
   base.modificarFotoArticulo(relativeFichero, ui->lineEditCod->text());
+  limpiarFotoObsoletaEnDisco(absoluteDir, fotoAnterior, relativeFichero,
+                             conf->getConexionLocal());
   recargarTabla();
 
   if (mapper) {
@@ -1052,6 +1136,8 @@ void Articulos::on_pushButtonBuscarFotoInternet_clicked() {
   int curr = mapper ? mapper->currentIndex() : 0;
   QString fabricante = ui->labelFabricante->text().trimmed();
   QString cod = ui->lineEditCod->text();
+  const QString fotoAnterior =
+      obtenerFotoActualArticulo(conf->getConexionLocal(), cod);
 
   // Abrir diálogo modal de búsqueda de fotos
   DialogBuscarFotoInternet dlg(desc, fabricante, cod.trimmed(), this);
@@ -1060,6 +1146,9 @@ void Articulos::on_pushButtonBuscarFotoInternet_clicked() {
     if (!relativeFile.isEmpty()) {
       qDebug() << "Asignando foto descargada al artículo:" << relativeFile << "para código:" << cod;
       base.modificarFotoArticulo(relativeFile, cod);
+      limpiarFotoObsoletaEnDisco(base.devolverDirectorio("imagenes"),
+                                 fotoAnterior, relativeFile,
+                                 conf->getConexionLocal());
       ui->lineEditFoto->setText(relativeFile);
       recargarTabla();
       if (mapper) {
@@ -1072,7 +1161,12 @@ void Articulos::on_pushButtonBuscarFotoInternet_clicked() {
 
 void Articulos::on_pushButtonBorrarFoto_clicked() {
   int curr = mapper ? mapper->currentIndex() : 0;
+  const QString cod = ui->lineEditCod->text().trimmed();
+  const QString fotoAnterior =
+      obtenerFotoActualArticulo(conf->getConexionLocal(), cod);
   base.modificarFotoArticulo("", ui->lineEditCod->text());
+  limpiarFotoObsoletaEnDisco(base.devolverDirectorio("imagenes"), fotoAnterior,
+                             "", conf->getConexionLocal());
   recargarTabla();
   if (mapper) {
     mapper->setCurrentIndex(curr);

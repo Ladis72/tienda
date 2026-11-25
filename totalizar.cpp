@@ -37,6 +37,11 @@ totalizar::totalizar(QString datos, double vale, QWidget *parent)
     if (cantVale > 0) {
         ui->checkBoxVale->setChecked(true);
         ui->lineEditVale->setText(QString::number(cantVale));
+        valeUsado = true;
+        total = ui->lineEditImporte->text().toDouble()
+                    * (100 - ui->lineEditDescuento->text().toDouble()) / 100
+                - cantVale;
+        ui->lineEditTotal->setText(QString::number(total));
     }
 }
 
@@ -56,6 +61,10 @@ void totalizar::on_pushButtonTicket_clicked()
 void totalizar::on_lineEditDescuento_textChanged(const QString &arg1)
 {
     total = ui->lineEditImporte->text().toDouble() * (100 - arg1.toDouble()) / 100;
+    if (ui->checkBoxVale->isChecked()) {
+        total -= cantVale;
+        valeUsado = true;
+    }
     ui->lineEditTotal->setText(QString::number(total));
     descuento = ui->lineEditDescuento->text().toDouble();
     emit on_lineEditEntrega_textChanged(ui->lineEditEntrega->text());
@@ -145,6 +154,7 @@ void totalizar::on_checkBoxVale_stateChanged(int arg1)
         ui->lineEditTotal->setText(QString::number(total));
         valeUsado = false;
     }
+    emit on_lineEditEntrega_textChanged(ui->lineEditEntrega->text());
     qDebug() << arg1;
 }
 

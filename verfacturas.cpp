@@ -47,10 +47,22 @@ VerFacturas::VerFacturas(QString docType, QWidget *parent)
     }
 
     llenarProveedores();
-    ui->dateEditDesde->setDate(QDate::currentDate());
-    ui->dateEditHasta->setDate(QDate::currentDate());
     
-    // Si es log, llenamos la tabla directamente tras configurar las fechas por defecto
+    // Reconciliar automáticamente albaranes o facturas que residan en pedidos pero falten en albaranes/facturas
+    base->reconciliarAlbaranesYFacturas(conf->getConexionLocal());
+
+    // Rango por defecto del último mes para que aparezcan documentos recientes de inmediato
+    ui->dateEditDesde->setDate(QDate::currentDate().addMonths(-1));
+    ui->dateEditHasta->setDate(QDate::currentDate());
+
+    connect(ui->lineEditBuscarDoc, &QLineEdit::returnPressed, this, &VerFacturas::on_pushButtonVer_clicked);
+    connect(ui->lineEditBuscarDoc, &QLineEdit::textChanged, this, [this](const QString &text) {
+        if (text.trimmed().length() >= 3 || text.trimmed().isEmpty()) {
+            llenarTabla();
+        }
+    });
+    
+    // Llenamos la tabla inicialmente con los documentos del último mes
     llenarTabla();
     
     idFactura = "";
@@ -71,10 +83,11 @@ void VerFacturas::llenarProveedores()
 
 void VerFacturas::llenarTabla()
 {
+    QString textoBuscar = ui->lineEditBuscarDoc->text().trimmed();
     fechaInicial = ui->dateEditDesde->text();
     fechaFinal = ui->dateEditHasta->text();
 
-    if (ui->dateEditDesde->date() > ui->dateEditHasta->date()) {
+    if (textoBuscar.isEmpty() && ui->dateEditDesde->date() > ui->dateEditHasta->date()) {
         QMessageBox msg;
         msg.setText("Error en la fecha");
         msg.setInformativeText("La fecha inicial no puede ser posterior a la final");
@@ -95,14 +108,37 @@ void VerFacturas::llenarTabla()
                          "ORDER BY id DESC");
         consulta.bindValue(0, fechaInicial + " 00:00:00");
         consulta.bindValue(1, fechaFinal + " 23:59:59");
+    } else if (!textoBuscar.isEmpty()) {
+        // Búsqueda directa por número de documento (ignora rango de fechas para máxima efectividad)
+        QString tabla = (tipoDocumento == "facturas") ? "facturas" : "albaranes";
+        QString sql = QString("SELECT *, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS fecha_str");
+        if (tipoDocumento == "facturas") {
+            sql += ", DATE_FORMAT(vencimiento, '%Y-%m-%d') AS vencimiento_str";
+        }
+        sql += QString(" FROM %1 WHERE nFactura LIKE ?").arg(tabla);
+
+        if (!ui->checkBoxTodosProveedores->isChecked()) {
+            idProveedor = base->idProveedor(ui->comboBoxProceedores->currentText(), conf->getConexionLocal());
+            sql += " AND idProveedor = ?";
+            sql += " ORDER BY fechaFactura DESC, id DESC";
+            consulta.prepare(sql);
+            consulta.bindValue(0, "%" + textoBuscar + "%");
+            consulta.bindValue(1, idProveedor);
+        } else {
+            sql += " ORDER BY fechaFactura DESC, id DESC";
+            consulta.prepare(sql);
+            consulta.bindValue(0, "%" + textoBuscar + "%");
+        }
     } else if (ui->checkBoxTodosProveedores->isChecked()) {
         if (tipoDocumento == "facturas") {
             consulta.prepare("SELECT *, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS fecha_str, "
                              "DATE_FORMAT(vencimiento, '%Y-%m-%d') AS vencimiento_str "
-                             "FROM facturas WHERE fechaFactura >= ? AND fechaFactura <= ?");
+                             "FROM facturas WHERE fechaFactura >= ? AND fechaFactura <= ? "
+                             "ORDER BY fechaFactura DESC, id DESC");
         } else {
             consulta.prepare("SELECT *, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS fecha_str "
-                             "FROM albaranes WHERE fechaFactura >= ? AND fechaFactura <= ?");
+                             "FROM albaranes WHERE fechaFactura >= ? AND fechaFactura <= ? "
+                             "ORDER BY fechaFactura DESC, id DESC");
         }
         consulta.bindValue(0, fechaInicial);
         consulta.bindValue(1, fechaFinal);
@@ -113,11 +149,13 @@ void VerFacturas::llenarTabla()
             consulta.prepare("SELECT *, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS fecha_str, "
                              "DATE_FORMAT(vencimiento, '%Y-%m-%d') AS vencimiento_str "
                              "FROM facturas WHERE idProveedor = ? "
-                             "AND fechaFactura >= ? AND fechaFactura <= ?");
+                             "AND fechaFactura >= ? AND fechaFactura <= ? "
+                             "ORDER BY fechaFactura DESC, id DESC");
         } else {
             consulta.prepare("SELECT *, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS fecha_str "
                              "FROM albaranes WHERE idProveedor = ? "
-                             "AND fechaFactura >= ? AND fechaFactura <= ?");
+                             "AND fechaFactura >= ? AND fechaFactura <= ? "
+                             "ORDER BY fechaFactura DESC, id DESC");
         }
         consulta.bindValue(0, idProveedor);
         consulta.bindValue(1, fechaInicial);
@@ -215,9 +253,9 @@ void VerFacturas::on_pushButtonVer_clicked()
 
 void VerFacturas::on_tableView_doubleClicked(const QModelIndex &index)
 {
-    QModelIndex indice = modeloTabla->index(index.row(), 0);
-    idFactura = modeloTabla->data(indice, Qt::EditRole).toString();
-    if (idFactura == "") {
+    // Asegurar que idFactura y datos queden cargados desde la fila sobre la que se hizo doble clic
+    on_tableView_clicked(index);
+    if (idFactura.isEmpty()) {
         return;
     }
 
@@ -267,7 +305,8 @@ void VerFacturas::on_tableView_doubleClicked(const QModelIndex &index)
         return;
     }
 
-    imprimirFacturaProveedor factura(conf->getConexionLocal(), datos, idFactura);
+    // Generar e imprimir documento respetando si es factura o albarán
+    imprimirFacturaProveedor factura(conf->getConexionLocal(), datos, idFactura, tipoDocumento);
 }
 
 void VerFacturas::on_tableView_clicked(const QModelIndex &index)
@@ -283,11 +322,16 @@ void VerFacturas::on_tableView_clicked(const QModelIndex &index)
 
 void VerFacturas::on_pushButtonVerFactura_clicked()
 {
-    if (idFactura == "" || tipoDocumento == "verifactu_logs") {
+    // Si no se hizo click previo en la celda, intentar tomar la fila seleccionada por el cursor
+    if ((idFactura.isEmpty() || datos.isEmpty()) && ui->tableView->currentIndex().isValid()) {
+        on_tableView_clicked(ui->tableView->currentIndex());
+    }
+
+    if (idFactura.isEmpty() || tipoDocumento == "verifactu_logs") {
         return;
     }
 
-    imprimirFacturaProveedor factura(conf->getConexionLocal(), datos, idFactura);
+    imprimirFacturaProveedor factura(conf->getConexionLocal(), datos, idFactura, tipoDocumento);
 }
 
 /**
@@ -300,6 +344,13 @@ void VerFacturas::on_pushButtonCambiarProveedor_clicked()
         QMessageBox::warning(this, tr("Acceso denegado"),
                              tr("Solo los administradores pueden cambiar el proveedor de una factura o documento."));
         return;
+    }
+
+    if (idFactura.isEmpty() || tipoDocumento == "verifactu_logs") {
+        QModelIndex indiceActual = ui->tableView->currentIndex();
+        if (indiceActual.isValid()) {
+            on_tableView_clicked(indiceActual);
+        }
     }
 
     if (idFactura.isEmpty() || tipoDocumento == "verifactu_logs") {

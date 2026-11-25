@@ -2,204 +2,510 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDebug>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QMarginsF>
+#include <QPageLayout>
+#include <QPageSize>
 #include <QPrinter>
 #include <QProcess>
+#include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
 #include <QTextDocument>
-#include <QTextStream>
 
+/**
+ * @brief Genera e imprime en formato PDF una factura o albarán de proveedor.
+ *
+ * Determina automáticamente si el documento corresponde a una Factura o a un
+ * Albarán, obtiene el nombre legible de la tienda y del proveedor, y maqueta
+ * las líneas de compra en un diseño HTML para imprimir con QPrinter en
+ * orientación apaisada (Landscape).
+ *
+ * @param tienda Nombre de la tienda o conexión. Si es "DB" o está vacío, se
+ * resuelve con el nombre real.
+ * @param cabecera Lista con datos del encabezado si provienen de la vista de
+ * tabla.
+ * @param idFactura Identificador o número del documento (nFactura).
+ * @param tipoDoc Tipo de documento explícito ("facturas", "albaranes" o vacío
+ * para autodetección).
+ */
 imprimirFacturaProveedor::imprimirFacturaProveedor(QString tienda,
                                                    QStringList cabecera,
-                                                   QString idFactura)
-{
-    // QFile fichero("./documentos/facturaProveedor.html");
-    // fichero.open(QIODevice::WriteOnly);
-    // QTextStream pagina(&fichero);
-    // QString html = "<!DOCTYPE html>\n"
-    //                "<HTML>\n"
-    //                "<HEAD>\n"
-    //                "<TITLE>PEDIDO</TITLE>\n"
-    //                "<meta name = 'viewport' content = 'width=device-width, initial-scale=1'>\n"
-    //                "<link rel='stylesheet' href='main.css'>\n"
-    //                "</HEAD>\n"
-    //                "<BODY>\n"
-    //                "<div class='container'>\n"
-    //                "<h3 class='text-center' style='text-align: center'>FACTURA</h3>\n\n\n"
-    //                "<h2 class='text-center' style='text-align: center'>"
-    //                + tienda
-    //                + "</h2>"
-    //                  "<table class='table'>\n"
-    //                  "<thead>"
-    //                  "<tr><th>Nº. "
-    //                  "Factura</th><th>Fecha</th><th>Proveedor</th><th>Base</th><th>IVA</th><th>RE</"
-    //                  "th><th>Total</th><th>Vencimeinto</th></tr>"
-    //                  "</thead>";
-    // pagina << html;
-    // pagina << "<tr>";
-    // if (cabecera.isEmpty()) {
-    //     qDebug() << "cabecera vacia";
-    //     cabecera = base->datosFactura(QSqlDatabase::database(tienda), idFactura);
-    // }
-    // for (int i = 0; i < cabecera.length() - 1; i++) {
-    //     pagina << "<td>" + cabecera.at(i) + "</td>";
-    // }
-    // pagina << "</tr></table>";
-    // pagina << "</div>";
-    // pagina << "<div class='container'>\n"
-    //           "<table class='table'>\n";
-    // //Cabecera
-    // pagina << "<thead>"
-    //           "<tr><th>COD</th><th>DESCRIPCION</th><th>CANTIDAD</th><th>BON</th><th>CADUCIDAD</"
-    //           "th><th>COSTO</th><th>DESCUENTO</th><th>I.V.A.</th><th>Total "
-    //           "base</th><th>P.V.P.</th></tr>"
-    //           "</thead>";
+                                                   QString idFactura,
+                                                   QString tipoDoc) {
+  // 1. Resolver el nombre real de la tienda (evitar que muestre el
+  // identificador técnico "DB")
+  QString nombreTienda = tienda;
+  if (nombreTienda.isEmpty() || nombreTienda == "DB" ||
+      (conf && nombreTienda == conf->getConexionLocal())) {
+    nombreTienda = base.nombreConexionLocal();
+    if (nombreTienda.isEmpty() || nombreTienda == "DB") {
+      nombreTienda = "Tienda";
+    }
+  }
 
-    // //Datos tabla
-    // pagina << "<tbody>";
-    // QSqlQuery consulta = base->ejecutarSentencia("SELECT * FROM lineaspedido WHERE nDocumento = '"
-    //                                                  + idFactura + "'",
-    //                                              conf->getConexionLocal());
-    // consulta.first();
-    // for (int i = 0; i < consulta.numRowsAffected(); i++) {
-    //     pagina << "<tr class='table-primary'>";
-    //     pagina << "<td>" + consulta.record().value(3).toString() + "</td>";
-    //     pagina << "<td>" + consulta.record().value(4).toString() + "</td>";
-    //     pagina << "<td>" + consulta.record().value(5).toString() + "</td>";
-    //     pagina << "<td>" + consulta.record().value(6).toString() + "</td>";
-    //     pagina << "<td>" + consulta.record().value(8).toString() + "</td>";
-    //     pagina << "<td>" + consulta.record().value(9).toString() + "</td>";
-    //     pagina << "<td>" + consulta.record().value(10).toString() + "</td>";
-    //     pagina << "<td>" + consulta.record().value(12).toString() + "</td>";
-    //     pagina << "<td>" + consulta.record().value(13).toString() + "</td>";
-    //     pagina << "<td>" + consulta.record().value(16).toString() + "</td>";
+  // 2. Determinar si el documento es un Albarán o una Factura
+  QSqlDatabase db =
+      QSqlDatabase::database(conf ? conf->getConexionLocal() : "DB");
+  bool esAlbaran = (tipoDoc.toLower() == "albaranes");
+  bool esFactura = (tipoDoc.toLower() == "facturas");
 
-    //     pagina << "</tr>";
-    //     consulta.next();
-    // }
-    // pagina << "</tbody></table></div></body></html>";
-    // fichero.close();
-    // system("firefox " + QCoreApplication::applicationDirPath().toLocal8Bit()
-    //        + "/documentos/facturaProveedor.html");
+  if (!esAlbaran && !esFactura) {
+    // Consultar primero si existe en la tabla de facturas
+    QSqlQuery qCheck(db);
+    qCheck.prepare("SELECT COUNT(*) FROM facturas WHERE nFactura = ?");
+    qCheck.bindValue(0, idFactura);
+    if (qCheck.exec() && qCheck.next() && qCheck.value(0).toInt() > 0) {
+      esFactura = true;
+    } else {
+      // Si no está en facturas, comprobar si reside en albaranes
+      qCheck.prepare("SELECT COUNT(*) FROM albaranes WHERE nFactura = ?");
+      qCheck.bindValue(0, idFactura);
+      if (qCheck.exec() && qCheck.next() && qCheck.value(0).toInt() > 0) {
+        esAlbaran = true;
+      } else {
+        esFactura = true; // Valor predeterminado
+      }
+    }
+  }
 
-    // 1. Generar el contenido HTML primero
-    QString html;
-    html += "<!DOCTYPE html>\n"
-            "<HTML>\n"
-            "<HEAD>\n"
-            "<TITLE>FACTURA</TITLE>\n"
-            "<meta charset='UTF-8'>\n"
-            "<style>\n"
-            "body { font-family: Arial, sans-serif; font-size: 9pt; color: #333; }\n"
-            ".header { text-align: center; padding: 10px; border-bottom: 2px solid #2c3e50; margin-bottom: 20px; }\n"
-            "h2 { color: #2c3e50; margin: 5px 0; }\n"
-            "table { width: 100%; border-collapse: collapse; margin-top: 10px; }\n"
-            "th { background-color: #2c3e50; color: white; padding: 6px; font-size: 8pt; }\n"
-            "td { border: 1px solid #ccc; padding: 5px; text-align: center; font-size: 8pt; }\n"
-            ".info-box { background-color: #f9f9f9; padding: 10px; border-radius: 5px; margin-bottom: 15px; }\n"
-            "</style>\n"
-            "</HEAD>\n"
-            "<BODY>\n"
-            "<div class='header'>\n"
-            "  <h2>FACTURA DE PROVEEDOR</h2>\n"
-            "  <div style='font-size: 14pt; font-weight: bold;'>" + tienda + "</div>\n"
-            "</div>\n"
-            "<div class='container'>\n"
-              "<table>\n"
-              "<thead>\n"
-              "<tr>"
-              "<th>Nº Factura</th>"
-              "<th>Fecha</th>"
-              "<th>Proveedor</th>"
-              "<th>Base</th>"
-              "<th>IVA</th>"
-              "<th>RE</th>"
-              "<th>Total</th>"
-              "<th>Vencimiento</th>"
-              "</tr>\n"
-              "</thead>\n"
-              "<tbody>\n"
-              "<tr>";
+  // 3. Obtener los datos del encabezado (Nº doc, fecha, proveedor, totales y
+  // vencimiento/estado)
+  QString nDoc = idFactura;
+  QString fechaDoc = "";
+  QString nombreProveedor = "";
+  QString idProveedorStr = "";
+  QString baseImp = "0.00";
+  QString ivaTotal = "0.00";
+  QString reTotal = "0.00";
+  QString totalDoc = "0.00";
+  QString colExtra =
+      "-"; // Vencimiento en facturas o Estado de facturación en albaranes
 
-    if (cabecera.isEmpty()) {
-        qDebug() << "cabecera vacia";
-        cabecera = base->datosFactura(QSqlDatabase::database(tienda), idFactura);
+  if (!cabecera.isEmpty()) {
+    // Datos provistos desde VerFacturas
+    if (cabecera.size() > 0)
+      nDoc = cabecera.at(0);
+    if (cabecera.size() > 1)
+      fechaDoc = cabecera.at(1);
+    if (cabecera.size() > 2)
+      nombreProveedor = cabecera.at(2);
+    if (cabecera.size() > 3)
+      baseImp = cabecera.at(3);
+    if (cabecera.size() > 4)
+      ivaTotal = cabecera.at(4);
+    if (cabecera.size() > 5)
+      reTotal = cabecera.at(5);
+    if (cabecera.size() > 6)
+      totalDoc = cabecera.at(6);
+
+    if (esAlbaran) {
+      if (cabecera.size() > 7) {
+        QString fac = cabecera.at(7).trimmed();
+        if (fac == "1" || (!fac.isEmpty() && fac != "0")) {
+          colExtra =
+              (fac == "1") ? "Facturado" : QString("Facturado (%1)").arg(fac);
+        } else {
+          colExtra = "Pendiente";
+        }
+      }
+    } else {
+      if (cabecera.size() > 7)
+        colExtra = cabecera.at(7);
+    }
+  }
+
+  // Si los datos vinieron vacíos (ej. llamado desde artículos o doble clic
+  // directo), consultar la BD
+  if (fechaDoc.isEmpty() || nombreProveedor.isEmpty() ||
+      nombreProveedor == "0") {
+    if (esAlbaran) {
+      QSqlQuery qAlb(db);
+      qAlb.prepare("SELECT nFactura, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS "
+                   "fecha_str, "
+                   "idProveedor, totalBase, totalIva, totalRe, total, "
+                   "facturada, idFactura "
+                   "FROM albaranes WHERE nFactura = ?");
+      qAlb.bindValue(0, idFactura);
+      if (qAlb.exec() && qAlb.next()) {
+        nDoc = qAlb.value("nFactura").toString();
+        fechaDoc = qAlb.value("fecha_str").toString();
+        nombreProveedor =
+            base.nombreProveedor(qAlb.value("idProveedor").toString(),
+                                 conf ? conf->getConexionLocal() : "DB");
+        baseImp = QString::number(qAlb.value("totalBase").toDouble(), 'f', 2);
+        ivaTotal = QString::number(qAlb.value("totalIva").toDouble(), 'f', 2);
+        reTotal = QString::number(qAlb.value("totalRe").toDouble(), 'f', 2);
+        totalDoc = QString::number(qAlb.value("total").toDouble(), 'f', 2);
+        QString idFacAsoc = qAlb.value("idFactura").toString().trimmed();
+        int fact = qAlb.value("facturada").toInt();
+        if (!idFacAsoc.isEmpty() && idFacAsoc != "0") {
+          colExtra = QString("Facturado (%1)").arg(idFacAsoc);
+        } else if (fact == 1) {
+          colExtra = "Facturado";
+        } else {
+          colExtra = "Pendiente";
+        }
+      }
+    } else {
+      QSqlQuery qFac(db);
+      qFac.prepare("SELECT nFactura, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS "
+                   "fecha_str, "
+                   "idProveedor, totalBase, totalIva, totalRe, total, "
+                   "DATE_FORMAT(vencimiento, '%Y-%m-%d') AS vencimiento_str "
+                   "FROM facturas WHERE nFactura = ?");
+      qFac.bindValue(0, idFactura);
+      if (qFac.exec() && qFac.next()) {
+        nDoc = qFac.value("nFactura").toString();
+        fechaDoc = qFac.value("fecha_str").toString();
+        nombreProveedor =
+            base.nombreProveedor(qFac.value("idProveedor").toString(),
+                                 conf ? conf->getConexionLocal() : "DB");
+        baseImp = QString::number(qFac.value("totalBase").toDouble(), 'f', 2);
+        ivaTotal = QString::number(qFac.value("totalIva").toDouble(), 'f', 2);
+        reTotal = QString::number(qFac.value("totalRe").toDouble(), 'f', 2);
+        totalDoc = QString::number(qFac.value("total").toDouble(), 'f', 2);
+        colExtra = qFac.value("vencimiento_str").toString();
+      }
     }
 
-    for (int i = 0; i < cabecera.length() - 1; i++) {
-        html += "<td>" + cabecera.at(i) + "</td>";
+    // Si aún no se encontró, fallback en la tabla de pedidos
+    if (fechaDoc.isEmpty()) {
+      QSqlQuery qPed(db);
+      qPed.prepare(
+          "SELECT npedido, DATE_FORMAT(fechaPedido, '%Y-%m-%d') AS fecha_str, "
+          "idProveedor, totalBase, totalIva, totalRe, total "
+          "FROM pedidos WHERE npedido = ?");
+      qPed.bindValue(0, idFactura);
+      if (qPed.exec() && qPed.next()) {
+        nDoc = qPed.value("npedido").toString();
+        fechaDoc = qPed.value("fecha_str").toString();
+        nombreProveedor =
+            base.nombreProveedor(qPed.value("idProveedor").toString(),
+                                 conf ? conf->getConexionLocal() : "DB");
+        baseImp = QString::number(qPed.value("totalBase").toDouble(), 'f', 2);
+        ivaTotal = QString::number(qPed.value("totalIva").toDouble(), 'f', 2);
+        reTotal = QString::number(qPed.value("totalRe").toDouble(), 'f', 2);
+        totalDoc = QString::number(qPed.value("total").toDouble(), 'f', 2);
+        colExtra = "-";
+      }
     }
+  }
 
-    html += "</tr>\n"
-            "</tbody>\n"
-            "</table>\n"
-            "</div>\n"
-            "<div class='container'>\n"
-            "<table>\n"
-            "<thead>\n"
-            "<tr>"
-            "<th>COD</th>"
-            "<th>DESCRIPCION</th>"
-            "<th>CANTIDAD</th>"
-            "<th>BON</th>"
-            "<th>CADUCIDAD</th>"
-            "<th>COSTO</th>"
-            "<th>DESCUENTO</th>"
-            "<th>I.V.A.</th>"
-            "<th>Total base</th>"
-            "<th>P.V.P.</th>"
-            "</tr>\n"
-            "</thead>\n"
-            "<tbody>\n";
+  // Si aún no tenemos proveedor, intentar resolverlo desde las líneas
+  if (nombreProveedor.isEmpty() || nombreProveedor == "0") {
+    QSqlQuery qProv(db);
+    qProv.prepare(
+        "SELECT idProveedor FROM lineaspedido WHERE nDocumento = ? LIMIT 1");
+    qProv.bindValue(0, idFactura);
+    if (qProv.exec() && qProv.next()) {
+      nombreProveedor = base.nombreProveedor(
+          qProv.value(0).toString(), conf ? conf->getConexionLocal() : "DB");
+    }
+  }
 
-    // Datos tabla
-    QSqlQuery consulta(QSqlDatabase::database(conf->getConexionLocal()));
-    consulta.prepare("SELECT * FROM lineaspedido WHERE nDocumento = ?");
-    consulta.bindValue(0, idFactura);
+  // Resolver idProveedorStr para filtrar con precisión albaranes y líneas del
+  // mismo proveedor
+  if (!nombreProveedor.isEmpty() && nombreProveedor != "0") {
+    idProveedorStr = base.idProveedor(nombreProveedor,
+                                      conf ? conf->getConexionLocal() : "DB");
+  }
+  if (idProveedorStr.isEmpty() || idProveedorStr == "0") {
+    QSqlQuery qProvDoc(db);
+    QString tablaDoc = esAlbaran ? "albaranes" : "facturas";
+    qProvDoc.prepare(
+        QString("SELECT idProveedor FROM %1 WHERE nFactura = ? LIMIT 1")
+            .arg(tablaDoc));
+    qProvDoc.bindValue(0, nDoc);
+    if (qProvDoc.exec() && qProvDoc.next()) {
+      idProveedorStr = qProvDoc.value(0).toString();
+    }
+  }
+
+  // 4. Generar el contenido HTML estructurado
+  QString tituloDocumento =
+      esAlbaran ? "ALBARÁN DE PROVEEDOR" : "FACTURA DE PROVEEDOR";
+  QString etiquetaNDoc = esAlbaran ? "Nº Albarán" : "Nº Factura";
+  QString etiquetaColExtra = esAlbaran ? "Estado Factura" : "Vencimiento";
+
+  QString html;
+  html +=
+      "<!DOCTYPE html>\n"
+      "<HTML>\n"
+      "<HEAD>\n"
+      "<TITLE>" +
+      tituloDocumento +
+      "</TITLE>\n"
+      "<meta charset='UTF-8'>\n"
+      "<style>\n"
+      "body { font-family: Arial, sans-serif; font-size: 9pt; color: #333; "
+      "margin: 15px; }\n"
+      ".header { text-align: center; padding: 10px; border-bottom: 2px solid "
+      "#2c3e50; margin-bottom: 15px; }\n"
+      "h2 { color: #2c3e50; margin: 3px 0; font-size: 16pt; text-transform: "
+      "uppercase; }\n"
+      ".tienda-title { font-size: 13pt; font-weight: bold; color: #555; "
+      "margin-top: 4px; }\n"
+      "table { width: 100%; border-collapse: collapse; margin-top: 10px; }\n"
+      "th { background-color: #2c3e50; color: white; padding: 6px; font-size: "
+      "8pt; text-align: center; }\n"
+      "td { border: 1px solid #ccc; padding: 5px; text-align: center; "
+      "font-size: 8pt; }\n"
+      ".text-left { text-align: left; }\n"
+      ".text-right { text-align: right; }\n"
+      ".table-cabecera td { background-color: #f8f9fa; font-weight: 500; }\n"
+      ".albaran-header { background-color: #e9ecef; border-left: 4px solid "
+      "#2c3e50; padding: 6px 10px; margin-top: 14px; margin-bottom: 2px; "
+      "font-weight: bold; font-size: 9pt; color: #2c3e50; }\n"
+      ".albaran-table { margin-top: 2px; margin-bottom: 10px; }\n"
+      "</style>\n"
+      "</HEAD>\n"
+      "<BODY>\n"
+      "<div class='header'>\n"
+      "  <h2>" +
+      tituloDocumento +
+      "</h2>\n"
+      "  <div class='tienda-title'>" +
+      nombreTienda +
+      "</div>\n"
+      "</div>\n"
+      "<div class='container'>\n"
+      "<table class='table-cabecera'>\n"
+      "<thead>\n"
+      "<tr>"
+      "<th>" +
+      etiquetaNDoc +
+      "</th>"
+      "<th>Fecha</th>"
+      "<th>Proveedor</th>"
+      "<th>Base</th>"
+      "<th>IVA</th>"
+      "<th>RE</th>"
+      "<th>Total</th>"
+      "<th>" +
+      etiquetaColExtra +
+      "</th>"
+      "</tr>\n"
+      "</thead>\n"
+      "<tbody>\n"
+      "<tr>"
+      "<td>" +
+      nDoc +
+      "</td>"
+      "<td>" +
+      fechaDoc +
+      "</td>"
+      "<td>" +
+      nombreProveedor +
+      "</td>"
+      "<td>" +
+      baseImp +
+      "</td>"
+      "<td>" +
+      ivaTotal +
+      "</td>"
+      "<td>" +
+      reTotal +
+      "</td>"
+      "<td>" +
+      totalDoc +
+      "</td>"
+      "<td>" +
+      colExtra +
+      "</td>"
+      "</tr>\n"
+      "</tbody>\n"
+      "</table>\n"
+      "</div>\n"
+      "<div class='container'>\n";
+
+  // Helper para renderizar una tabla de líneas de un documento concreto
+  // (albarán o factura)
+  auto renderTablaLineas = [&](const QString &docBuscar,
+                               const QString &provFilter,
+                               bool esTablaAlbaran) -> QString {
+    QSqlQuery consulta(db);
+    if (!provFilter.isEmpty() && provFilter != "0") {
+      consulta.prepare("SELECT cod, descripcion, cantidad, bonificacion, "
+                       "DATE_FORMAT(fc, '%Y-%m-%d') AS fc_str, "
+                       "costo, descuento1, tipoIva, totalbase, pvp "
+                       "FROM lineaspedido "
+                       "WHERE nDocumento = ? AND idProveedor = ? "
+                       "ORDER BY id ASC");
+      consulta.bindValue(0, docBuscar);
+      consulta.bindValue(1, provFilter);
+    } else {
+      consulta.prepare("SELECT cod, descripcion, cantidad, bonificacion, "
+                       "DATE_FORMAT(fc, '%Y-%m-%d') AS fc_str, "
+                       "costo, descuento1, tipoIva, totalbase, pvp "
+                       "FROM lineaspedido "
+                       "WHERE nDocumento = ? "
+                       "ORDER BY id ASC");
+      consulta.bindValue(0, docBuscar);
+    }
     consulta.exec();
 
-    if (consulta.first()) {
-        do {
-            html += "<tr class='table-primary'>";
-            html += "<td>" + consulta.record().value(3).toString() + "</td>";
-            html += "<td>" + consulta.record().value(4).toString() + "</td>";
-            html += "<td>" + consulta.record().value(5).toString() + "</td>";
-            html += "<td>" + consulta.record().value(6).toString() + "</td>";
-            html += "<td>" + consulta.record().value(8).toString() + "</td>";
-            html += "<td>" + consulta.record().value(9).toString() + "</td>";
-            html += "<td>" + consulta.record().value(10).toString() + "</td>";
-            html += "<td>" + consulta.record().value(12).toString() + "</td>";
-            html += "<td>" + consulta.record().value(13).toString() + "</td>";
-            html += "<td>" + consulta.record().value(16).toString() + "</td>";
-            html += "</tr>\n";
-        } while (consulta.next());
+    QString tablaClass = esTablaAlbaran ? " class='albaran-table'" : "";
+    QString tablaHtml =
+        "<table" + tablaClass +
+        ">\n"
+        "<thead>\n"
+        "<tr>"
+        "<th style='width: 12%;'>COD</th>"
+        "<th style='width: 32%; text-align: left;'>DESCRIPCIÓN</th>"
+        "<th style='width: 6%;'>CANT</th>"
+        "<th style='width: 5%;'>BON</th>"
+        "<th style='width: 9%;'>CADUCIDAD</th>"
+        "<th style='width: 7%;'>COSTO</th>"
+        "<th style='width: 6%;'>DTO %</th>"
+        "<th style='width: 6%;'>I.V.A.</th>"
+        "<th style='width: 9%;'>TOTAL BASE</th>"
+        "<th style='width: 8%;'>P.V.P.</th>"
+        "</tr>\n"
+        "</thead>\n"
+        "<tbody>\n";
+
+    int filas = 0;
+    while (consulta.next()) {
+      filas++;
+      tablaHtml += "<tr class='table-primary'>";
+      tablaHtml += "<td>" + consulta.value("cod").toString() + "</td>";
+      tablaHtml += "<td class='text-left'>" +
+                   consulta.value("descripcion").toString() + "</td>";
+      tablaHtml += "<td>" + consulta.value("cantidad").toString() + "</td>";
+      tablaHtml += "<td>" + consulta.value("bonificacion").toString() + "</td>";
+      tablaHtml += "<td>" + consulta.value("fc_str").toString() + "</td>";
+      tablaHtml += "<td>" +
+                   QString::number(consulta.value("costo").toDouble(), 'f', 2) +
+                   "</td>";
+      tablaHtml +=
+          "<td>" +
+          QString::number(consulta.value("descuento1").toDouble(), 'f', 2) +
+          "</td>";
+      tablaHtml +=
+          "<td>" +
+          QString::number(consulta.value("tipoIva").toDouble(), 'f', 0) +
+          "%</td>";
+      tablaHtml +=
+          "<td>" +
+          QString::number(consulta.value("totalbase").toDouble(), 'f', 2) +
+          "</td>";
+      tablaHtml += "<td>" +
+                   QString::number(consulta.value("pvp").toDouble(), 'f', 2) +
+                   "</td>";
+      tablaHtml += "</tr>\n";
+    }
+    if (filas == 0) {
+      tablaHtml += "<tr><td colspan='10'>Sin líneas registradas</td></tr>\n";
     }
 
-    html += "</tbody>\n"
-            "</table>\n"
-            "</div>\n"
-            "</BODY>\n"
-            "</HTML>";
+    tablaHtml += "</tbody>\n</table>\n";
+    return tablaHtml;
+  };
 
-    // 2. Crear QTextDocument con el HTML
-    QTextDocument documento;
-    documento.setHtml(html);
+  // 5. Si es una factura, comprobar si agrupa albaranes para mostrarlos
+  // desglosados uno a uno con sus líneas
+  bool tieneAlbaranesAgrupados = false;
+  if (!esAlbaran) {
+    QSqlQuery qAlbs(db);
+    if (!idProveedorStr.isEmpty() && idProveedorStr != "0") {
+      qAlbs.prepare("SELECT nFactura, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS "
+                    "fecha_str, "
+                    "idProveedor, totalBase, totalIva, totalRe, total "
+                    "FROM albaranes "
+                    "WHERE idFactura = ? AND idProveedor = ? "
+                    "ORDER BY fechaFactura ASC, id ASC");
+      qAlbs.bindValue(0, nDoc);
+      qAlbs.bindValue(1, idProveedorStr);
+    } else {
+      qAlbs.prepare("SELECT nFactura, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS "
+                    "fecha_str, "
+                    "idProveedor, totalBase, totalIva, totalRe, total "
+                    "FROM albaranes "
+                    "WHERE idFactura = ? "
+                    "ORDER BY fechaFactura ASC, id ASC");
+      qAlbs.bindValue(0, nDoc);
+    }
 
-    // 3. Configurar QPrinter para PDF
-    QPrinter printer(QPrinter::HighResolution);
-    printer.setOutputFormat(QPrinter::PdfFormat);
-    printer.setPageOrientation(QPageLayout::Landscape);
+    if (qAlbs.exec()) {
+      // Si la factura también tuviese líneas directas propias, mostrarlas
+      // primero
+      QSqlQuery qDirectas(db);
+      qDirectas.prepare(
+          "SELECT COUNT(*) FROM lineaspedido WHERE nDocumento = ?");
+      qDirectas.bindValue(0, nDoc);
+      bool hayDirectas = (qDirectas.exec() && qDirectas.next() &&
+                          qDirectas.value(0).toInt() > 0);
 
-    // Guardar en directorio documentos
-    QString rutaPDF = QCoreApplication::applicationDirPath() + "/documentos/FacturaProveedor.pdf";
-    printer.setOutputFileName(rutaPDF);
+      while (qAlbs.next()) {
+        if (!tieneAlbaranesAgrupados && hayDirectas) {
+          html +=
+              "<div class='albaran-header'>Líneas directas de Factura Nº: " +
+              nDoc + "</div>\n";
+          html += renderTablaLineas(nDoc, idProveedorStr, true);
+        }
+        tieneAlbaranesAgrupados = true;
 
-    // Configurar tamaño de página (A4)
-    printer.setPageSize(QPageSize(QPageSize::A4));
-    printer.setPageMargins(QMarginsF(10, 10, 10, 10));
+        QString nAlb = qAlbs.value("nFactura").toString();
+        QString fechaAlb = qAlbs.value("fecha_str").toString();
+        QString provAlb = qAlbs.value("idProveedor").toString();
+        QString baseAlb =
+            QString::number(qAlbs.value("totalBase").toDouble(), 'f', 2);
+        QString ivaAlb =
+            QString::number(qAlbs.value("totalIva").toDouble(), 'f', 2);
+        QString reAlb =
+            QString::number(qAlbs.value("totalRe").toDouble(), 'f', 2);
+        QString totAlb =
+            QString::number(qAlbs.value("total").toDouble(), 'f', 2);
 
-    // 4. Imprimir el documento en PDF
-    documento.print(&printer);
+        html += QString("<div class='albaran-header'>"
+                        "Albarán Nº: %1 &nbsp;|&nbsp; Fecha: %2 &nbsp;|&nbsp; "
+                        "Base: %3 € &nbsp;|&nbsp; IVA: %4 € &nbsp;|&nbsp; RE: "
+                        "%5 € &nbsp;|&nbsp; Total: %6 €"
+                        "</div>\n")
+                    .arg(nAlb, fechaAlb, baseAlb, ivaAlb, reAlb, totAlb);
+        html += renderTablaLineas(nAlb, provAlb, true);
+      }
+    }
+  }
 
-    // 5. Opcional: Abrir el PDF con el visor predeterminado
-    QProcess::startDetached("xdg-open", QStringList() << rutaPDF);
+  // Si es un albarán o una factura normal sin albaranes agrupados, mostrar su
+  // tabla única de líneas
+  if (!tieneAlbaranesAgrupados) {
+    html += renderTablaLineas(nDoc, idProveedorStr, false);
+  }
+
+  html += "</div>\n"
+          "</BODY>\n"
+          "</HTML>";
+
+  // 6. Configurar documento y renderizado PDF
+  QTextDocument documento;
+  documento.setHtml(html);
+
+  QPrinter printer(QPrinter::HighResolution);
+  printer.setOutputFormat(QPrinter::PdfFormat);
+  printer.setPageOrientation(QPageLayout::Landscape);
+
+  // Asegurar directorio documentos
+  QString rutaDir = QCoreApplication::applicationDirPath() + "/documentos";
+  QDir().mkpath(rutaDir);
+
+  QString nombrePDF =
+      esAlbaran ? "AlbaranProveedor.pdf" : "FacturaProveedor.pdf";
+  QString rutaPDF = rutaDir + "/" + nombrePDF;
+  printer.setOutputFileName(rutaPDF);
+
+  // Formato de página A4 con márgenes de 10mm
+  printer.setPageSize(QPageSize(QPageSize::A4));
+  printer.setPageMargins(QMarginsF(10, 10, 10, 10));
+
+  documento.print(&printer);
+
+  // 7. Abrir el archivo PDF resultante con el visor predeterminado del sistema
+  // operativo
+  QProcess::startDetached("xdg-open", QStringList() << rutaPDF);
 }

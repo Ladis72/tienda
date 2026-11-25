@@ -20,9 +20,9 @@ UnificarProveedores::UnificarProveedores(QWidget *parent) :
     // Llenar combo de tiendas
     ui->comboBoxTiendas->addItems(conf->getNombreConexionesActivas());
     
-    // Ajustar tabla
-    ui->tableWidgetIDs->setColumnCount(4);
-    ui->tableWidgetIDs->setHorizontalHeaderLabels({"Proveedor", "NIF", "ID Local", "ID Remoto"});
+    // Ajustar tabla (5 columnas: Proveedor, NIF, ID Local, ID Remoto, Acción)
+    ui->tableWidgetIDs->setColumnCount(5);
+    ui->tableWidgetIDs->setHorizontalHeaderLabels({"Proveedor", "NIF", "ID Local", "ID Remoto", "Acción"});
     ui->tableWidgetIDs->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
 }
 

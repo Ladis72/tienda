@@ -7,6 +7,7 @@
 #include <QDebug>
 #include <QStyle>
 #include "base_datos.h"
+#include "skip_sync_guard.h"
 
 UnificarMaestros::UnificarMaestros(const UnificarMaestrosConfig &config, QWidget *parent) :
     QDialog(parent),
@@ -57,7 +58,8 @@ void UnificarMaestros::refrescarTabla()
     QString labelDep = "N/A";
     if (!m_config.dependencias.isEmpty()) {
         const auto &dep = m_config.dependencias.first();
-        subqueryArt = QString("(SELECT count(*) FROM %1 WHERE %2 = f.%3)").arg(dep.tabla, dep.campo, m_config.campoId);
+        QString colOrigen = dep.campoMaestroOrigen.isEmpty() ? m_config.campoId : dep.campoMaestroOrigen;
+        subqueryArt = QString("(SELECT count(*) FROM %1 WHERE %2 = f.%3)").arg(dep.tabla, dep.campo, colOrigen);
         labelDep = "Uso"; // Genérico para "Artículos", "Tickets", etc.
         if (dep.tabla == "articulos") labelDep = "Artículos";
     }
@@ -128,6 +130,9 @@ void UnificarMaestros::on_pushButtonFusionar_clicked()
 bool UnificarMaestros::ejecutarFusion(int idGanador, const QList<int> &idsPerdedores)
 {
     QSqlDatabase db = QSqlDatabase::database(conf->getConexionLocal());
+    // Evitar que las actualizaciones masivas de tablas históricas disparen cientos de
+    // entradas en sync_cola; la fusión se propaga limpiamente mediante sync_unificaciones.
+    SkipSyncGuard guard(conf->getConexionLocal());
     
     if (!db.transaction()) {
         QMessageBox::critical(this, tr("Error"), tr("No se pudo iniciar la transacción: ") + db.lastError().text());
@@ -268,12 +273,15 @@ void UnificarMaestros::on_pushButtonCerrar_clicked()
 
 UnificarMaestrosConfig UnificarMaestrosConfig::configParaTabla(const QString &tabla)
 {
+    if (tabla == "familias") return paraFamilias();
+    if (tabla == "fabricantes") return paraFabricantes();
     if (tabla == "proveedores") return paraProveedores();
     if (tabla == "clientes") return paraClientes();
     if (tabla == "fpago") return paraFormasPago();
     if (tabla == "formatos") return paraFormatos();
     if (tabla == "motivosEntrada") return paraMotivosEntrada();
     if (tabla == "usuarios") return paraUsuarios();
+    if (tabla == "articulos") return paraArticulos();
     
     // Default / fallback
     return { "", tabla, "id", "", {} };

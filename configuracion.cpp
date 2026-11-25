@@ -3,6 +3,10 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHostAddress>
+#include <QHostInfo>
+#include <QNetworkInterface>
+#include <QSet>
 #include <QSettings>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -50,16 +54,110 @@ void Configuracion::setUsarPreciosLocales(bool value) { usarPreciosLocales = val
 
 /**
  * @brief Obtiene el identificador único de la tienda local actual.
- * Realiza una consulta rápida a la tabla de tiendas donde local = 1.
- * Si no se encuentra, retorna 1 por defecto.
- * @return ID de la tienda local.
+ * 1) Consulta la fila donde local = 1 en la tabla 'tiendas'.
+ * 2) Si ninguna fila tiene local = 1, busca por [Local] nombreTienda de tienda.ini.
+ * 3) Como tercer nivel, compara con la IP del host de BD o las interfaces de red locales.
+ * @return ID de la tienda local (1 por defecto si no se puede determinar).
  */
 int Configuracion::getIdTienda() {
-  QSqlQuery q(QSqlDatabase::database(conexionLocal));
+  QString conn = conexionLocal.isEmpty() ? "DB" : conexionLocal;
+  QSqlDatabase db = QSqlDatabase::database(conn);
+  if (!db.isOpen()) {
+    return 1;
+  }
+
+  // Si en Login se seleccionó una tienda remota cuyo nombre es conn (distinto de "DB"),
+  // devolver directamente el ID de esa tienda por su nombre.
+  if (conn.compare("DB", Qt::CaseInsensitive) != 0) {
+    QSqlQuery qRem(db);
+    qRem.prepare("SELECT id FROM tiendas WHERE LOWER(TRIM(nombre)) = LOWER(TRIM(?)) LIMIT 1");
+    qRem.addBindValue(conn);
+    if (qRem.exec() && qRem.first()) {
+      return qRem.value(0).toInt();
+    }
+  }
+
+  QSqlQuery q(db);
   if (q.exec("SELECT id FROM tiendas WHERE local = 1 LIMIT 1") && q.first()) {
     return q.value(0).toInt();
   }
+
+  // Fallback 1: buscar por [Local] nombreTienda definido en tienda.ini
+  QSettings s(rutaIniConexion(), QSettings::IniFormat);
+  QString nombreIni = s.value("Local/nombreTienda", "").toString().trimmed();
+  if (!nombreIni.isEmpty()) {
+    QSqlQuery qNom(db);
+    qNom.prepare("SELECT id FROM tiendas WHERE LOWER(TRIM(nombre)) = LOWER(TRIM(?)) LIMIT 1");
+    qNom.addBindValue(nombreIni);
+    if (qNom.exec() && qNom.first()) {
+      return qNom.value(0).toInt();
+    }
+  }
+
+  // Fallback 2: comparar con el host de la conexión o las IPs de red de este equipo
+  QSet<QString> ipsCandidatas;
+  QString dbHost = db.hostName().trimmed();
+  if (!dbHost.isEmpty() && dbHost != "localhost" && dbHost != "127.0.0.1" && dbHost != "::1") {
+    ipsCandidatas.insert(dbHost);
+  }
+  for (const QHostAddress &addr : QNetworkInterface::allAddresses()) {
+    if (!addr.isLoopback()) {
+      ipsCandidatas.insert(addr.toString().trimmed());
+    }
+  }
+  if (!ipsCandidatas.isEmpty() && q.exec("SELECT id, ip FROM tiendas")) {
+    while (q.next()) {
+      int idT = q.value(0).toInt();
+      QString ipT = q.value(1).toString().trimmed();
+      if (idT > 0 && !ipT.isEmpty() && ipsCandidatas.contains(ipT)) {
+        return idT;
+      }
+    }
+  }
+
   return 1;
+}
+
+/**
+ * @brief Determina si esta instancia se ejecuta en el puesto principal de la tienda.
+ *
+ * Es puesto principal únicamente cuando:
+ *  1) La conexión activa es la conexión por defecto "DB" (no se ha conmutado a una tienda remota en Login).
+ *  2) El host de la base de datos "DB" reside en esta misma máquina (localhost, 127.0.0.1, ::1,
+ *     el hostname local o una IP perteneciente a las interfaces de red locales de este ordenador).
+ *
+ * Los TPVs secundarios de una misma tienda (que apuntan por red al MariaDB del TPV principal)
+ * devuelven false para no duplicar SyncManager ni recrear triggers sobre la BD principal.
+ */
+bool Configuracion::esPuestoPrincipal() const {
+  QString conn = conexionLocal.isEmpty() ? "DB" : conexionLocal;
+  if (conn.compare("DB", Qt::CaseInsensitive) != 0) {
+    return false;
+  }
+
+  QSqlDatabase db = QSqlDatabase::database(conn);
+  QString host = db.hostName().trimmed();
+  if (host.isEmpty()) {
+    QSettings s(rutaIniConexion(), QSettings::IniFormat);
+    host = s.value("BaseDatos/host", "localhost").toString().trimmed();
+  }
+
+  if (host.isEmpty() ||
+      host.compare("localhost", Qt::CaseInsensitive) == 0 ||
+      host == "127.0.0.1" ||
+      host == "::1" ||
+      host.compare(QHostInfo::localHostName(), Qt::CaseInsensitive) == 0) {
+    return true;
+  }
+
+  // Comprobar si la IP configurada en [BaseDatos] host pertenece a una interfaz local de esta máquina
+  for (const QHostAddress &addr : QNetworkInterface::allAddresses()) {
+    if (addr.toString().trimmed() == host) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 QString Configuracion::getUsuario() { return usuario; }
@@ -168,5 +266,42 @@ QString Configuracion::rutaIniConexion() {
     return rutaIniUsuario();
   }
   return rutaIniGlobal();
+}
+
+/**
+ * @brief Devuelve la ruta del archivo tienda.ini donde guardar modificaciones de configuración.
+ * Intenta usar rutaIniGlobal() si es escribible; en caso contrario usa rutaIniUsuario().
+ */
+QString Configuracion::rutaIniEscritura() {
+  const QString globalIni = rutaIniGlobal();
+  QSettings testWrite(globalIni, QSettings::IniFormat);
+  if (testWrite.isWritable()) {
+    return globalIni;
+  }
+  return rutaIniUsuario();
+}
+
+/**
+ * @brief Devuelve la ruta del archivo tienda.ini del que leer una clave o sección.
+ * Si la clave existe en rutaIniUsuario(), prioriza el archivo del usuario (donde se guardan
+ * los cambios cuando /opt/tienda/tienda.ini no tiene permisos de escritura); en caso contrario
+ * devuelve rutaIniGlobal().
+ */
+QString Configuracion::rutaIniLectura(const QString &clave) {
+  const QString userIni = rutaIniUsuario();
+  const QString globalIni = rutaIniGlobal();
+  if (QFile::exists(userIni)) {
+    if (!clave.isEmpty()) {
+      QSettings sUser(userIni, QSettings::IniFormat);
+      if (sUser.contains(clave) || !sUser.childKeys().isEmpty()) {
+        if (sUser.contains(clave)) {
+          return userIni;
+        }
+      }
+    } else if (!QFile::exists(globalIni)) {
+      return userIni;
+    }
+  }
+  return globalIni;
 }
 

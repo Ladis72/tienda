@@ -103,14 +103,14 @@ void VerificadorBaseDatos::inicializarComprobaciones()
         m_comprobaciones.append(c);
     }
 
-    // 5. Stock negativo en artículos (calculado a partir de la suma de la tabla lotes)
+    // 5. Lotes negativos pendientes de compensar o stock negativo en lotes
     {
         ComprobacionBD c;
         c.id = "stock_negativo_lotes";
-        c.titulo = tr("Artículos con stock total de lotes negativo");
-        c.consultaCheck = "SELECT COUNT(*) FROM (SELECT ean FROM lotes GROUP BY ean HAVING SUM(cantidad) < 0) as stock_negativo;";
-        c.consultaFix = "DELETE FROM lotes WHERE cantidad <= 0;";
-        c.consultaDetalle = "SELECT CONCAT(IFNULL(a.descripcion, 'SIN DESCRIPCIÓN'), ' [', l.ean, '] (Stock total lotes: ', SUM(l.cantidad), ')') FROM lotes l LEFT JOIN articulos a ON l.ean = a.cod GROUP BY l.ean, a.descripcion HAVING SUM(l.cantidad) < 0 LIMIT 50;";
+        c.titulo = tr("Artículos con lotes negativos pendientes de compensar (FIFO)");
+        c.consultaCheck = "SELECT COUNT(DISTINCT l1.ean) FROM lotes l1 WHERE l1.cantidad < 0 AND EXISTS (SELECT 1 FROM lotes l2 WHERE l2.ean = l1.ean AND l2.cantidad > 0);";
+        c.consultaFix = "COMPENSAR_FIFO_LOTES";
+        c.consultaDetalle = "SELECT CONCAT(IFNULL(a.descripcion, 'SIN DESCRIPCIÓN'), ' [', l.ean, '] (Stock neto lotes: ', SUM(l.cantidad), ')') FROM lotes l LEFT JOIN articulos a ON l.ean = a.cod WHERE EXISTS (SELECT 1 FROM lotes ln WHERE ln.ean = l.ean AND ln.cantidad < 0) AND EXISTS (SELECT 1 FROM lotes lp WHERE lp.ean = l.ean AND lp.cantidad > 0) GROUP BY l.ean, a.descripcion LIMIT 50;";
         c.esCorregible = true;
         c.totalErrores = 0;
         m_comprobaciones.append(c);
@@ -469,6 +469,65 @@ void VerificadorBaseDatos::on_pushButtonCorregir_clicked()
 
         // Ejecutar corrección solo si está marcada por el usuario
         if (itemSel && itemSel->checkState() == Qt::Checked && c.totalErrores > 0 && c.esCorregible && !c.consultaFix.isEmpty()) {
+
+            // Caso especial: Compensación FIFO de lotes negativos contra lotes positivos del mismo artículo,
+            // eliminando únicamente los lotes que queden a 0 sin alterar el stock neto del artículo.
+            if (c.id == "stock_negativo_lotes") {
+                QSqlQuery qEans(db);
+                if (qEans.exec("SELECT DISTINCT l1.ean FROM lotes l1 WHERE l1.cantidad < 0 "
+                               "AND EXISTS (SELECT 1 FROM lotes l2 WHERE l2.ean = l1.ean AND l2.cantidad > 0)")) {
+                    while (qEans.next()) {
+                        const QString ean = qEans.value(0).toString();
+                        QSqlQuery qNeg(db);
+                        qNeg.prepare("SELECT id, cantidad FROM lotes WHERE ean = ? AND cantidad < 0 ORDER BY fecha ASC, id ASC");
+                        qNeg.addBindValue(ean);
+                        if (!qNeg.exec()) continue;
+
+                        while (qNeg.next()) {
+                            const int idNeg = qNeg.value(0).toInt();
+                            double faltaCompensar = qAbs(qNeg.value(1).toDouble());
+
+                            QSqlQuery qPos(db);
+                            qPos.prepare("SELECT id, cantidad FROM lotes WHERE ean = ? AND cantidad > 0 ORDER BY fecha ASC, id ASC");
+                            qPos.addBindValue(ean);
+                            if (!qPos.exec()) break;
+
+                            while (qPos.next() && faltaCompensar > 0.0001) {
+                                const int idPos = qPos.value(0).toInt();
+                                const double dispPos = qPos.value(1).toDouble();
+                                const double descontar = qMin(dispPos, faltaCompensar);
+
+                                QSqlQuery qUpPos(db);
+                                if (qFuzzyIsNull(dispPos - descontar)) {
+                                    qUpPos.prepare("DELETE FROM lotes WHERE id = ?");
+                                    qUpPos.addBindValue(idPos);
+                                } else {
+                                    qUpPos.prepare("UPDATE lotes SET cantidad = cantidad - ? WHERE id = ?");
+                                    qUpPos.addBindValue(descontar);
+                                    qUpPos.addBindValue(idPos);
+                                }
+                                qUpPos.exec();
+                                faltaCompensar -= descontar;
+                            }
+
+                            QSqlQuery qUpNeg(db);
+                            if (faltaCompensar <= 0.0001) {
+                                qUpNeg.prepare("DELETE FROM lotes WHERE id = ?");
+                                qUpNeg.addBindValue(idNeg);
+                            } else {
+                                qUpNeg.prepare("UPDATE lotes SET cantidad = ? WHERE id = ?");
+                                qUpNeg.addBindValue(-faltaCompensar);
+                                qUpNeg.addBindValue(idNeg);
+                            }
+                            qUpNeg.exec();
+                        }
+                    }
+                }
+                QSqlQuery qCleanZero(db);
+                qCleanZero.exec("DELETE FROM lotes WHERE cantidad = 0");
+                correccionesRealizadas.append(QString("%1 (%2 artículos compensados)").arg(c.titulo).arg(c.totalErrores));
+                continue;
+            }
 
             // Caso especial: Conversión de codificación de tablas (DDL)
             if (c.id == "tablas_charset_obsoleto") {

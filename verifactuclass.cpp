@@ -34,7 +34,7 @@ verifactuClass::verifactuClass(QObject *parent)
 VeriFactuConfig verifactuClass::cargarConfiguracion()
 {
     VeriFactuConfig config;
-    QString iniPath = Configuracion::rutaIniGlobal();
+    QString iniPath = Configuracion::rutaIniLectura("VeriFactu/modo");
     QSettings settings(iniPath, QSettings::IniFormat);
     
     settings.beginGroup("VeriFactu");
