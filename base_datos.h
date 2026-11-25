@@ -160,9 +160,14 @@ public:
     bool modificarLineaPedido(QString base, QStringList datos);
     QStringList listadoPrestamistas();
     QStringList datosFactura(QSqlDatabase db, QString nFactura);
-    bool cambiarProveedorFactura(QString base, QString nDoc, QString idProveedorViejo, QString idProveedorNuevo);
-    bool convertirFacturaAAlbaran(QString base, const QString &nFactura, const QString &idProveedor, const QString &nuevoNDoc, const QString &fecha, const QString &notas);
-    bool convertirAlbaranAFactura(QString base, const QString &nAlbaran, const QString &idProveedor, const QString &nuevoNDoc, const QString &fecha, const QString &vencimiento, int pagada, const QString &notas);
+    bool cambiarProveedorFactura(QString base, QString nDoc, QString idProveedorViejo, QString idProveedorNuevo, int idTiendaOverride = 0);
+    bool convertirFacturaAAlbaran(QString base, const QString &nFactura, const QString &idProveedor, const QString &nuevoNDoc, const QString &fecha, const QString &notas, int idTiendaOverride = 0);
+    bool convertirAlbaranAFactura(QString base, const QString &nAlbaran, const QString &idProveedor, const QString &nuevoNDoc, const QString &fecha, const QString &vencimiento, int pagada, const QString &notas, int idTiendaOverride = 0);
+    bool editarDocumentoCompra(QString base, bool esFactura, int idLocal, const QString &nDocOriginal,
+                               const QString &idProveedor, const QString &nuevoNDoc, const QString &nuevaFecha,
+                               const QString &nuevoVencimiento, double totalBase, double totalIva,
+                               double totalRe, double total, int pagada, const QString &notas,
+                               int idTiendaOverride = 0);
     void reconciliarAlbaranesYFacturas(QString base);
 
     //Funciones CAJAS

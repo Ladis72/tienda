@@ -6,8 +6,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>540</width>
-    <height>460</height>
+    <width>620</width>
+    <height>540</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -156,7 +156,7 @@
       <item row="0" column="1">
        <widget class="QLineEdit" name="lineEditNuevoNDoc">
         <property name="placeholderText">
-         <string>Número del nuevo documento</string>
+         <string>Número del documento</string>
         </property>
        </widget>
       </item>
@@ -204,14 +204,111 @@
         </property>
        </widget>
       </item>
+      <item row="3" column="0">
+       <widget class="QLabel" name="lblImportes">
+        <property name="font">
+         <font>
+          <bold>true</bold>
+         </font>
+        </property>
+        <property name="text">
+         <string>Importes:</string>
+        </property>
+       </widget>
+      </item>
       <item row="3" column="1">
+       <layout class="QHBoxLayout" name="horizontalLayoutImportes">
+        <item>
+         <widget class="QDoubleSpinBox" name="spinBoxBase">
+          <property name="prefix">
+           <string>Base: </string>
+          </property>
+          <property name="suffix">
+           <string> €</string>
+          </property>
+          <property name="decimals">
+           <number>2</number>
+          </property>
+          <property name="minimum">
+           <double>-999999.990000000000000</double>
+          </property>
+          <property name="maximum">
+           <double>999999.990000000000000</double>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QDoubleSpinBox" name="spinBoxIva">
+          <property name="prefix">
+           <string>IVA: </string>
+          </property>
+          <property name="suffix">
+           <string> €</string>
+          </property>
+          <property name="decimals">
+           <number>2</number>
+          </property>
+          <property name="minimum">
+           <double>-999999.990000000000000</double>
+          </property>
+          <property name="maximum">
+           <double>999999.990000000000000</double>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QDoubleSpinBox" name="spinBoxRe">
+          <property name="prefix">
+           <string>RE: </string>
+          </property>
+          <property name="suffix">
+           <string> €</string>
+          </property>
+          <property name="decimals">
+           <number>2</number>
+          </property>
+          <property name="minimum">
+           <double>-999999.990000000000000</double>
+          </property>
+          <property name="maximum">
+           <double>999999.990000000000000</double>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QDoubleSpinBox" name="spinBoxTotal">
+          <property name="font">
+           <font>
+            <bold>true</bold>
+           </font>
+          </property>
+          <property name="prefix">
+           <string>Total: </string>
+          </property>
+          <property name="suffix">
+           <string> €</string>
+          </property>
+          <property name="decimals">
+           <number>2</number>
+          </property>
+          <property name="minimum">
+           <double>-999999.990000000000000</double>
+          </property>
+          <property name="maximum">
+           <double>999999.990000000000000</double>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </item>
+      <item row="4" column="1">
        <widget class="QCheckBox" name="checkBoxPagada">
         <property name="text">
          <string>Marcar como pagada</string>
         </property>
        </widget>
       </item>
-      <item row="4" column="0">
+      <item row="5" column="0">
        <widget class="QLabel" name="lblNotas">
         <property name="font">
          <font>
@@ -223,7 +320,7 @@
         </property>
        </widget>
       </item>
-      <item row="4" column="1">
+      <item row="5" column="1">
        <widget class="QLineEdit" name="lineEditNotas">
         <property name="placeholderText">
          <string>Observaciones o notas adicionales</string>
@@ -272,22 +369,5 @@
   </layout>
  </widget>
  <resources/>
- <connections>
-  <connection>
-   <sender>buttonBox</sender>
-   <signal>rejected()</signal>
-   <receiver>DialogConvertirDocumento</receiver>
-   <slot>reject()</slot>
-   <hints>
-    <hint type="sourcelabel">
-     <x>316</x>
-     <y>260</y>
-    </hint>
-    <hint type="destinationlabel">
-     <x>286</x>
-     <y>274</y>
-    </hint>
-   </hints>
-  </connection>
- </connections>
+ <connections/>
 </ui>

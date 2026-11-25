@@ -2273,7 +2273,7 @@ bool baseDatos::borrarAlbaranTmp(QString idAlbaran) {
  * @param idProveedorNuevo ID del nuevo proveedor a asignar.
  * @return true si se actualizó correctamente bajo transacción, false en caso de error.
  */
-bool baseDatos::cambiarProveedorFactura(QString base, QString nDoc, QString idProveedorViejo, QString idProveedorNuevo) {
+bool baseDatos::cambiarProveedorFactura(QString base, QString nDoc, QString idProveedorViejo, QString idProveedorNuevo, int idTiendaOverride) {
   QSqlDatabase db = QSqlDatabase::database(base);
   if (!db.isOpen()) {
     qDebug() << "Error: Base de datos no abierta en cambiarProveedorFactura";
@@ -2372,24 +2372,54 @@ bool baseDatos::cambiarProveedorFactura(QString base, QString nDoc, QString idPr
 
   db.commit();
 
-  // 6. Actualizar inmediatamente en la nube si está conectada (filtrando por id_tienda local)
+  // 6. Actualizar inmediatamente en la nube si está conectada (filtrando por id_tienda)
   if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
       QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen()) {
     QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
-    int idTiendaLocal = conf ? conf->getIdTienda() : 1;
+    int idTienda = (idTiendaOverride > 0) ? idTiendaOverride : (conf ? conf->getIdTienda() : 1);
+
+    QSqlQuery qFacNube(dbNube);
+    if (!idProveedorViejo.isEmpty()) {
+      qFacNube.prepare("UPDATE facturas_nube SET idProveedor = ? WHERE id_tienda = ? AND nFactura = ? AND idProveedor = ?");
+      qFacNube.bindValue(0, idProveedorNuevo);
+      qFacNube.bindValue(1, idTienda);
+      qFacNube.bindValue(2, nDoc);
+      qFacNube.bindValue(3, idProveedorViejo);
+    } else {
+      qFacNube.prepare("UPDATE facturas_nube SET idProveedor = ? WHERE id_tienda = ? AND nFactura = ?");
+      qFacNube.bindValue(0, idProveedorNuevo);
+      qFacNube.bindValue(1, idTienda);
+      qFacNube.bindValue(2, nDoc);
+    }
+    qFacNube.exec();
+
+    QSqlQuery qAlbNube(dbNube);
+    if (!idProveedorViejo.isEmpty()) {
+      qAlbNube.prepare("UPDATE albaranes_nube SET idProveedor = ? WHERE id_tienda = ? AND nFactura = ? AND idProveedor = ?");
+      qAlbNube.bindValue(0, idProveedorNuevo);
+      qAlbNube.bindValue(1, idTienda);
+      qAlbNube.bindValue(2, nDoc);
+      qAlbNube.bindValue(3, idProveedorViejo);
+    } else {
+      qAlbNube.prepare("UPDATE albaranes_nube SET idProveedor = ? WHERE id_tienda = ? AND nFactura = ?");
+      qAlbNube.bindValue(0, idProveedorNuevo);
+      qAlbNube.bindValue(1, idTienda);
+      qAlbNube.bindValue(2, nDoc);
+    }
+    qAlbNube.exec();
 
     QSqlQuery qPedNube(dbNube);
     if (!idProveedorViejo.isEmpty()) {
       qPedNube.prepare("UPDATE pedidos_nube SET idProveedor = ? WHERE id_tienda = ? AND (npedido = ? OR nFactura = ?) AND idProveedor = ?");
       qPedNube.bindValue(0, idProveedorNuevo);
-      qPedNube.bindValue(1, idTiendaLocal);
+      qPedNube.bindValue(1, idTienda);
       qPedNube.bindValue(2, nDoc);
       qPedNube.bindValue(3, nDoc);
       qPedNube.bindValue(4, idProveedorViejo);
     } else {
       qPedNube.prepare("UPDATE pedidos_nube SET idProveedor = ? WHERE id_tienda = ? AND (npedido = ? OR nFactura = ?)");
       qPedNube.bindValue(0, idProveedorNuevo);
-      qPedNube.bindValue(1, idTiendaLocal);
+      qPedNube.bindValue(1, idTienda);
       qPedNube.bindValue(2, nDoc);
       qPedNube.bindValue(3, nDoc);
     }
@@ -2399,13 +2429,13 @@ bool baseDatos::cambiarProveedorFactura(QString base, QString nDoc, QString idPr
     if (!idProveedorViejo.isEmpty()) {
       qLinNube.prepare("UPDATE lineaspedido_nube SET idProveedor = ? WHERE id_tienda = ? AND nDocumento = ? AND idProveedor = ?");
       qLinNube.bindValue(0, idProveedorNuevo);
-      qLinNube.bindValue(1, idTiendaLocal);
+      qLinNube.bindValue(1, idTienda);
       qLinNube.bindValue(2, nDoc);
       qLinNube.bindValue(3, idProveedorViejo);
     } else {
       qLinNube.prepare("UPDATE lineaspedido_nube SET idProveedor = ? WHERE id_tienda = ? AND nDocumento = ?");
       qLinNube.bindValue(0, idProveedorNuevo);
-      qLinNube.bindValue(1, idTiendaLocal);
+      qLinNube.bindValue(1, idTienda);
       qLinNube.bindValue(2, nDoc);
     }
     qLinNube.exec();
@@ -2430,7 +2460,8 @@ bool baseDatos::cambiarProveedorFactura(QString base, QString nDoc, QString idPr
  * @return true si la operación se completó correctamente bajo transacción, false en caso contrario.
  */
 bool baseDatos::convertirFacturaAAlbaran(QString base, const QString &nFactura, const QString &idProveedor,
-                                        const QString &nuevoNDoc, const QString &fecha, const QString &notas)
+                                        const QString &nuevoNDoc, const QString &fecha, const QString &notas,
+                                        int idTiendaOverride)
 {
     QSqlDatabase db = QSqlDatabase::database(base);
     if (!db.isOpen()) {
@@ -2483,6 +2514,7 @@ bool baseDatos::convertirFacturaAAlbaran(QString base, const QString &nFactura, 
         db.rollback();
         return false;
     }
+    int nuevoIdAlbaran = qIns.lastInsertId().toInt();
 
     // 4. Eliminar el registro original de la tabla facturas
     QSqlQuery qDel(db);
@@ -2534,13 +2566,47 @@ bool baseDatos::convertirFacturaAAlbaran(QString base, const QString &nFactura, 
     if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
         QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen()) {
         QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
-        int idTiendaLocal = conf ? conf->getIdTienda() : 1;
+        int idTienda = (idTiendaOverride > 0) ? idTiendaOverride : (conf ? conf->getIdTienda() : 1);
+
+        QSqlQuery qDelFacNube(dbNube);
+        qDelFacNube.prepare("DELETE FROM facturas_nube WHERE id_tienda = ? AND id_local = ?");
+        qDelFacNube.bindValue(0, idTienda);
+        qDelFacNube.bindValue(1, idOriginal);
+        qDelFacNube.exec();
+
+        QSqlQuery qDesvNube(dbNube);
+        qDesvNube.prepare("UPDATE albaranes_nube SET idFactura = '0', facturada = 0 WHERE id_tienda = ? AND idFactura = ? AND idProveedor = ?");
+        qDesvNube.bindValue(0, idTienda);
+        qDesvNube.bindValue(1, nFactura);
+        qDesvNube.bindValue(2, idProveedor);
+        qDesvNube.exec();
+
+        if (nuevoIdAlbaran > 0) {
+            QSqlQuery qInsAlbNube(dbNube);
+            qInsAlbNube.prepare("INSERT INTO albaranes_nube (id_tienda, id_local, nFactura, fechaFactura, idProveedor, "
+                                "totalBase, totalIva, totalRe, total, facturada, idFactura, notas) "
+                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '0', ?) "
+                                "ON DUPLICATE KEY UPDATE nFactura=VALUES(nFactura), fechaFactura=VALUES(fechaFactura), "
+                                "idProveedor=VALUES(idProveedor), totalBase=VALUES(totalBase), totalIva=VALUES(totalIva), "
+                                "totalRe=VALUES(totalRe), total=VALUES(total), facturada=0, idFactura='0', notas=VALUES(notas)");
+            qInsAlbNube.bindValue(0, idTienda);
+            qInsAlbNube.bindValue(1, nuevoIdAlbaran);
+            qInsAlbNube.bindValue(2, nuevoNDoc);
+            qInsAlbNube.bindValue(3, fecha);
+            qInsAlbNube.bindValue(4, idProveedor);
+            qInsAlbNube.bindValue(5, totalBase);
+            qInsAlbNube.bindValue(6, totalIva);
+            qInsAlbNube.bindValue(7, totalRe);
+            qInsAlbNube.bindValue(8, total);
+            qInsAlbNube.bindValue(9, notas);
+            qInsAlbNube.exec();
+        }
 
         QSqlQuery qPedNube(dbNube);
         qPedNube.prepare("UPDATE pedidos_nube SET npedido = ?, nFactura = '0' "
                          "WHERE id_tienda = ? AND (npedido = ? OR nFactura = ?) AND idProveedor = ?");
         qPedNube.bindValue(0, nuevoNDoc);
-        qPedNube.bindValue(1, idTiendaLocal);
+        qPedNube.bindValue(1, idTienda);
         qPedNube.bindValue(2, nFactura);
         qPedNube.bindValue(3, nFactura);
         qPedNube.bindValue(4, idProveedor);
@@ -2551,7 +2617,7 @@ bool baseDatos::convertirFacturaAAlbaran(QString base, const QString &nFactura, 
             qLinNube.prepare("UPDATE lineaspedido_nube SET nDocumento = ? "
                              "WHERE id_tienda = ? AND nDocumento = ? AND idProveedor = ?");
             qLinNube.bindValue(0, nuevoNDoc);
-            qLinNube.bindValue(1, idTiendaLocal);
+            qLinNube.bindValue(1, idTienda);
             qLinNube.bindValue(2, nFactura);
             qLinNube.bindValue(3, idProveedor);
             qLinNube.exec();
@@ -2580,7 +2646,7 @@ bool baseDatos::convertirFacturaAAlbaran(QString base, const QString &nFactura, 
  */
 bool baseDatos::convertirAlbaranAFactura(QString base, const QString &nAlbaran, const QString &idProveedor,
                                         const QString &nuevoNDoc, const QString &fecha, const QString &vencimiento,
-                                        int pagada, const QString &notas)
+                                        int pagada, const QString &notas, int idTiendaOverride)
 {
     QSqlDatabase db = QSqlDatabase::database(base);
     if (!db.isOpen()) {
@@ -2635,6 +2701,7 @@ bool baseDatos::convertirAlbaranAFactura(QString base, const QString &nAlbaran, 
         db.rollback();
         return false;
     }
+    int nuevoIdFactura = qIns.lastInsertId().toInt();
 
     // 4. Eliminar el registro original de la tabla albaranes
     QSqlQuery qDel(db);
@@ -2680,14 +2747,44 @@ bool baseDatos::convertirAlbaranAFactura(QString base, const QString &nAlbaran, 
     if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
         QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen()) {
         QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
-        int idTiendaLocal = conf ? conf->getIdTienda() : 1;
+        int idTienda = (idTiendaOverride > 0) ? idTiendaOverride : (conf ? conf->getIdTienda() : 1);
+
+        QSqlQuery qDelAlbNube(dbNube);
+        qDelAlbNube.prepare("DELETE FROM albaranes_nube WHERE id_tienda = ? AND id_local = ?");
+        qDelAlbNube.bindValue(0, idTienda);
+        qDelAlbNube.bindValue(1, idOriginal);
+        qDelAlbNube.exec();
+
+        if (nuevoIdFactura > 0) {
+            QSqlQuery qInsFacNube(dbNube);
+            qInsFacNube.prepare("INSERT INTO facturas_nube (id_tienda, id_local, nFactura, fechaFactura, idProveedor, "
+                                "totalBase, totalIva, totalRe, total, vencimiento, pagada, notas) "
+                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                                "ON DUPLICATE KEY UPDATE nFactura=VALUES(nFactura), fechaFactura=VALUES(fechaFactura), "
+                                "idProveedor=VALUES(idProveedor), totalBase=VALUES(totalBase), totalIva=VALUES(totalIva), "
+                                "totalRe=VALUES(totalRe), total=VALUES(total), vencimiento=VALUES(vencimiento), "
+                                "pagada=VALUES(pagada), notas=VALUES(notas)");
+            qInsFacNube.bindValue(0, idTienda);
+            qInsFacNube.bindValue(1, nuevoIdFactura);
+            qInsFacNube.bindValue(2, nuevoNDoc);
+            qInsFacNube.bindValue(3, fecha);
+            qInsFacNube.bindValue(4, idProveedor);
+            qInsFacNube.bindValue(5, totalBase);
+            qInsFacNube.bindValue(6, totalIva);
+            qInsFacNube.bindValue(7, totalRe);
+            qInsFacNube.bindValue(8, total);
+            qInsFacNube.bindValue(9, vencimiento);
+            qInsFacNube.bindValue(10, pagada);
+            qInsFacNube.bindValue(11, notas);
+            qInsFacNube.exec();
+        }
 
         QSqlQuery qPedNube(dbNube);
         qPedNube.prepare("UPDATE pedidos_nube SET npedido = ?, nFactura = ? "
                          "WHERE id_tienda = ? AND (npedido = ? OR nFactura = ?) AND idProveedor = ?");
         qPedNube.bindValue(0, nuevoNDoc);
         qPedNube.bindValue(1, nuevoNDoc);
-        qPedNube.bindValue(2, idTiendaLocal);
+        qPedNube.bindValue(2, idTienda);
         qPedNube.bindValue(3, nAlbaran);
         qPedNube.bindValue(4, nAlbaran);
         qPedNube.bindValue(5, idProveedor);
@@ -2698,7 +2795,7 @@ bool baseDatos::convertirAlbaranAFactura(QString base, const QString &nAlbaran, 
             qLinNube.prepare("UPDATE lineaspedido_nube SET nDocumento = ? "
                              "WHERE id_tienda = ? AND nDocumento = ? AND idProveedor = ?");
             qLinNube.bindValue(0, nuevoNDoc);
-            qLinNube.bindValue(1, idTiendaLocal);
+            qLinNube.bindValue(1, idTienda);
             qLinNube.bindValue(2, nAlbaran);
             qLinNube.bindValue(3, idProveedor);
             qLinNube.exec();
@@ -2709,6 +2806,233 @@ bool baseDatos::convertirAlbaranAFactura(QString base, const QString &nAlbaran, 
     insertarLog(base, "Modificación", conf->getUsuario(),
                 QString("Conversión de Albarán %1 a Factura %2 para Proveedor ID %3")
                     .arg(nAlbaran, nuevoNDoc, idProveedor));
+
+    return true;
+}
+
+/**
+ * @brief Edita los datos de cabecera de una factura o albarán (número, fechas, importes, pagada y notas).
+ */
+bool baseDatos::editarDocumentoCompra(QString base, bool esFactura, int idLocal, const QString &nDocOriginal,
+                                      const QString &idProveedor, const QString &nuevoNDoc, const QString &nuevaFecha,
+                                      const QString &nuevoVencimiento, double totalBase, double totalIva,
+                                      double totalRe, double total, int pagada, const QString &notas,
+                                      int idTiendaOverride)
+{
+    QSqlDatabase db = QSqlDatabase::database(base);
+    if (!db.isOpen()) {
+        qDebug() << "editarDocumentoCompra: BD no abierta";
+        return false;
+    }
+
+    QString tabla = esFactura ? "facturas" : "albaranes";
+
+    // Verificar que no exista otro documento con el mismo número para el mismo proveedor
+    if (nuevoNDoc != nDocOriginal) {
+        QSqlQuery qCheck(db);
+        qCheck.prepare(QString("SELECT COUNT(*) FROM %1 WHERE nFactura = ? AND idProveedor = ? AND id != ?").arg(tabla));
+        qCheck.bindValue(0, nuevoNDoc);
+        qCheck.bindValue(1, idProveedor);
+        qCheck.bindValue(2, idLocal);
+        if (qCheck.exec() && qCheck.next() && qCheck.value(0).toInt() > 0) {
+            qDebug() << "editarDocumentoCompra: ya existe otro documento con número" << nuevoNDoc;
+            return false;
+        }
+    }
+
+    db.transaction();
+
+    QSqlQuery qUpd(db);
+    if (esFactura) {
+        qUpd.prepare("UPDATE facturas SET nFactura = ?, fechaFactura = ?, vencimiento = ?, "
+                     "totalBase = ?, totalIva = ?, totalRe = ?, total = ?, pagada = ?, notas = ? "
+                     "WHERE id = ?");
+        qUpd.bindValue(0, nuevoNDoc);
+        qUpd.bindValue(1, nuevaFecha);
+        qUpd.bindValue(2, nuevoVencimiento);
+        qUpd.bindValue(3, totalBase);
+        qUpd.bindValue(4, totalIva);
+        qUpd.bindValue(5, totalRe);
+        qUpd.bindValue(6, total);
+        qUpd.bindValue(7, pagada);
+        qUpd.bindValue(8, notas);
+        qUpd.bindValue(9, idLocal);
+    } else {
+        qUpd.prepare("UPDATE albaranes SET nFactura = ?, fechaFactura = ?, "
+                     "totalBase = ?, totalIva = ?, totalRe = ?, total = ?, notas = ? "
+                     "WHERE id = ?");
+        qUpd.bindValue(0, nuevoNDoc);
+        qUpd.bindValue(1, nuevaFecha);
+        qUpd.bindValue(2, totalBase);
+        qUpd.bindValue(3, totalIva);
+        qUpd.bindValue(4, totalRe);
+        qUpd.bindValue(5, total);
+        qUpd.bindValue(6, notas);
+        qUpd.bindValue(7, idLocal);
+    }
+    if (!qUpd.exec()) {
+        qDebug() << "editarDocumentoCompra: error actualizando" << tabla << ":" << qUpd.lastError().text();
+        db.rollback();
+        return false;
+    }
+
+    // Actualizar también los importes/fechas/número en pedidos relacionados
+    QSqlQuery qPed(db);
+    if (esFactura) {
+        qPed.prepare("UPDATE pedidos SET npedido = ?, nFactura = ?, fechaPedido = ?, "
+                     "totalbase = ?, totaliva = ?, totalre = ?, total = ?, notas = ? "
+                     "WHERE (npedido = ? OR nFactura = ?) AND idProveedor = ?");
+        qPed.bindValue(0, nuevoNDoc);
+        qPed.bindValue(1, nuevoNDoc);
+        qPed.bindValue(2, nuevaFecha);
+        qPed.bindValue(3, totalBase);
+        qPed.bindValue(4, totalIva);
+        qPed.bindValue(5, totalRe);
+        qPed.bindValue(6, total);
+        qPed.bindValue(7, notas);
+        qPed.bindValue(8, nDocOriginal);
+        qPed.bindValue(9, nDocOriginal);
+        qPed.bindValue(10, idProveedor);
+    } else {
+        qPed.prepare("UPDATE pedidos SET npedido = ?, fechaPedido = ?, "
+                     "totalbase = ?, totaliva = ?, totalre = ?, total = ?, notas = ? "
+                     "WHERE npedido = ? AND idProveedor = ?");
+        qPed.bindValue(0, nuevoNDoc);
+        qPed.bindValue(1, nuevaFecha);
+        qPed.bindValue(2, totalBase);
+        qPed.bindValue(3, totalIva);
+        qPed.bindValue(4, totalRe);
+        qPed.bindValue(5, total);
+        qPed.bindValue(6, notas);
+        qPed.bindValue(7, nDocOriginal);
+        qPed.bindValue(8, idProveedor);
+    }
+    qPed.exec();
+
+    // Si cambió el número del documento, propagarlo a lineaspedido y albaranes agrupados
+    if (nuevoNDoc != nDocOriginal) {
+        QSqlQuery qLin(db);
+        qLin.prepare("UPDATE lineaspedido SET nDocumento = ? WHERE nDocumento = ? AND idProveedor = ?");
+        qLin.bindValue(0, nuevoNDoc);
+        qLin.bindValue(1, nDocOriginal);
+        qLin.bindValue(2, idProveedor);
+        if (!qLin.exec()) {
+            qDebug() << "editarDocumentoCompra: error actualizando lineaspedido:" << qLin.lastError().text();
+            db.rollback();
+            return false;
+        }
+
+        if (esFactura) {
+            QSqlQuery qAlbAgrup(db);
+            qAlbAgrup.prepare("UPDATE albaranes SET idFactura = ? WHERE idFactura = ? AND idProveedor = ?");
+            qAlbAgrup.bindValue(0, nuevoNDoc);
+            qAlbAgrup.bindValue(1, nDocOriginal);
+            qAlbAgrup.bindValue(2, idProveedor);
+            qAlbAgrup.exec();
+        }
+    }
+
+    db.commit();
+
+    // Propagar inmediatamente a la nube si está disponible
+    if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
+        QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen()) {
+        QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+        int idTienda = (idTiendaOverride > 0) ? idTiendaOverride : (conf ? conf->getIdTienda() : 1);
+
+        QSqlQuery qNube(dbNube);
+        if (esFactura) {
+            qNube.prepare("UPDATE facturas_nube SET nFactura = ?, fechaFactura = ?, vencimiento = ?, "
+                          "totalBase = ?, totalIva = ?, totalRe = ?, total = ?, pagada = ?, notas = ? "
+                          "WHERE id_tienda = ? AND id_local = ?");
+            qNube.bindValue(0, nuevoNDoc);
+            qNube.bindValue(1, nuevaFecha);
+            qNube.bindValue(2, nuevoVencimiento);
+            qNube.bindValue(3, totalBase);
+            qNube.bindValue(4, totalIva);
+            qNube.bindValue(5, totalRe);
+            qNube.bindValue(6, total);
+            qNube.bindValue(7, pagada);
+            qNube.bindValue(8, notas);
+            qNube.bindValue(9, idTienda);
+            qNube.bindValue(10, idLocal);
+        } else {
+            qNube.prepare("UPDATE albaranes_nube SET nFactura = ?, fechaFactura = ?, "
+                          "totalBase = ?, totalIva = ?, totalRe = ?, total = ?, notas = ? "
+                          "WHERE id_tienda = ? AND id_local = ?");
+            qNube.bindValue(0, nuevoNDoc);
+            qNube.bindValue(1, nuevaFecha);
+            qNube.bindValue(2, totalBase);
+            qNube.bindValue(3, totalIva);
+            qNube.bindValue(4, totalRe);
+            qNube.bindValue(5, total);
+            qNube.bindValue(6, notas);
+            qNube.bindValue(7, idTienda);
+            qNube.bindValue(8, idLocal);
+        }
+        qNube.exec();
+
+        QSqlQuery qPedNube(dbNube);
+        if (esFactura) {
+            qPedNube.prepare("UPDATE pedidos_nube SET npedido = ?, nFactura = ?, fechaPedido = ?, "
+                             "totalbase = ?, totaliva = ?, totalre = ?, total = ?, notas = ? "
+                             "WHERE id_tienda = ? AND (npedido = ? OR nFactura = ?) AND idProveedor = ?");
+            qPedNube.bindValue(0, nuevoNDoc);
+            qPedNube.bindValue(1, nuevoNDoc);
+            qPedNube.bindValue(2, nuevaFecha);
+            qPedNube.bindValue(3, totalBase);
+            qPedNube.bindValue(4, totalIva);
+            qPedNube.bindValue(5, totalRe);
+            qPedNube.bindValue(6, total);
+            qPedNube.bindValue(7, notas);
+            qPedNube.bindValue(8, idTienda);
+            qPedNube.bindValue(9, nDocOriginal);
+            qPedNube.bindValue(10, nDocOriginal);
+            qPedNube.bindValue(11, idProveedor);
+        } else {
+            qPedNube.prepare("UPDATE pedidos_nube SET npedido = ?, fechaPedido = ?, "
+                             "totalbase = ?, totaliva = ?, totalre = ?, total = ?, notas = ? "
+                             "WHERE id_tienda = ? AND npedido = ? AND idProveedor = ?");
+            qPedNube.bindValue(0, nuevoNDoc);
+            qPedNube.bindValue(1, nuevaFecha);
+            qPedNube.bindValue(2, totalBase);
+            qPedNube.bindValue(3, totalIva);
+            qPedNube.bindValue(4, totalRe);
+            qPedNube.bindValue(5, total);
+            qPedNube.bindValue(6, notas);
+            qPedNube.bindValue(7, idTienda);
+            qPedNube.bindValue(8, nDocOriginal);
+            qPedNube.bindValue(9, idProveedor);
+        }
+        qPedNube.exec();
+
+        if (nuevoNDoc != nDocOriginal) {
+            QSqlQuery qLinNube(dbNube);
+            qLinNube.prepare("UPDATE lineaspedido_nube SET nDocumento = ? "
+                             "WHERE id_tienda = ? AND nDocumento = ? AND idProveedor = ?");
+            qLinNube.bindValue(0, nuevoNDoc);
+            qLinNube.bindValue(1, idTienda);
+            qLinNube.bindValue(2, nDocOriginal);
+            qLinNube.bindValue(3, idProveedor);
+            qLinNube.exec();
+
+            if (esFactura) {
+                QSqlQuery qAlbAgrupNube(dbNube);
+                qAlbAgrupNube.prepare("UPDATE albaranes_nube SET idFactura = ? "
+                                      "WHERE id_tienda = ? AND idFactura = ? AND idProveedor = ?");
+                qAlbAgrupNube.bindValue(0, nuevoNDoc);
+                qAlbAgrupNube.bindValue(1, idTienda);
+                qAlbAgrupNube.bindValue(2, nDocOriginal);
+                qAlbAgrupNube.bindValue(3, idProveedor);
+                qAlbAgrupNube.exec();
+            }
+        }
+    }
+
+    insertarLog(base, "Modificación", conf ? conf->getUsuario() : "",
+                QString("Edición de %1 %2 -> %3 (Fecha: %4, Total: %5)")
+                    .arg(esFactura ? "Factura" : "Albarán", nDocOriginal, nuevoNDoc, nuevaFecha,
+                         QString::number(total, 'f', 2)));
 
     return true;
 }

@@ -1,6 +1,6 @@
 /**
  * @file dialogconvertirdocumento.h
- * @brief Declaración del diálogo para convertir facturas en albaranes y albaranes en facturas.
+ * @brief Declaración del diálogo para convertir o editar facturas y albaranes de compra.
  */
 
 #ifndef DIALOGCONVERTIRDOCUMENTO_H
@@ -16,7 +16,7 @@ class DialogConvertirDocumento;
 
 /**
  * @class DialogConvertirDocumento
- * @brief Permite revisar y ajustar número, fechas y notas al reclasificar un documento entre factura y albarán.
+ * @brief Permite revisar y ajustar número, fechas, importes, estado de pago y notas al convertir o editar una factura o albarán.
  */
 class DialogConvertirDocumento : public QDialog
 {
@@ -25,12 +25,14 @@ class DialogConvertirDocumento : public QDialog
 public:
     enum ModoConversion {
         FacturaAAlbaran,
-        AlbaranAFactura
+        AlbaranAFactura,
+        EditarFactura,
+        EditarAlbaran
     };
 
     /**
-     * @brief Constructor del diálogo de conversión.
-     * @param modo Indica si se convierte FacturaAAlbaran o AlbaranAFactura.
+     * @brief Constructor del diálogo de conversión/edición.
+     * @param modo Indica si se convierte o edita una factura o albarán.
      * @param nDoc Número original del documento.
      * @param nombreProveedor Nombre comercial o razón social del proveedor.
      * @param idProveedor Identificador del proveedor.
@@ -59,33 +61,19 @@ public:
                                      QWidget *parent = nullptr);
     ~DialogConvertirDocumento();
 
-    /**
-     * @brief Obtiene el nuevo número de documento asignado por el usuario.
-     */
     QString getNuevoNDoc() const;
-
-    /**
-     * @brief Obtiene la fecha del documento en formato yyyy-MM-dd.
-     */
     QString getNuevaFecha() const;
-
-    /**
-     * @brief Obtiene la fecha de vencimiento en formato yyyy-MM-dd.
-     */
     QString getNuevoVencimiento() const;
-
-    /**
-     * @brief Obtiene el estado de pagada (1 si se marcó, 0 en caso contrario).
-     */
     int getPagada() const;
-
-    /**
-     * @brief Obtiene las notas u observaciones modificadas.
-     */
     QString getNuevasNotas() const;
+    double getNuevoTotalBase() const;
+    double getNuevoTotalIva() const;
+    double getNuevoTotalRe() const;
+    double getNuevoTotal() const;
 
 private slots:
     void on_buttonBox_accepted();
+    void recalcularTotal();
 
 private:
     Ui::DialogConvertirDocumento *ui;
@@ -99,6 +87,10 @@ private:
     QString m_nuevoVencimiento;
     int m_pagada;
     QString m_nuevasNotas;
+    double m_totalBase;
+    double m_totalIva;
+    double m_totalRe;
+    double m_total;
 };
 
 #endif // DIALOGCONVERTIRDOCUMENTO_H

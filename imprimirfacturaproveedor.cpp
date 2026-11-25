@@ -1,4 +1,5 @@
 #include "imprimirfacturaproveedor.h"
+#include "syncmanager.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -36,11 +37,28 @@ imprimirFacturaProveedor::imprimirFacturaProveedor(QString tienda,
                                                    QStringList cabecera,
                                                    QString idFactura,
                                                    QString tipoDoc) {
-  // 1. Resolver el nombre real de la tienda (evitar que muestre el
-  // identificador técnico "DB")
+  // 1. Resolver el nombre real de la tienda y si la consulta apunta a la nube ("NUBE:<idTienda>:<nombre>")
+  bool esModoNube = tienda.startsWith("NUBE:");
+  int idTiendaNube = 0;
   QString nombreTienda = tienda;
-  if (nombreTienda.isEmpty() || nombreTienda == "DB" ||
-      (conf && nombreTienda == conf->getConexionLocal())) {
+  QString connConsulta = conf ? conf->getConexionLocal() : "DB";
+
+  if (esModoNube) {
+    QStringList partes = tienda.split(':');
+    if (partes.size() >= 2) {
+      idTiendaNube = partes.at(1).toInt();
+    }
+    nombreTienda = (partes.size() >= 3 && !partes.at(2).trimmed().isEmpty())
+                       ? partes.at(2).trimmed()
+                       : QString("Tienda %1").arg(idTiendaNube);
+    if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
+        QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen()) {
+      connConsulta = SyncManager::CONEXION_NUBE;
+    } else {
+      esModoNube = false;
+    }
+  } else if (nombreTienda.isEmpty() || nombreTienda == "DB" ||
+             (conf && nombreTienda == conf->getConexionLocal())) {
     nombreTienda = base.nombreConexionLocal();
     if (nombreTienda.isEmpty() || nombreTienda == "DB") {
       nombreTienda = "Tienda";
@@ -48,22 +66,38 @@ imprimirFacturaProveedor::imprimirFacturaProveedor(QString tienda,
   }
 
   // 2. Determinar si el documento es un Albarán o una Factura
-  QSqlDatabase db =
-      QSqlDatabase::database(conf ? conf->getConexionLocal() : "DB");
+  QSqlDatabase db = QSqlDatabase::database(connConsulta);
+  QString tablaFacturas = esModoNube ? "facturas_nube" : "facturas";
+  QString tablaAlbaranes = esModoNube ? "albaranes_nube" : "albaranes";
+  QString tablaLineas = esModoNube ? "lineaspedido_nube" : "lineaspedido";
+  QString tablaPedidos = esModoNube ? "pedidos_nube" : "pedidos";
+
   bool esAlbaran = (tipoDoc.toLower() == "albaranes");
   bool esFactura = (tipoDoc.toLower() == "facturas");
 
   if (!esAlbaran && !esFactura) {
     // Consultar primero si existe en la tabla de facturas
     QSqlQuery qCheck(db);
-    qCheck.prepare("SELECT COUNT(*) FROM facturas WHERE nFactura = ?");
-    qCheck.bindValue(0, idFactura);
+    if (esModoNube) {
+      qCheck.prepare(QString("SELECT COUNT(*) FROM %1 WHERE nFactura = ? AND id_tienda = ?").arg(tablaFacturas));
+      qCheck.bindValue(0, idFactura);
+      qCheck.bindValue(1, idTiendaNube);
+    } else {
+      qCheck.prepare(QString("SELECT COUNT(*) FROM %1 WHERE nFactura = ?").arg(tablaFacturas));
+      qCheck.bindValue(0, idFactura);
+    }
     if (qCheck.exec() && qCheck.next() && qCheck.value(0).toInt() > 0) {
       esFactura = true;
     } else {
       // Si no está en facturas, comprobar si reside en albaranes
-      qCheck.prepare("SELECT COUNT(*) FROM albaranes WHERE nFactura = ?");
-      qCheck.bindValue(0, idFactura);
+      if (esModoNube) {
+        qCheck.prepare(QString("SELECT COUNT(*) FROM %1 WHERE nFactura = ? AND id_tienda = ?").arg(tablaAlbaranes));
+        qCheck.bindValue(0, idFactura);
+        qCheck.bindValue(1, idTiendaNube);
+      } else {
+        qCheck.prepare(QString("SELECT COUNT(*) FROM %1 WHERE nFactura = ?").arg(tablaAlbaranes));
+        qCheck.bindValue(0, idFactura);
+      }
       if (qCheck.exec() && qCheck.next() && qCheck.value(0).toInt() > 0) {
         esAlbaran = true;
       } else {
@@ -124,18 +158,21 @@ imprimirFacturaProveedor::imprimirFacturaProveedor(QString tienda,
       nombreProveedor == "0") {
     if (esAlbaran) {
       QSqlQuery qAlb(db);
-      qAlb.prepare("SELECT nFactura, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS "
-                   "fecha_str, "
-                   "idProveedor, totalBase, totalIva, totalRe, total, "
-                   "facturada, idFactura "
-                   "FROM albaranes WHERE nFactura = ?");
+      QString sqlAlb = QString("SELECT nFactura, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS fecha_str, "
+                               "idProveedor, totalBase, totalIva, totalRe, total, facturada, idFactura "
+                               "FROM %1 WHERE nFactura = ?").arg(tablaAlbaranes);
+      if (esModoNube) {
+        sqlAlb += " AND id_tienda = ?";
+      }
+      qAlb.prepare(sqlAlb);
       qAlb.bindValue(0, idFactura);
+      if (esModoNube) {
+        qAlb.bindValue(1, idTiendaNube);
+      }
       if (qAlb.exec() && qAlb.next()) {
         nDoc = qAlb.value("nFactura").toString();
         fechaDoc = qAlb.value("fecha_str").toString();
-        nombreProveedor =
-            base.nombreProveedor(qAlb.value("idProveedor").toString(),
-                                 conf ? conf->getConexionLocal() : "DB");
+        nombreProveedor = base.nombreProveedor(qAlb.value("idProveedor").toString(), connConsulta);
         baseImp = QString::number(qAlb.value("totalBase").toDouble(), 'f', 2);
         ivaTotal = QString::number(qAlb.value("totalIva").toDouble(), 'f', 2);
         reTotal = QString::number(qAlb.value("totalRe").toDouble(), 'f', 2);
@@ -152,18 +189,22 @@ imprimirFacturaProveedor::imprimirFacturaProveedor(QString tienda,
       }
     } else {
       QSqlQuery qFac(db);
-      qFac.prepare("SELECT nFactura, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS "
-                   "fecha_str, "
-                   "idProveedor, totalBase, totalIva, totalRe, total, "
-                   "DATE_FORMAT(vencimiento, '%Y-%m-%d') AS vencimiento_str "
-                   "FROM facturas WHERE nFactura = ?");
+      QString sqlFac = QString("SELECT nFactura, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS fecha_str, "
+                               "idProveedor, totalBase, totalIva, totalRe, total, "
+                               "DATE_FORMAT(vencimiento, '%Y-%m-%d') AS vencimiento_str "
+                               "FROM %1 WHERE nFactura = ?").arg(tablaFacturas);
+      if (esModoNube) {
+        sqlFac += " AND id_tienda = ?";
+      }
+      qFac.prepare(sqlFac);
       qFac.bindValue(0, idFactura);
+      if (esModoNube) {
+        qFac.bindValue(1, idTiendaNube);
+      }
       if (qFac.exec() && qFac.next()) {
         nDoc = qFac.value("nFactura").toString();
         fechaDoc = qFac.value("fecha_str").toString();
-        nombreProveedor =
-            base.nombreProveedor(qFac.value("idProveedor").toString(),
-                                 conf ? conf->getConexionLocal() : "DB");
+        nombreProveedor = base.nombreProveedor(qFac.value("idProveedor").toString(), connConsulta);
         baseImp = QString::number(qFac.value("totalBase").toDouble(), 'f', 2);
         ivaTotal = QString::number(qFac.value("totalIva").toDouble(), 'f', 2);
         reTotal = QString::number(qFac.value("totalRe").toDouble(), 'f', 2);
@@ -175,17 +216,21 @@ imprimirFacturaProveedor::imprimirFacturaProveedor(QString tienda,
     // Si aún no se encontró, fallback en la tabla de pedidos
     if (fechaDoc.isEmpty()) {
       QSqlQuery qPed(db);
-      qPed.prepare(
-          "SELECT npedido, DATE_FORMAT(fechaPedido, '%Y-%m-%d') AS fecha_str, "
-          "idProveedor, totalBase, totalIva, totalRe, total "
-          "FROM pedidos WHERE npedido = ?");
+      QString sqlPed = QString("SELECT npedido, DATE_FORMAT(fechaPedido, '%Y-%m-%d') AS fecha_str, "
+                               "idProveedor, totalBase, totalIva, totalRe, total "
+                               "FROM %1 WHERE npedido = ?").arg(tablaPedidos);
+      if (esModoNube) {
+        sqlPed += " AND id_tienda = ?";
+      }
+      qPed.prepare(sqlPed);
       qPed.bindValue(0, idFactura);
+      if (esModoNube) {
+        qPed.bindValue(1, idTiendaNube);
+      }
       if (qPed.exec() && qPed.next()) {
         nDoc = qPed.value("npedido").toString();
         fechaDoc = qPed.value("fecha_str").toString();
-        nombreProveedor =
-            base.nombreProveedor(qPed.value("idProveedor").toString(),
-                                 conf ? conf->getConexionLocal() : "DB");
+        nombreProveedor = base.nombreProveedor(qPed.value("idProveedor").toString(), connConsulta);
         baseImp = QString::number(qPed.value("totalBase").toDouble(), 'f', 2);
         ivaTotal = QString::number(qPed.value("totalIva").toDouble(), 'f', 2);
         reTotal = QString::number(qPed.value("totalRe").toDouble(), 'f', 2);
@@ -198,28 +243,35 @@ imprimirFacturaProveedor::imprimirFacturaProveedor(QString tienda,
   // Si aún no tenemos proveedor, intentar resolverlo desde las líneas
   if (nombreProveedor.isEmpty() || nombreProveedor == "0") {
     QSqlQuery qProv(db);
-    qProv.prepare(
-        "SELECT idProveedor FROM lineaspedido WHERE nDocumento = ? LIMIT 1");
-    qProv.bindValue(0, idFactura);
+    if (esModoNube) {
+      qProv.prepare(QString("SELECT idProveedor FROM %1 WHERE nDocumento = ? AND id_tienda = ? LIMIT 1").arg(tablaLineas));
+      qProv.bindValue(0, idFactura);
+      qProv.bindValue(1, idTiendaNube);
+    } else {
+      qProv.prepare(QString("SELECT idProveedor FROM %1 WHERE nDocumento = ? LIMIT 1").arg(tablaLineas));
+      qProv.bindValue(0, idFactura);
+    }
     if (qProv.exec() && qProv.next()) {
-      nombreProveedor = base.nombreProveedor(
-          qProv.value(0).toString(), conf ? conf->getConexionLocal() : "DB");
+      nombreProveedor = base.nombreProveedor(qProv.value(0).toString(), connConsulta);
     }
   }
 
   // Resolver idProveedorStr para filtrar con precisión albaranes y líneas del
   // mismo proveedor
   if (!nombreProveedor.isEmpty() && nombreProveedor != "0") {
-    idProveedorStr = base.idProveedor(nombreProveedor,
-                                      conf ? conf->getConexionLocal() : "DB");
+    idProveedorStr = base.idProveedor(nombreProveedor, connConsulta);
   }
   if (idProveedorStr.isEmpty() || idProveedorStr == "0") {
     QSqlQuery qProvDoc(db);
-    QString tablaDoc = esAlbaran ? "albaranes" : "facturas";
-    qProvDoc.prepare(
-        QString("SELECT idProveedor FROM %1 WHERE nFactura = ? LIMIT 1")
-            .arg(tablaDoc));
-    qProvDoc.bindValue(0, nDoc);
+    QString tablaDoc = esAlbaran ? tablaAlbaranes : tablaFacturas;
+    if (esModoNube) {
+      qProvDoc.prepare(QString("SELECT idProveedor FROM %1 WHERE nFactura = ? AND id_tienda = ? LIMIT 1").arg(tablaDoc));
+      qProvDoc.bindValue(0, nDoc);
+      qProvDoc.bindValue(1, idTiendaNube);
+    } else {
+      qProvDoc.prepare(QString("SELECT idProveedor FROM %1 WHERE nFactura = ? LIMIT 1").arg(tablaDoc));
+      qProvDoc.bindValue(0, nDoc);
+    }
     if (qProvDoc.exec() && qProvDoc.next()) {
       idProveedorStr = qProvDoc.value(0).toString();
     }
@@ -328,23 +380,25 @@ imprimirFacturaProveedor::imprimirFacturaProveedor(QString tienda,
                                const QString &provFilter,
                                bool esTablaAlbaran) -> QString {
     QSqlQuery consulta(db);
+    QString sqlLin = QString("SELECT cod, descripcion, cantidad, bonificacion, "
+                             "DATE_FORMAT(fc, '%Y-%m-%d') AS fc_str, "
+                             "costo, descuento1, tipoIva, totalbase, pvp "
+                             "FROM %1 WHERE nDocumento = ?").arg(tablaLineas);
+    int bindPos = 1;
+    if (esModoNube) {
+      sqlLin += " AND id_tienda = ?";
+    }
     if (!provFilter.isEmpty() && provFilter != "0") {
-      consulta.prepare("SELECT cod, descripcion, cantidad, bonificacion, "
-                       "DATE_FORMAT(fc, '%Y-%m-%d') AS fc_str, "
-                       "costo, descuento1, tipoIva, totalbase, pvp "
-                       "FROM lineaspedido "
-                       "WHERE nDocumento = ? AND idProveedor = ? "
-                       "ORDER BY id ASC");
-      consulta.bindValue(0, docBuscar);
-      consulta.bindValue(1, provFilter);
-    } else {
-      consulta.prepare("SELECT cod, descripcion, cantidad, bonificacion, "
-                       "DATE_FORMAT(fc, '%Y-%m-%d') AS fc_str, "
-                       "costo, descuento1, tipoIva, totalbase, pvp "
-                       "FROM lineaspedido "
-                       "WHERE nDocumento = ? "
-                       "ORDER BY id ASC");
-      consulta.bindValue(0, docBuscar);
+      sqlLin += " AND idProveedor = ?";
+    }
+    sqlLin += esModoNube ? " ORDER BY id_local ASC" : " ORDER BY id ASC";
+    consulta.prepare(sqlLin);
+    consulta.bindValue(0, docBuscar);
+    if (esModoNube) {
+      consulta.bindValue(bindPos++, idTiendaNube);
+    }
+    if (!provFilter.isEmpty() && provFilter != "0") {
+      consulta.bindValue(bindPos++, provFilter);
     }
     consulta.exec();
 
@@ -411,32 +465,38 @@ imprimirFacturaProveedor::imprimirFacturaProveedor(QString tienda,
   bool tieneAlbaranesAgrupados = false;
   if (!esAlbaran) {
     QSqlQuery qAlbs(db);
+    QString sqlAlbs = QString("SELECT nFactura, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS fecha_str, "
+                              "idProveedor, totalBase, totalIva, totalRe, total "
+                              "FROM %1 WHERE idFactura = ?").arg(tablaAlbaranes);
+    int bindPosAlb = 1;
+    if (esModoNube) {
+      sqlAlbs += " AND id_tienda = ?";
+    }
     if (!idProveedorStr.isEmpty() && idProveedorStr != "0") {
-      qAlbs.prepare("SELECT nFactura, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS "
-                    "fecha_str, "
-                    "idProveedor, totalBase, totalIva, totalRe, total "
-                    "FROM albaranes "
-                    "WHERE idFactura = ? AND idProveedor = ? "
-                    "ORDER BY fechaFactura ASC, id ASC");
-      qAlbs.bindValue(0, nDoc);
-      qAlbs.bindValue(1, idProveedorStr);
-    } else {
-      qAlbs.prepare("SELECT nFactura, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS "
-                    "fecha_str, "
-                    "idProveedor, totalBase, totalIva, totalRe, total "
-                    "FROM albaranes "
-                    "WHERE idFactura = ? "
-                    "ORDER BY fechaFactura ASC, id ASC");
-      qAlbs.bindValue(0, nDoc);
+      sqlAlbs += " AND idProveedor = ?";
+    }
+    sqlAlbs += esModoNube ? " ORDER BY fechaFactura ASC, id_local ASC" : " ORDER BY fechaFactura ASC, id ASC";
+    qAlbs.prepare(sqlAlbs);
+    qAlbs.bindValue(0, nDoc);
+    if (esModoNube) {
+      qAlbs.bindValue(bindPosAlb++, idTiendaNube);
+    }
+    if (!idProveedorStr.isEmpty() && idProveedorStr != "0") {
+      qAlbs.bindValue(bindPosAlb++, idProveedorStr);
     }
 
     if (qAlbs.exec()) {
       // Si la factura también tuviese líneas directas propias, mostrarlas
       // primero
       QSqlQuery qDirectas(db);
-      qDirectas.prepare(
-          "SELECT COUNT(*) FROM lineaspedido WHERE nDocumento = ?");
-      qDirectas.bindValue(0, nDoc);
+      if (esModoNube) {
+        qDirectas.prepare(QString("SELECT COUNT(*) FROM %1 WHERE nDocumento = ? AND id_tienda = ?").arg(tablaLineas));
+        qDirectas.bindValue(0, nDoc);
+        qDirectas.bindValue(1, idTiendaNube);
+      } else {
+        qDirectas.prepare(QString("SELECT COUNT(*) FROM %1 WHERE nDocumento = ?").arg(tablaLineas));
+        qDirectas.bindValue(0, nDoc);
+      }
       bool hayDirectas = (qDirectas.exec() && qDirectas.next() &&
                           qDirectas.value(0).toInt() > 0);
 

@@ -50,8 +50,8 @@ const QStringList SyncManager::TABLAS_MAESTRAS = {
 /// pedidos, arqueos, etc.)
 const QStringList SyncManager::TABLAS_TRANSACCIONALES = {
     "tickets",      "ticketss",     "lineasticket", "arqueos",         "pedidos",
-    "lineaspedido", "salidaGenero", "entradasSalidas", "lotes",
-    "ia_logs_peticiones", "historico_stock"};
+    "lineaspedido", "facturas",     "albaranes",    "salidaGenero",
+    "entradasSalidas", "lotes",     "ia_logs_peticiones", "historico_stock"};
 
 const QMap<QString, QStringList> SyncManager::CAMPOS_EXCLUIDOS = {
     {"articulos",
@@ -714,6 +714,16 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
                       "AND `id_local` = ?");
           del.addBindValue(m_idTiendaLocal);
           del.addBindValue(idReg);
+        } else if (tabla == "facturas") {
+          del.prepare("DELETE FROM `facturas_nube` WHERE `id_tienda` = ? "
+                      "AND `id_local` = ?");
+          del.addBindValue(m_idTiendaLocal);
+          del.addBindValue(idReg);
+        } else if (tabla == "albaranes") {
+          del.prepare("DELETE FROM `albaranes_nube` WHERE `id_tienda` = ? "
+                      "AND `id_local` = ?");
+          del.addBindValue(m_idTiendaLocal);
+          del.addBindValue(idReg);
         } else if (tabla == "salidaGenero") {
           del.prepare("DELETE FROM `salidas_nube` WHERE `id_tienda_origen` = ? "
                       "AND `id_local` = ?");
@@ -917,6 +927,58 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
             ins.addBindValue(rec.value("iva"));
             ins.addBindValue(rec.value("re"));
             ins.addBindValue(rec.value("pvp"));
+            ok = ins.exec();
+          } else if (tabla == "facturas") {
+            // Subida unidireccional de facturas de proveedor a la nube
+            ins.prepare(
+                "INSERT INTO `facturas_nube` (id_tienda, id_local, nFactura, "
+                "fechaFactura, idProveedor, totalBase, totalIva, totalRe, "
+                "total, vencimiento, pagada, notas) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON DUPLICATE KEY UPDATE nFactura=VALUES(nFactura), "
+                "fechaFactura=VALUES(fechaFactura), "
+                "idProveedor=VALUES(idProveedor), totalBase=VALUES(totalBase), "
+                "totalIva=VALUES(totalIva), totalRe=VALUES(totalRe), "
+                "total=VALUES(total), vencimiento=VALUES(vencimiento), "
+                "pagada=VALUES(pagada), notas=VALUES(notas)");
+            ins.addBindValue(m_idTiendaLocal);
+            ins.addBindValue(rec.value("id"));
+            ins.addBindValue(rec.value("nFactura"));
+            ins.addBindValue(rec.value("fechaFactura"));
+            ins.addBindValue(rec.value("idProveedor"));
+            ins.addBindValue(rec.value("totalBase"));
+            ins.addBindValue(rec.value("totalIva"));
+            ins.addBindValue(rec.value("totalRe"));
+            ins.addBindValue(rec.value("total"));
+            ins.addBindValue(rec.value("vencimiento"));
+            ins.addBindValue(rec.value("pagada"));
+            ins.addBindValue(rec.value("notas"));
+            ok = ins.exec();
+          } else if (tabla == "albaranes") {
+            // Subida unidireccional de albaranes de proveedor a la nube
+            ins.prepare(
+                "INSERT INTO `albaranes_nube` (id_tienda, id_local, nFactura, "
+                "fechaFactura, idProveedor, totalBase, totalIva, totalRe, "
+                "total, facturada, idFactura, notas) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON DUPLICATE KEY UPDATE nFactura=VALUES(nFactura), "
+                "fechaFactura=VALUES(fechaFactura), "
+                "idProveedor=VALUES(idProveedor), totalBase=VALUES(totalBase), "
+                "totalIva=VALUES(totalIva), totalRe=VALUES(totalRe), "
+                "total=VALUES(total), facturada=VALUES(facturada), "
+                "idFactura=VALUES(idFactura), notas=VALUES(notas)");
+            ins.addBindValue(m_idTiendaLocal);
+            ins.addBindValue(rec.value("id"));
+            ins.addBindValue(rec.value("nFactura"));
+            ins.addBindValue(rec.value("fechaFactura"));
+            ins.addBindValue(rec.value("idProveedor"));
+            ins.addBindValue(rec.value("totalBase"));
+            ins.addBindValue(rec.value("totalIva"));
+            ins.addBindValue(rec.value("totalRe"));
+            ins.addBindValue(rec.value("total"));
+            ins.addBindValue(rec.value("facturada"));
+            ins.addBindValue(rec.value("idFactura"));
+            ins.addBindValue(rec.value("notas"));
             ok = ins.exec();
           } else if (tabla == "salidaGenero") {
             ins.prepare(
@@ -1253,6 +1315,14 @@ int SyncManager::subirUnificaciones(const QString &connLocal,
           qNube.addBindValue(perdedor);
           qNube.exec();
           qNube.prepare("UPDATE `lineaspedido_nube` SET `idProveedor` = ? WHERE `idProveedor` = ?");
+          qNube.addBindValue(ganador);
+          qNube.addBindValue(perdedor);
+          qNube.exec();
+          qNube.prepare("UPDATE `facturas_nube` SET `idProveedor` = ? WHERE `idProveedor` = ?");
+          qNube.addBindValue(ganador);
+          qNube.addBindValue(perdedor);
+          qNube.exec();
+          qNube.prepare("UPDATE `albaranes_nube` SET `idProveedor` = ? WHERE `idProveedor` = ?");
           qNube.addBindValue(ganador);
           qNube.addBindValue(perdedor);
           qNube.exec();
@@ -2131,6 +2201,8 @@ QString SyncManager::getPkTabla(const QString &tabla) const {
       {"arqueos", "id"},
       {"pedidos", "id"},
       {"lineaspedido", "id"},
+      {"facturas", "id"},
+      {"albaranes", "id"},
       {"salidaGenero", "id"},
       {"entradasSalidas", "identradasSalidas"},
       {"lotes", "id"},
