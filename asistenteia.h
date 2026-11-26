@@ -197,6 +197,8 @@ private:
     QJsonObject toolConsultarTraspasosIntertiendas(const QJsonObject &args);
     QJsonObject toolBuscarFacturasCompraArticulo(const QJsonObject &args);
     QJsonObject toolConsultarValesClientes(const QJsonObject &args);
+    QJsonObject toolConsultarEncargosClientes(const QJsonObject &args);
+    QJsonObject toolConsultarFacturasProveedores(const QJsonObject &args);
 };
 
 #endif // ASISTENTEIA_H

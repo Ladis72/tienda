@@ -1,5 +1,6 @@
 #include "asistenteia.h"
 #include "base_datos.h"
+#include "conexion.h"
 #include "configuracion.h"
 #include "indexadorembeddings.h"
 #include "syncmanager.h"
@@ -662,6 +663,13 @@ QJsonObject AsistenteIA::construirMensajeSistema() {
           "   - SALIDAS ENVIADAS / PROCESADAS (HISTÓRICO): Solo consulta "
           "salidas ya enviadas/procesadas si el usuario pide expresamente "
           "'salidas enviadas', 'histórico' o aporta fechas.\n\n"
+          "D) ENCARGOS DE CLIENTES -> 'consultar_encargos_clientes'.\n"
+          "   - Son reservas o pedidos hechos por CLIENTES particulares en "
+          "una tienda (ej. 'encargos pendientes', 'qué encargos hay en las "
+          "tiendas', 'encargo de tal cliente').\n"
+          "   - NUNCA confundas encargos de clientes con "
+          "'consultar_salidas_tiendas' (traspasos internos) ni con "
+          "'consultar_pedidos' (pedidos a proveedores).\n\n"
           "C) MOVIMIENTOS DE CAJA CHICA Y EFECTIVO -> "
           "'consultar_movimientos_caja'.\n"
           "   - Son entradas y salidas de DINERO EN METÁLICO de la caja "
@@ -754,11 +762,13 @@ QJsonObject AsistenteIA::construirMensajeSistema() {
           "detalladas de un artículo a un proveedor. Si piden un listado "
           "general de facturas o albaranes de un proveedor o tienda sin "
           "artículo concreto, usa 'consultar_pedidos'.\n"
-          "15. Pedidos, Facturas y Albaranes de Compra a Proveedores -> "
+          "15. Pedidos y Compras Generales a Proveedores -> "
           "'consultar_pedidos' (id_pedido: 'NF26/419', proveedor: 'Actibios', "
           "tienda: 'Emeicjac', fecha_inicio, fecha_fin, estado: 'aceptados'). "
-          "Úsalo SIEMPRE para listar facturas, albaranes o pedidos de compra "
-          "de un proveedor o de una tienda en un mes o rango de fechas.\n"
+          "Úsalo para listar pedidos o entregas de mercancía de un proveedor. "
+          "Si piden específicamente facturas pendientes de pago, vencimientos, "
+          "pagadas o buscar una factura por nº/importe, usa "
+          "'consultar_facturas_proveedores'.\n"
           "16. Movimientos de Dinero y Caja Chica -> "
           "'consultar_movimientos_caja' (tienda: 'todas', fecha_inicio, "
           "fecha_fin, tipo: 'entradas'/'salidas', concepto: 'porte').\n"
@@ -782,7 +792,18 @@ QJsonObject AsistenteIA::construirMensajeSistema() {
           "'pendientes', tienda: 'todas'). Úsalo SIEMPRE que pregunten por "
           "'qué clientes tienen vales', 'vales pendientes de canjear', o "
           "saldos a favor de clientes.\n"
-          "22. Consultas SQL Especiales a Medida -> 'ejecutar_consulta_sql' "
+          "22. Encargos de Clientes -> 'consultar_encargos_clientes' (estado: "
+          "'pendientes'/'recibido'/'entregado'/'todos', tienda: 'todas', "
+          "cliente, producto, fecha_inicio, fecha_fin). Úsalo SIEMPRE que "
+          "pregunten por encargos de clientes en una o todas las tiendas.\n"
+          "23. Facturas de Proveedores, Pagos y Vencimientos -> "
+          "'consultar_facturas_proveedores' (estado: "
+          "'pendientes'/'pagadas'/'vencidas'/'proximos_7_dias'/'proximos_30_dias'/'todas', "
+          "tienda: 'todas', proveedor, numero_factura, importe, fecha_inicio, "
+          "fecha_fin, filtrar_por: 'fecha_factura'/'vencimiento'). Úsalo "
+          "SIEMPRE que pregunten por facturas pendientes de pagar, cuándo "
+          "vencen, facturas pagadas o búsqueda de facturas de proveedor.\n"
+          "24. Consultas SQL Especiales a Medida -> 'ejecutar_consulta_sql' "
           "(SELECT sobre vistas o tablas. NOTA: 'articulos' usa 'cod' y "
           "'descripcion', 'lineaspedido' usa 'nDocumento', 'cod', "
           "'descripcion', 'idProveedor'. En 'articulos', 'familia' y "
@@ -826,6 +847,9 @@ QJsonObject AsistenteIA::construirMensajeSistema() {
           "columnas esenciales (| Cantidad | Producto | Origen -> Destino | "
           "Fecha | PVP |), evitando columnas redundantes para asegurar que la "
           "tabla se complete sin truncamientos.\n"
+          "- ENCARGOS DE CLIENTES: Cuando el usuario pregunte por 'encargos' "
+          "en las tiendas, se refiere SIEMPRE a encargos de clientes "
+          "('consultar_encargos_clientes'), NUNCA a salidas entre tiendas.\n"
           "- PROHIBIDO DISCURSOS DE BIENVENIDA INOPORTUNOS: Solo saluda si el "
           "usuario te saluda con 'Hola' o 'Buenos días'. En cualquier otra "
           "consulta, ve directo al grano con los datos.\n"
@@ -948,8 +972,16 @@ AsistenteIA::construirDefinicionHerramientas(const QString &peticionUsuario) {
         txtContexto.contains("proveedor") || txtContexto.contains("compra") ||
         txtContexto.contains("pedido") || txtContexto.contains("albaran") ||
         txtContexto.contains("factura") ||
+        txtContexto.contains("vencimiento") || txtContexto.contains("vencid") ||
+        txtContexto.contains("por pagar") || txtContexto.contains("sin pagar") ||
+        txtContexto.contains("pagada") || txtContexto.contains("pagar") ||
+        txtContexto.contains("debo") || txtContexto.contains("deuda") ||
         txtContexto.contains("recibido") ||
         txtContexto.contains("distribuidor");
+
+    bool pideEncargos =
+        txtContexto.contains("encargo") || txtContexto.contains("encargos") ||
+        txtContexto.contains("encargado") || txtContexto.contains("reservado");
 
     bool pideUsuarios =
         txtContexto.contains("usuario") || txtContexto.contains("emplead") ||
@@ -1042,7 +1074,12 @@ AsistenteIA::construirDefinicionHerramientas(const QString &peticionUsuario) {
       herramientasPermitidas.insert("consultar_compras_proveedor");
       herramientasPermitidas.insert("resumen_compras_proveedores");
       herramientasPermitidas.insert("buscar_facturas_compra_articulo");
+      herramientasPermitidas.insert("consultar_facturas_proveedores");
       herramientasPermitidas.insert("consultar_salidas_tiendas");
+    }
+    if (pideEncargos) {
+      herramientasPermitidas.insert("consultar_encargos_clientes");
+      herramientasPermitidas.insert("buscar_clientes");
     }
     if (pideUsuarios) {
       herramientasPermitidas.insert("consultar_usuarios");
@@ -2472,6 +2509,154 @@ AsistenteIA::construirDefinicionHerramientas(const QString &peticionUsuario) {
     tools.append(tool);
   }
 
+  // 24. Tool: consultar_encargos_clientes
+  {
+    QJsonObject func;
+    func["name"] = "consultar_encargos_clientes";
+    func["description"] =
+        "Consulta los encargos de clientes registrados en cada tienda (estado: "
+        "Pendiente, Recibido, Entregado o Cancelado, cliente, teléfono, "
+        "artículos encargados, anticipo, forma de pago y notas). Úsala SIEMPRE "
+        "que pregunten por encargos en las tiendas.";
+
+    QJsonObject props;
+
+    QJsonObject propEst;
+    propEst["type"] = "string";
+    propEst["description"] =
+        "Estado del encargo: 'pendientes' (por defecto, incluye Pendiente y "
+        "Recibido), 'pendiente', 'recibido', 'entregado', 'cancelado' o "
+        "'todos'.";
+    props["estado"] = propEst;
+
+    QJsonObject propTienda;
+    propTienda["type"] = "string";
+    propTienda["description"] =
+        "Tienda a consultar ('todas', 'local', o nombre específico como "
+        "'Emeicjac', 'Casablanca', 'Cervantes'). Por defecto 'todas'.";
+    props["tienda"] = propTienda;
+
+    QJsonObject propCli;
+    propCli["type"] = "string";
+    propCli["description"] =
+        "Nombre, apellidos, teléfono o ID del cliente (opcional).";
+    props["cliente"] = propCli;
+
+    QJsonObject propProd;
+    propProd["type"] = "string";
+    propProd["description"] =
+        "Código o descripción del producto encargado (opcional).";
+    props["producto"] = propProd;
+
+    QJsonObject propFI;
+    propFI["type"] = "string";
+    propFI["description"] =
+        "Fecha de inicio opcional en formato 'yyyy-MM-dd'.";
+    props["fecha_inicio"] = propFI;
+
+    QJsonObject propFF;
+    propFF["type"] = "string";
+    propFF["description"] =
+        "Fecha de fin opcional en formato 'yyyy-MM-dd'.";
+    props["fecha_fin"] = propFF;
+
+    QJsonObject propLim;
+    propLim["type"] = "integer";
+    propLim["description"] =
+        "Número máximo de encargos a devolver (por defecto 30).";
+    props["limite"] = propLim;
+
+    QJsonObject params;
+    params["type"] = "object";
+    params["properties"] = props;
+    func["parameters"] = params;
+
+    QJsonObject tool;
+    tool["type"] = "function";
+    tool["function"] = func;
+    tools.append(tool);
+  }
+
+  // 25. Tool: consultar_facturas_proveedores
+  {
+    QJsonObject func;
+    func["name"] = "consultar_facturas_proveedores";
+    func["description"] =
+        "Consulta facturas de proveedores en la nube o en la tienda local "
+        "con su estado de pago (pagada/pendiente), fecha de factura, fecha de "
+        "vencimiento, importes (base, IVA, RE, total), proveedor y resumen de "
+        "totales pendientes y vencidos.";
+
+    QJsonObject props;
+
+    QJsonObject propEst;
+    propEst["type"] = "string";
+    propEst["description"] =
+        "Filtro de estado: 'pendientes', 'pagadas', 'vencidas', "
+        "'proximos_7_dias', 'proximos_30_dias' o 'todas'.";
+    props["estado"] = propEst;
+
+    QJsonObject propTienda;
+    propTienda["type"] = "string";
+    propTienda["description"] =
+        "Tienda a consultar ('todas', 'local', o nombre específico como "
+        "'Emeicjac', 'Casablanca', 'Cervantes'). Por defecto 'todas'.";
+    props["tienda"] = propTienda;
+
+    QJsonObject propProv;
+    propProv["type"] = "string";
+    propProv["description"] =
+        "Nombre o ID del proveedor (ej. 'Biomafer', 'Feliubadalo'). Opcional.";
+    props["proveedor"] = propProv;
+
+    QJsonObject propNum;
+    propNum["type"] = "string";
+    propNum["description"] =
+        "Número exacto o parcial de factura a buscar (opcional).";
+    props["numero_factura"] = propNum;
+
+    QJsonObject propImp;
+    propImp["type"] = "number";
+    propImp["description"] =
+        "Importe exacto o aproximado a buscar en total o base (opcional).";
+    props["importe"] = propImp;
+
+    QJsonObject propFI;
+    propFI["type"] = "string";
+    propFI["description"] =
+        "Fecha de inicio opcional en formato 'yyyy-MM-dd'.";
+    props["fecha_inicio"] = propFI;
+
+    QJsonObject propFF;
+    propFF["type"] = "string";
+    propFF["description"] =
+        "Fecha de fin opcional en formato 'yyyy-MM-dd'.";
+    props["fecha_fin"] = propFF;
+
+    QJsonObject propFiltrarPor;
+    propFiltrarPor["type"] = "string";
+    propFiltrarPor["description"] =
+        "Campo de fecha al aplicar fecha_inicio/fecha_fin: 'fecha_factura' "
+        "(por defecto) o 'vencimiento'.";
+    props["filtrar_por"] = propFiltrarPor;
+
+    QJsonObject propLim;
+    propLim["type"] = "integer";
+    propLim["description"] =
+        "Número máximo de facturas detalladas a listar (por defecto 40).";
+    props["limite"] = propLim;
+
+    QJsonObject params;
+    params["type"] = "object";
+    params["properties"] = props;
+    func["parameters"] = params;
+
+    QJsonObject tool;
+    tool["type"] = "function";
+    tool["function"] = func;
+    tools.append(tool);
+  }
+
   // 1. Filtrar las herramientas según los permisos del usuario activo
   QJsonArray toolsAutorizadas;
   for (const QJsonValue &tv : tools) {
@@ -3592,6 +3777,13 @@ bool AsistenteIA::tienePermisoParaTool(const QString &nombreTool) const {
       nombreTool == "saldos_clientes" || nombreTool == "vales_clientes") {
     return conf->permisos()->tiene("clientes");
   }
+  if (nombreTool == "consultar_encargos_clientes" ||
+      nombreTool == "consultar_encargos" ||
+      nombreTool == "encargos_clientes" ||
+      nombreTool == "encargos_pendientes") {
+    return conf->permisos()->tiene("clientes") ||
+           conf->permisos()->tiene("encargos");
+  }
 
   // 5. Estadísticas y Métricas de Facturación
   if (nombreTool == "resumen_ventas" || nombreTool == "ventas_periodo" ||
@@ -3636,7 +3828,12 @@ bool AsistenteIA::tienePermisoParaTool(const QString &nombreTool) const {
       nombreTool == "facturas_compra" || nombreTool == "buscar_facturas" ||
       nombreTool == "lineas_factura_compra" ||
       nombreTool == "compras_articulo" ||
-      nombreTool == "buscar_albaranes_compra") {
+      nombreTool == "buscar_albaranes_compra" ||
+      nombreTool == "consultar_facturas_proveedores" ||
+      nombreTool == "consultar_facturas" ||
+      nombreTool == "facturas_pendientes" ||
+      nombreTool == "vencimientos_facturas" ||
+      nombreTool == "consultar_vencimientos") {
     return conf->permisos()->tiene("proveedores") ||
            conf->permisos()->tiene("facturas");
   }
@@ -3784,6 +3981,17 @@ QJsonObject AsistenteIA::ejecutarHerramienta(const QString &nombre,
              nombre == "vales_pendientes" || nombre == "consultar_vales" ||
              nombre == "saldos_clientes" || nombre == "vales_clientes") {
     return toolConsultarValesClientes(argumentos);
+  } else if (nombre == "consultar_encargos_clientes" ||
+             nombre == "consultar_encargos" ||
+             nombre == "encargos_clientes" ||
+             nombre == "encargos_pendientes") {
+    return toolConsultarEncargosClientes(argumentos);
+  } else if (nombre == "consultar_facturas_proveedores" ||
+             nombre == "consultar_facturas" ||
+             nombre == "facturas_pendientes" ||
+             nombre == "vencimientos_facturas" ||
+             nombre == "consultar_vencimientos") {
+    return toolConsultarFacturasProveedores(argumentos);
   } else if (nombre == "ejecutar_consulta_sql") {
     return toolEjecutarConsultaSql(argumentos);
   }
@@ -12762,240 +12970,6 @@ QJsonObject AsistenteIA::toolAuditoriaDescuadresCaja(const QJsonObject &args) {
           } else {
             totalSobrantes += desc;
             arq["tipo_descuadre"] = QString("⚠️ SOBRANTE DE CAJA (+%1 €)")
-                                        .arg(QString::number(desc, 'f', 2));
-          }
-          descuadresPorTienda[tNom] += desc;
-          descuadresPorUsuario[uNom] += desc;
-        } else {
-          arq["tipo_descuadre"] = "✅ Arqueo exacto (Sin descuadre)";
-        }
-
-        arrayArqueos.append(arq);
-      }
-    }
-  }
-
-  if (!consultadoNube) {
-    QStringList conexiones = resolverConexiones(tiendaFiltro);
-    for (const QString &connName : conexiones) {
-      if (!QSqlDatabase::contains(connName) ||
-          !QSqlDatabase::database(connName).isOpen())
-        continue;
-      QSqlDatabase db = QSqlDatabase::database(connName);
-      QString nombreTienda =
-          (connName == "DB" || (conf && connName == conf->getConexionLocal()))
-              ? "Tienda Local"
-              : connName;
-
-      QString sql =
-          "SELECT a.id, DATE_FORMAT(a.fecha, '%Y-%m-%d') AS fecha_fmt, a.hora, "
-          "a.ventasEfectivo, a.ventasTarjeta, a.entradas, a.efectivoReal, "
-          "a.efectivoContado, "
-          "a.descuadre, COALESCE(a.usuario, 'Sin Usuario') AS usuario "
-          "FROM arqueos a WHERE 1=1 ";
-
-      if (!fechaI.isEmpty())
-        sql += "AND a.fecha >= :f1 ";
-      if (!fechaF.isEmpty())
-        sql += "AND a.fecha <= :f2 ";
-      if (soloConDescuadre)
-        sql += "AND (a.descuadre < -0.01 OR a.descuadre > 0.01) ";
-      if (!usuario.isEmpty())
-        sql += "AND LOWER(a.usuario) LIKE :usu ";
-      sql += QString("ORDER BY a.fecha DESC, a.hora DESC LIMIT %1").arg(limite);
-
-      QSqlQuery q(db);
-      q.prepare(sql);
-      if (!fechaI.isEmpty())
-        q.bindValue(":f1", fechaI);
-      if (!fechaF.isEmpty())
-        q.bindValue(":f2", fechaF);
-      if (!usuario.isEmpty())
-        q.bindValue(":usu", "%" + usuario.toLower() + "%");
-
-      if (q.exec()) {
-        while (q.next()) {
-          QJsonObject arq;
-          QString uNom = q.value("usuario").toString();
-          double desc = q.value("descuadre").toDouble();
-
-          arq["id"] = q.value("id").toInt();
-          arq["tienda"] = nombreTienda;
-          arq["fecha"] = q.value("fecha_fmt").toString();
-          arq["hora"] = q.value("hora").toString();
-          arq["usuario"] = uNom;
-          arq["descuadre"] = QString::number(desc, 'f', 2) + " €";
-
-          if (qAbs(desc) >= 0.01) {
-            conteoConDescuadre++;
-            descuadreNetoAcumulado += desc;
-            if (desc < 0)
-              totalFaltantes += qAbs(desc);
-            else
-              totalSobrantes += desc;
-            descuadresPorTienda[nombreTienda] += desc;
-            descuadresPorUsuario[uNom] += desc;
-          }
-
-          arrayArqueos.append(arq);
-        }
-      }
-    }
-  }
-
-  QJsonObject objTiendasDesc;
-  for (auto it = descuadresPorTienda.begin(); it != descuadresPorTienda.end();
-       ++it) {
-    objTiendasDesc[it.key()] = QString::number(it.value(), 'f', 2) + " €";
-  }
-
-  QJsonObject objUsuariosDesc;
-  for (auto it = descuadresPorUsuario.begin(); it != descuadresPorUsuario.end();
-       ++it) {
-    objUsuariosDesc[it.key()] = QString::number(it.value(), 'f', 2) + " €";
-  }
-
-  res["tipo_resultado"] = "auditoria_descuadres_arqueos";
-  res["total_arqueos_revisados"] = arrayArqueos.size();
-  res["total_arqueos_con_descuadre"] = conteoConDescuadre;
-  res["total_faltantes_efectivo"] =
-      QString::number(totalFaltantes, 'f', 2) + " €";
-  res["total_sobrantes_efectivo"] =
-      QString::number(totalSobrantes, 'f', 2) + " €";
-  res["descuadre_neto_global"] =
-      QString::number(descuadreNetoAcumulado, 'f', 2) + " €";
-  res["descuadre_por_tienda"] = objTiendasDesc;
-  res["descuadre_por_cajero"] = objUsuariosDesc;
-  res["arqueos"] = arrayArqueos;
-  return res;
-}
-
-/**
- * @brief Genera estadísticas agregadas y resumen de compras a proveedores
- * externos (pedidos_nube / pedidos).
- */
-QJsonObject
-AsistenteIA::toolResumenComprasProveedores(const QJsonObject &args) {
-  QJsonObject res;
-
-  // Validación de permisos de compras a proveedores o estadísticas
-  if (conf && conf->permisos() && !conf->permisos()->tiene("proveedores") &&
-      !conf->permisos()->tiene("estadisticas")) {
-    res["error"] = "Permiso denegado: El usuario activo no tiene autorización "
-                   "para consultar estadísticas o compras a proveedores.";
-    return res;
-  }
-
-  QString provFiltro = args.value("proveedor").toString().trimmed();
-  QString fechaI = args.value("fecha_inicio").toString().trimmed();
-  if (fechaI.isEmpty())
-    fechaI = args.value("fecha").toString().trimmed();
-  QString fechaF = args.value("fecha_fin").toString().trimmed();
-
-  // Normalizar formato "yyyy-MM" si el modelo solo pasa año y mes
-  static const QRegularExpression regMes("^(\\d{4})-(\\d{2})$");
-  if (regMes.match(fechaI).hasMatch()) {
-    QDate dMes = QDate::fromString(fechaI + "-01", "yyyy-MM-dd");
-    if (dMes.isValid()) {
-      fechaI = dMes.toString("yyyy-MM-dd");
-      if (fechaF.isEmpty()) {
-        fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
-                     .toString("yyyy-MM-dd");
-      }
-    }
-  }
-  if (regMes.match(fechaF).hasMatch()) {
-    QDate dMes = QDate::fromString(fechaF + "-01", "yyyy-MM-dd");
-    if (dMes.isValid()) {
-      fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
-                   .toString("yyyy-MM-dd");
-    }
-  }
-
-  QString tiendaFiltro = args.value("tienda").toString().trimmed();
-  if (tiendaFiltro.isEmpty())
-    tiendaFiltro = "todas";
-
-  int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
-
-  int limite = args.value("limite").toInt(20);
-  if (limite <= 0)
-    limite = 20;
-
-  QSqlDatabase db;
-  bool esNube = false;
-  if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
-      QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen()) {
-    db = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
-    esNube = true;
-  } else {
-    db = obtenerBaseDatos();
-  }
-
-  if (!db.isOpen()) {
-    res["error"] = "Base de datos no disponible para resumen de compras.";
-    return res;
-  }
-
-  QJsonArray arrayProveedores;
-  double totalGastadoGlobal = 0.0;
-  int totalPedidosGlobal = 0;
-
-  if (esNube) {
-    QString sql = "SELECT p.idProveedor, COALESCE(pr.nombre, 'Sin Proveedor') "
-                  "AS proveedor_nom, "
-                  "COUNT(p.id_local) AS num_pedidos, "
-                  "SUM(p.nArticulos) AS total_unidades, "
-                  "SUM(p.totalbase) AS base_total, "
-                  "SUM(p.total) AS total_gastado, "
-                  "AVG(p.total) AS ticket_medio "
-                  "FROM pedidos_nube p "
-                  "LEFT JOIN proveedores pr ON p.idProveedor = pr.idProveedor "
-                  "WHERE 1=1 ";
-
-    if (idTiendaFiltro > 0)
-      sql += QString("AND p.id_tienda = %1 ").arg(idTiendaFiltro);
-    if (!provFiltro.isEmpty())
-      sql += "AND (LOWER(pr.nombre) LIKE :prov OR p.idProveedor = :idProv) ";
-    if (!fechaI.isEmpty())
-      sql += "AND p.fechaPedido >= :f1 ";
-    if (!fechaF.isEmpty())
-      sql += "AND p.fechaPedido <= :f2 ";
-    sql += QString("GROUP BY p.idProveedor, pr.nombre ORDER BY total_gastado "
-                   "DESC LIMIT %1")
-               .arg(limite);
-
-    QSqlQuery q(db);
-    q.prepare(sql);
-    if (!provFiltro.isEmpty()) {
-      q.bindValue(":prov", "%" + provFiltro.toLower() + "%");
-      q.bindValue(":idProv", provFiltro.toInt());
-    }
-    if (!fechaI.isEmpty())
-      q.bindValue(":f1", fechaI);
-    if (!fechaF.isEmpty())
-      q.bindValue(":f2", fechaF);
-
-    if (q.exec()) {
-      int pos = 1;
-      while (q.next()) {
-        QJsonObject item;
-        int idProv = q.value("idProveedor").toInt();
-        QString pNom = q.value("proveedor_nom").toString();
-        int nPed = q.value("num_pedidos").toInt();
-        int nArt = q.value("total_unidades").toInt();
-        double tBase = q.value("base_total").toDouble();
-        double tGasto = q.value("total_gastado").toDouble();
-        double tMedio = q.value("ticket_medio").toDouble();
-
-        item["posicion"] = pos++;
-        item["id_proveedor"] = idProv;
-        item["proveedor"] = pNom;
-        item["pedidos_realizados"] = nPed;
-        item["unidades_compradas"] = nArt;
-        item["base_imponible_total"] = QString::number(tBase, 'f', 2) + " €";
-        item["total_gastado_proveedor"] =
-            QString::number(tGasto, 'f', 2) + " €";
         item["pedido_medio"] = QString::number(tMedio, 'f', 2) + " €";
 
         totalGastadoGlobal += tGasto;
@@ -14136,6 +14110,600 @@ QJsonObject AsistenteIA::toolConsultarValesClientes(const QJsonObject &args) {
   res["total_vales_encontrados"] = valesArray.size();
   res["importe_total_acumulado"] = QString::number(importeTotal, 'f', 2) + " €";
   res["vales"] = valesArray;
+
+  return res;
+}
+
+/**
+ * @brief Consulta encargos de clientes directamente en la base de datos local y/o remota de cada tienda.
+ * No requiere tabla en la nube; conecta puntualmente a las tiendas accesibles en red.
+ */
+QJsonObject AsistenteIA::toolConsultarEncargosClientes(const QJsonObject &args) {
+  QJsonObject res;
+
+  if (conf && conf->permisos() &&
+      !conf->permisos()->tiene("clientes") &&
+      !conf->permisos()->tiene("encargos")) {
+    res["error"] = "Permiso denegado: El usuario activo no tiene autorización "
+                   "para consultar encargos de clientes.";
+    return res;
+  }
+
+  QString estadoFiltro = args.value("estado").toString().trimmed().toLower();
+  if (estadoFiltro.isEmpty()) {
+    estadoFiltro = "pendientes";
+  }
+  QString tiendaFiltro = args.value("tienda").toString().trimmed();
+  QString clienteFiltro = args.value("cliente").toString().trimmed();
+  QString productoFiltro = args.value("producto").toString().trimmed();
+  QString fechaInicio = args.value("fecha_inicio").toString().trimmed();
+  QString fechaFin = args.value("fecha_fin").toString().trimmed();
+  int limite = args.value("limite").toInt(30);
+  if (limite <= 0 || limite > 100) {
+    limite = 30;
+  }
+
+  struct TiendaConnInfo {
+    int id = 0;
+    QString nombre;
+    QString ip;
+    QString puerto;
+    QString bd;
+    QString usuario;
+    QString password;
+    QString sslCa;
+    bool esLocal = false;
+  };
+
+  QList<TiendaConnInfo> objetivos;
+  int idTiendaLocal = conf ? conf->getIdTienda() : 1;
+  bool soloLocal = (tiendaFiltro.compare("local", Qt::CaseInsensitive) == 0);
+
+  if (soloLocal) {
+    TiendaConnInfo tLoc;
+    tLoc.id = idTiendaLocal;
+    tLoc.nombre = "Tienda Local";
+    tLoc.esLocal = true;
+    objetivos.append(tLoc);
+  } else {
+    QSqlDatabase dbMeta =
+        (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
+         QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen())
+            ? QSqlDatabase::database(SyncManager::CONEXION_NUBE)
+            : obtenerBaseDatos();
+
+    QList<int> idsFiltrados = resolverIdsTiendasFiltro(tiendaFiltro);
+    if (dbMeta.isOpen()) {
+      QSqlQuery qT(dbMeta);
+      if (qT.exec("SELECT id, nombre, ip, puerto, baseDatos, usuario, password, ssl_ca FROM tiendas ORDER BY id")) {
+        while (qT.next()) {
+          int idT = qT.value("id").toInt();
+          QString nomT = qT.value("nombre").toString().trimmed();
+          if (!idsFiltrados.isEmpty() && !idsFiltrados.contains(idT)) {
+            continue;
+          }
+          TiendaConnInfo info;
+          info.id = idT;
+          info.nombre = nomT.isEmpty() ? QString("Tienda %1").arg(idT) : nomT;
+          info.ip = qT.value("ip").toString().trimmed();
+          info.puerto = qT.value("puerto").toString().trimmed();
+          if (info.puerto.isEmpty() || info.puerto == "0") {
+            info.puerto = "3306";
+          }
+          info.bd = qT.value("baseDatos").toString().trimmed();
+          if (info.bd.isEmpty()) {
+            info.bd = "tiendaNueva";
+          }
+          info.usuario = qT.value("usuario").toString().trimmed();
+          info.password = qT.value("password").toString();
+          info.sslCa = qT.value("ssl_ca").toString().trimmed();
+          info.esLocal = (idT == idTiendaLocal);
+          if (info.esLocal || (!info.ip.isEmpty() && !info.usuario.isEmpty())) {
+            objetivos.append(info);
+          }
+        }
+      }
+    }
+
+    if (objetivos.isEmpty()) {
+      TiendaConnInfo tLoc;
+      tLoc.id = idTiendaLocal;
+      tLoc.nombre = "Tienda Local";
+      tLoc.esLocal = true;
+      objetivos.append(tLoc);
+    }
+  }
+
+  QJsonArray encargosArray;
+  QJsonArray resumenTiendas;
+  QJsonArray tiendasConsultadas;
+  QJsonArray tiendasNoDisponibles;
+  QList<QPair<QString, QJsonObject>> ordenados;
+
+  for (const TiendaConnInfo &t : objetivos) {
+    QString connUsar;
+    bool esTemporal = false;
+
+    if (t.esLocal) {
+      connUsar = conf ? conf->getConexionLocal() : "DB";
+      if (connUsar.isEmpty()) {
+        connUsar = "DB";
+      }
+    } else if (QSqlDatabase::contains(t.nombre) &&
+               QSqlDatabase::database(t.nombre).isOpen()) {
+      connUsar = t.nombre;
+    } else {
+      QString tmpConn = QString("TMP_IA_ENC_%1").arg(t.id);
+      if (QSqlDatabase::contains(tmpConn)) {
+        if (QSqlDatabase::database(tmpConn).isOpen()) {
+          connUsar = tmpConn;
+          esTemporal = true;
+        } else {
+          QSqlDatabase::removeDatabase(tmpConn);
+        }
+      }
+      if (connUsar.isEmpty() &&
+          createConnection(t.ip, t.puerto, t.bd, t.usuario, t.password, tmpConn, t.sslCa)) {
+        connUsar = tmpConn;
+        esTemporal = true;
+      }
+    }
+
+    if (connUsar.isEmpty() || !QSqlDatabase::contains(connUsar) ||
+        !QSqlDatabase::database(connUsar).isOpen()) {
+      tiendasNoDisponibles.append(t.nombre);
+      continue;
+    }
+
+    tiendasConsultadas.append(t.nombre);
+    int countTienda = 0;
+
+    {
+      QSqlDatabase dbT = QSqlDatabase::database(connUsar);
+      QString sql =
+          "SELECT e.id_encargo, e.id_cliente, e.cod_articulo, e.cantidad, "
+          "DATE_FORMAT(e.fecha_encargo, '%Y-%m-%d') AS fecha_str, "
+          "DATE_FORMAT(e.fecha_encargo, '%Y-%m-%d %H:%i:%s') AS fecha_orden, "
+          "COALESCE(e.notas, '') AS notas, COALESCE(e.empleado, '') AS empleado, "
+          "e.anticipo, e.estado, COALESCE(e.forma_pago, '') AS forma_pago, "
+          "COALESCE(c.nombre, '') AS cli_nombre, "
+          "COALESCE(c.apellidos, '') AS cli_apellidos, "
+          "COALESCE(c.telefono, '') AS cli_telefono, "
+          "COALESCE(a.descripcion, '') AS art_desc "
+          "FROM encargos e "
+          "LEFT JOIN clientes c ON e.id_cliente = c.idCliente "
+          "LEFT JOIN articulos a ON e.cod_articulo = a.cod "
+          "WHERE 1=1 ";
+
+      if (estadoFiltro == "pendientes" || estadoFiltro == "activos") {
+        sql += "AND e.estado IN ('Pendiente', 'Recibido') ";
+      } else if (estadoFiltro == "pendiente") {
+        sql += "AND e.estado = 'Pendiente' ";
+      } else if (estadoFiltro == "recibido" || estadoFiltro == "recibidos") {
+        sql += "AND e.estado = 'Recibido' ";
+      } else if (estadoFiltro == "entregado" || estadoFiltro == "entregados") {
+        sql += "AND e.estado = 'Entregado' ";
+      } else if (estadoFiltro == "cancelado" || estadoFiltro == "cancelados") {
+        sql += "AND e.estado = 'Cancelado' ";
+      }
+
+      if (!fechaInicio.isEmpty()) {
+        sql += "AND DATE(e.fecha_encargo) >= :fi ";
+      }
+      if (!fechaFin.isEmpty()) {
+        sql += "AND DATE(e.fecha_encargo) <= :ff ";
+      }
+      if (!clienteFiltro.isEmpty()) {
+        sql += "AND (c.nombre LIKE :cli OR c.apellidos LIKE :cli OR c.telefono LIKE :cli OR e.id_cliente = :cliId) ";
+      }
+      if (!productoFiltro.isEmpty()) {
+        sql += "AND (e.cod_articulo LIKE :prod OR a.descripcion LIKE :prod OR "
+               "EXISTS (SELECT 1 FROM encargos_lineas el WHERE el.id_encargo = e.id_encargo "
+               "AND (el.cod_articulo LIKE :prod OR el.descripcion LIKE :prod))) ";
+      }
+
+      sql += QString("ORDER BY e.fecha_encargo DESC, e.id_encargo DESC LIMIT %1").arg(limite);
+
+      QSqlQuery q(dbT);
+      q.prepare(sql);
+      if (!fechaInicio.isEmpty())
+        q.bindValue(":fi", fechaInicio);
+      if (!fechaFin.isEmpty())
+        q.bindValue(":ff", fechaFin);
+      if (!clienteFiltro.isEmpty()) {
+        q.bindValue(":cli", "%" + clienteFiltro + "%");
+        q.bindValue(":cliId", clienteFiltro.toInt());
+      }
+      if (!productoFiltro.isEmpty()) {
+        q.bindValue(":prod", "%" + productoFiltro + "%");
+      }
+
+      if (q.exec()) {
+        while (q.next()) {
+          int idEnc = q.value("id_encargo").toInt();
+          QString nomCli = (q.value("cli_nombre").toString() + " " + q.value("cli_apellidos").toString()).trimmed();
+          if (nomCli.isEmpty()) {
+            nomCli = QString("Cliente #%1").arg(q.value("id_cliente").toInt());
+          }
+
+          QJsonArray lineasArr;
+          QSqlQuery qLin(dbT);
+          qLin.prepare("SELECT cod_articulo, descripcion, cantidad, pvp FROM encargos_lineas WHERE id_encargo = ? ORDER BY id ASC");
+          qLin.addBindValue(idEnc);
+          if (qLin.exec()) {
+            while (qLin.next()) {
+              QJsonObject lObj;
+              lObj["codigo"] = qLin.value("cod_articulo").toString();
+              lObj["descripcion"] = qLin.value("descripcion").toString();
+              lObj["cantidad"] = qLin.value("cantidad").toInt();
+              lObj["pvp"] = QString::number(qLin.value("pvp").toDouble(), 'f', 2) + " €";
+              lineasArr.append(lObj);
+            }
+          }
+
+          // Fallback si el encargo antiguo se guardó solo en cabecera sin líneas en encargos_lineas
+          if (lineasArr.isEmpty()) {
+            QJsonObject lObj;
+            lObj["codigo"] = q.value("cod_articulo").toString();
+            QString descArt = q.value("art_desc").toString().trimmed();
+            lObj["descripcion"] = descArt.isEmpty() ? q.value("cod_articulo").toString() : descArt;
+            lObj["cantidad"] = q.value("cantidad").toInt();
+            lineasArr.append(lObj);
+          }
+
+          QJsonObject encObj;
+          encObj["id_encargo"] = idEnc;
+          encObj["tienda"] = t.nombre;
+          encObj["fecha"] = q.value("fecha_str").toString();
+          encObj["estado"] = q.value("estado").toString();
+          encObj["cliente"] = nomCli;
+          QString tel = q.value("cli_telefono").toString().trimmed();
+          if (!tel.isEmpty()) {
+            encObj["telefono"] = tel;
+          }
+          encObj["anticipo"] = QString::number(q.value("anticipo").toDouble(), 'f', 2) + " €";
+          QString fp = q.value("forma_pago").toString().trimmed();
+          if (!fp.isEmpty()) {
+            encObj["forma_pago"] = fp;
+          }
+          QString emp = q.value("empleado").toString().trimmed();
+          if (!emp.isEmpty()) {
+            encObj["empleado"] = emp;
+          }
+          QString notas = q.value("notas").toString().trimmed();
+          if (!notas.isEmpty()) {
+            encObj["notas"] = notas;
+          }
+          encObj["articulos"] = lineasArr;
+
+          ordenados.append(qMakePair(q.value("fecha_orden").toString(), encObj));
+          countTienda++;
+        }
+      } else {
+        qWarning() << "toolConsultarEncargosClientes SQL Error (" << t.nombre << "):" << q.lastError().text();
+      }
+    }
+
+    QJsonObject resT;
+    resT["tienda"] = t.nombre;
+    resT["encargos_encontrados"] = countTienda;
+    resumenTiendas.append(resT);
+
+    if (esTemporal) {
+      {
+        QSqlDatabase dbTmp = QSqlDatabase::database(connUsar);
+        if (dbTmp.isOpen()) {
+          dbTmp.close();
+        }
+      }
+      QSqlDatabase::removeDatabase(connUsar);
+    }
+  }
+
+  std::sort(ordenados.begin(), ordenados.end(),
+            [](const QPair<QString, QJsonObject> &a, const QPair<QString, QJsonObject> &b) {
+              return a.first > b.first;
+            });
+
+  for (int i = 0; i < ordenados.size() && i < limite; ++i) {
+    encargosArray.append(ordenados.at(i).second);
+  }
+
+  res["tipo_resultado"] = "encargos_clientes";
+  res["filtro_estado"] = estadoFiltro;
+  if (!tiendaFiltro.isEmpty())
+    res["filtro_tienda"] = tiendaFiltro;
+  if (!clienteFiltro.isEmpty())
+    res["filtro_cliente"] = clienteFiltro;
+  if (!productoFiltro.isEmpty())
+    res["filtro_producto"] = productoFiltro;
+  res["total_encargos"] = ordenados.size();
+  res["tiendas_consultadas"] = tiendasConsultadas;
+  if (!tiendasNoDisponibles.isEmpty()) {
+    res["tiendas_no_disponibles"] = tiendasNoDisponibles;
+  }
+  res["resumen_por_tienda"] = resumenTiendas;
+  res["encargos"] = encargosArray;
+
+  return res;
+}
+
+/**
+ * @brief Consulta facturas de proveedores en la nube (facturas_nube) o en local (facturas),
+ * con filtros de pago, vencimiento, proveedor, número de factura o importe, y KPIs acumulados.
+ */
+QJsonObject AsistenteIA::toolConsultarFacturasProveedores(const QJsonObject &args) {
+  QJsonObject res;
+
+  if (conf && conf->permisos() &&
+      !conf->permisos()->tiene("facturas") &&
+      !conf->permisos()->tiene("proveedores")) {
+    res["error"] = "Permiso denegado: El usuario activo no tiene autorización "
+                   "para consultar facturas de proveedores.";
+    return res;
+  }
+
+  QString estadoFiltro = args.value("estado").toString().trimmed().toLower();
+  QString tiendaFiltro = args.value("tienda").toString().trimmed();
+  QString proveedorFiltro = args.value("proveedor").toString().trimmed();
+  QString numFactura = args.value("numero_factura").toString().trimmed();
+  if (numFactura.isEmpty()) {
+    numFactura = args.value("nFactura").toString().trimmed();
+  }
+  double importeFiltro = args.value("importe").toDouble(0.0);
+  bool tieneImporte = args.contains("importe") && importeFiltro != 0.0;
+  QString fechaInicio = args.value("fecha_inicio").toString().trimmed();
+  QString fechaFin = args.value("fecha_fin").toString().trimmed();
+  QString filtrarPor = args.value("filtrar_por").toString().trimmed().toLower();
+  int limite = args.value("limite").toInt(40);
+  if (limite <= 0 || limite > 150) {
+    limite = 40;
+  }
+
+  // Si el estado viene vacío y no se busca una factura concreta por nº/importe, inferir intención del mensaje
+  if (estadoFiltro.isEmpty()) {
+    QString ctx = obtenerUltimoTextoUsuario().toLower();
+    if (ctx.contains("vencid")) {
+      estadoFiltro = "vencidas";
+    } else if (ctx.contains("pendient") || ctx.contains("sin pagar") ||
+               ctx.contains("por pagar") || ctx.contains("faltan") || ctx.contains("debo")) {
+      estadoFiltro = "pendientes";
+    } else if (ctx.contains("pagada")) {
+      estadoFiltro = "pagadas";
+    } else {
+      estadoFiltro = "todas";
+    }
+  }
+
+  bool forzarLocal = (tiendaFiltro.compare("local", Qt::CaseInsensitive) == 0);
+  bool usarNube = !forzarLocal &&
+                  QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
+                  QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen();
+
+  QSqlDatabase db = usarNube ? QSqlDatabase::database(SyncManager::CONEXION_NUBE) : obtenerBaseDatos();
+  if (!db.isOpen()) {
+    res["error"] = "Base de datos no disponible para consultar facturas.";
+    return res;
+  }
+
+  QString tabla = usarNube ? "facturas_nube" : "facturas";
+  int idTiendaFiltro = usarNube ? resolverIdTiendaFiltro(tiendaFiltro) : 0;
+
+  QStringList condiciones;
+  if (usarNube && idTiendaFiltro > 0) {
+    condiciones << QString("f.id_tienda = %1").arg(idTiendaFiltro);
+  }
+
+  if (estadoFiltro.contains("pendient") || estadoFiltro.contains("sin pagar")) {
+    condiciones << "f.pagada = 0";
+  } else if (estadoFiltro.contains("pagad")) {
+    condiciones << "f.pagada = 1";
+  } else if (estadoFiltro.contains("vencid")) {
+    condiciones << "f.pagada = 0 AND f.vencimiento < CURDATE()";
+  } else if (estadoFiltro.contains("7")) {
+    condiciones << "f.pagada = 0 AND f.vencimiento >= CURDATE() AND f.vencimiento <= DATE_ADD(CURDATE(), INTERVAL 7 DAY)";
+  } else if (estadoFiltro.contains("30")) {
+    condiciones << "f.pagada = 0 AND f.vencimiento >= CURDATE() AND f.vencimiento <= DATE_ADD(CURDATE(), INTERVAL 30 DAY)";
+  }
+
+  QString colFecha = (filtrarPor == "vencimiento") ? "f.vencimiento" : "f.fechaFactura";
+  if (!fechaInicio.isEmpty()) {
+    condiciones << QString("%1 >= :fi").arg(colFecha);
+  }
+  if (!fechaFin.isEmpty()) {
+    condiciones << QString("%1 <= :ff").arg(colFecha);
+  }
+  if (!proveedorFiltro.isEmpty()) {
+    condiciones << "(p.nombre LIKE :prov OR f.idProveedor = :provId)";
+  }
+  if (!numFactura.isEmpty()) {
+    condiciones << "f.nFactura LIKE :nfac";
+  }
+  if (tieneImporte) {
+    condiciones << "(ABS(f.total - :imp) < 0.02 OR ABS(f.totalBase - :imp) < 0.02)";
+  }
+
+  QString whereClause = condiciones.isEmpty() ? "" : ("WHERE " + condiciones.join(" AND "));
+
+  auto bindParams = [&](QSqlQuery &q) {
+    if (!fechaInicio.isEmpty())
+      q.bindValue(":fi", fechaInicio);
+    if (!fechaFin.isEmpty())
+      q.bindValue(":ff", fechaFin);
+    if (!proveedorFiltro.isEmpty()) {
+      q.bindValue(":prov", "%" + proveedorFiltro + "%");
+      q.bindValue(":provId", proveedorFiltro.toInt());
+    }
+    if (!numFactura.isEmpty())
+      q.bindValue(":nfac", "%" + numFactura + "%");
+    if (tieneImporte)
+      q.bindValue(":imp", importeFiltro);
+  };
+
+  // 1. Consulta agregada para KPIs totales y desglose por tienda
+  QString sqlAgg = QString(
+      "SELECT %1, "
+      "COUNT(*) AS n_total, COALESCE(SUM(f.total), 0) AS imp_total, "
+      "SUM(CASE WHEN f.pagada = 0 THEN 1 ELSE 0 END) AS n_pend, "
+      "COALESCE(SUM(CASE WHEN f.pagada = 0 THEN f.total ELSE 0 END), 0) AS imp_pend, "
+      "SUM(CASE WHEN f.pagada = 0 AND f.vencimiento < CURDATE() THEN 1 ELSE 0 END) AS n_venc, "
+      "COALESCE(SUM(CASE WHEN f.pagada = 0 AND f.vencimiento < CURDATE() THEN f.total ELSE 0 END), 0) AS imp_venc, "
+      "SUM(CASE WHEN f.pagada = 0 AND f.vencimiento >= CURDATE() AND f.vencimiento <= DATE_ADD(CURDATE(), INTERVAL 7 DAY) THEN 1 ELSE 0 END) AS n_p7, "
+      "COALESCE(SUM(CASE WHEN f.pagada = 0 AND f.vencimiento >= CURDATE() AND f.vencimiento <= DATE_ADD(CURDATE(), INTERVAL 7 DAY) THEN f.total ELSE 0 END), 0) AS imp_p7, "
+      "SUM(CASE WHEN f.pagada = 1 THEN 1 ELSE 0 END) AS n_pag, "
+      "COALESCE(SUM(CASE WHEN f.pagada = 1 THEN f.total ELSE 0 END), 0) AS imp_pag "
+      "FROM %2 f "
+      "LEFT JOIN proveedores p ON f.idProveedor = p.idProveedor "
+      "%3 "
+      "%4 %5")
+      .arg(usarNube ? "f.id_tienda, COALESCE(t.nombre, CONCAT('Tienda ', f.id_tienda)) AS nombre_tienda"
+                    : "0 AS id_tienda, 'Tienda Local' AS nombre_tienda",
+           tabla,
+           usarNube ? "LEFT JOIN tiendas t ON f.id_tienda = t.id" : "",
+           whereClause,
+           usarNube ? "GROUP BY f.id_tienda, t.nombre ORDER BY f.id_tienda" : "");
+
+  QSqlQuery qAgg(db);
+  qAgg.prepare(sqlAgg);
+  bindParams(qAgg);
+
+  int totDocs = 0, totPend = 0, totVenc = 0, totP7 = 0, totPag = 0;
+  double sumDocs = 0.0, sumPend = 0.0, sumVenc = 0.0, sumP7 = 0.0, sumPag = 0.0;
+  QJsonArray resumenTiendas;
+
+  if (qAgg.exec()) {
+    while (qAgg.next()) {
+      int nT = qAgg.value("n_total").toInt();
+      double sT = qAgg.value("imp_total").toDouble();
+      int nP = qAgg.value("n_pend").toInt();
+      double sP = qAgg.value("imp_pend").toDouble();
+      int nV = qAgg.value("n_venc").toInt();
+      double sV = qAgg.value("imp_venc").toDouble();
+      int n7 = qAgg.value("n_p7").toInt();
+      double s7 = qAgg.value("imp_p7").toDouble();
+      int nG = qAgg.value("n_pag").toInt();
+      double sG = qAgg.value("imp_pag").toDouble();
+
+      totDocs += nT; sumDocs += sT;
+      totPend += nP; sumPend += sP;
+      totVenc += nV; sumVenc += sV;
+      totP7 += n7; sumP7 += s7;
+      totPag += nG; sumPag += sG;
+
+      if (usarNube) {
+        QJsonObject rt;
+        rt["tienda"] = qAgg.value("nombre_tienda").toString();
+        rt["total_facturas"] = nT;
+        rt["importe_total"] = QString::number(sT, 'f', 2) + " €";
+        rt["pendientes"] = nP;
+        rt["importe_pendiente"] = QString::number(sP, 'f', 2) + " €";
+        rt["vencidas"] = nV;
+        rt["importe_vencido"] = QString::number(sV, 'f', 2) + " €";
+        resumenTiendas.append(rt);
+      }
+    }
+  } else {
+    qWarning() << "toolConsultarFacturasProveedores Agg Error:" << qAgg.lastError().text();
+    res["error"] = "Error al consultar facturas: " + qAgg.lastError().text();
+    return res;
+  }
+
+  // 2. Consulta detallada de facturas con límite
+  bool ordenarPorVto = estadoFiltro.contains("pendient") || estadoFiltro.contains("vencid") ||
+                       estadoFiltro.contains("7") || estadoFiltro.contains("30") ||
+                       filtrarPor == "vencimiento";
+  QString orderBy = ordenarPorVto ? "ORDER BY f.vencimiento ASC, f.fechaFactura DESC"
+                                  : "ORDER BY f.fechaFactura DESC, f.idProveedor ASC";
+
+  QString sqlDet = QString(
+      "SELECT f.nFactura, DATE_FORMAT(f.fechaFactura, '%Y-%m-%d') AS fecha_str, "
+      "DATE_FORMAT(f.vencimiento, '%Y-%m-%d') AS vto_str, "
+      "DATEDIFF(f.vencimiento, CURDATE()) AS dias_vto, "
+      "f.totalBase, f.totalIva, f.totalRe, f.total, f.pagada, COALESCE(f.notas, '') AS notas, "
+      "COALESCE(p.nombre, CONCAT('Proveedor #', f.idProveedor)) AS proveedor_nombre, "
+      "%1 "
+      "FROM %2 f "
+      "LEFT JOIN proveedores p ON f.idProveedor = p.idProveedor "
+      "%3 %4 %5 LIMIT %6")
+      .arg(usarNube ? "COALESCE(t.nombre, CONCAT('Tienda ', f.id_tienda)) AS tienda_nombre"
+                    : "'Tienda Local' AS tienda_nombre",
+           tabla,
+           usarNube ? "LEFT JOIN tiendas t ON f.id_tienda = t.id" : "",
+           whereClause,
+           orderBy)
+      .arg(limite);
+
+  QSqlQuery qDet(db);
+  qDet.prepare(sqlDet);
+  bindParams(qDet);
+
+  QJsonArray facturasArr;
+  if (qDet.exec()) {
+    while (qDet.next()) {
+      QJsonObject fObj;
+      int pagada = qDet.value("pagada").toInt();
+      int diasVto = qDet.value("dias_vto").toInt();
+
+      QString estadoPago;
+      if (pagada == 1) {
+        estadoPago = "Pagada";
+      } else if (diasVto < 0) {
+        estadoPago = QString("Vencida (hace %1 días)").arg(-diasVto);
+      } else if (diasVto == 0) {
+        estadoPago = "Pendiente (vence hoy)";
+      } else {
+        estadoPago = QString("Pendiente (vence en %1 días)").arg(diasVto);
+      }
+
+      fObj["numero_factura"] = qDet.value("nFactura").toString();
+      fObj["fecha_factura"] = qDet.value("fecha_str").toString();
+      fObj["vencimiento"] = qDet.value("vto_str").toString();
+      fObj["proveedor"] = qDet.value("proveedor_nombre").toString();
+      fObj["tienda"] = qDet.value("tienda_nombre").toString();
+      fObj["base"] = QString::number(qDet.value("totalBase").toDouble(), 'f', 2) + " €";
+      fObj["iva"] = QString::number(qDet.value("totalIva").toDouble(), 'f', 2) + " €";
+      fObj["re"] = QString::number(qDet.value("totalRe").toDouble(), 'f', 2) + " €";
+      fObj["total"] = QString::number(qDet.value("total").toDouble(), 'f', 2) + " €";
+      fObj["pagada"] = (pagada == 1);
+      fObj["estado_pago"] = estadoPago;
+      QString notas = qDet.value("notas").toString().trimmed();
+      if (!notas.isEmpty()) {
+        fObj["notas"] = notas;
+      }
+      facturasArr.append(fObj);
+    }
+  } else {
+    qWarning() << "toolConsultarFacturasProveedores Det Error:" << qDet.lastError().text();
+  }
+
+  res["tipo_resultado"] = "facturas_proveedores";
+  res["origen_datos"] = usarNube ? "nube" : "local";
+  res["filtro_estado"] = estadoFiltro;
+  if (!tiendaFiltro.isEmpty())
+    res["filtro_tienda"] = tiendaFiltro;
+  if (!proveedorFiltro.isEmpty())
+    res["filtro_proveedor"] = proveedorFiltro;
+  if (!numFactura.isEmpty())
+    res["filtro_numero_factura"] = numFactura;
+
+  QJsonObject resumenGlobal;
+  resumenGlobal["total_facturas"] = totDocs;
+  resumenGlobal["importe_total"] = QString::number(sumDocs, 'f', 2) + " €";
+  resumenGlobal["pendientes"] = totPend;
+  resumenGlobal["importe_pendiente"] = QString::number(sumPend, 'f', 2) + " €";
+  resumenGlobal["vencidas"] = totVenc;
+  resumenGlobal["importe_vencido"] = QString::number(sumVenc, 'f', 2) + " €";
+  resumenGlobal["vencen_proximos_7_dias"] = totP7;
+  resumenGlobal["importe_proximos_7_dias"] = QString::number(sumP7, 'f', 2) + " €";
+  resumenGlobal["pagadas"] = totPag;
+  resumenGlobal["importe_pagado"] = QString::number(sumPag, 'f', 2) + " €";
+
+  res["resumen_global"] = resumenGlobal;
+  if (usarNube) {
+    res["resumen_por_tienda"] = resumenTiendas;
+  }
+  res["facturas_mostradas"] = facturasArr.size();
+  res["facturas"] = facturasArr;
 
   return res;
 }
