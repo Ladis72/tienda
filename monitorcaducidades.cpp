@@ -1,4 +1,6 @@
 #include "monitorcaducidades.h"
+#include "configuracion.h"
+#include <QSettings>
 #include <QSqlRecord>
 #include <QUuid>
 #include <QTcpSocket>
@@ -74,17 +76,23 @@ void MonitorCaducidades::ejecutarAnalisis()
     QMap<int, QString> nombresTiendasNube;
     QSqlQuery qConfNube(dbLocal);
     if (qConfNube.exec("SELECT servidor, puerto, baseDatos, usuario, clave, ssl_ca FROM config_nube WHERE id = 1") && qConfNube.next()) {
-        QString host = qConfNube.value(0).toString();
+        QString host = qConfNube.value(0).toString().trimmed();
         int port = qConfNube.value(1).toInt() > 0 ? qConfNube.value(1).toInt() : 3306;
         
         QTcpSocket sockTest;
         sockTest.connectToHost(host, port);
-        bool sockOk = sockTest.waitForConnected(600);
+        bool sockOk = sockTest.waitForConnected(1500);
         if (!sockOk) {
-            sockTest.connectToHost("100.89.11.2", port);
-            if (sockTest.waitForConnected(600)) {
-                host = "100.89.11.2";
-                sockOk = true;
+            // Abortar explícitamente el socket antes de reintentar con el host de respaldo
+            sockTest.abort();
+            QSettings s(Configuracion::rutaIniLectura("Nube/host"), QSettings::IniFormat);
+            QString hostFallback = s.value("Nube/host", "").toString().trimmed();
+            if (!hostFallback.isEmpty() && hostFallback != host) {
+                sockTest.connectToHost(hostFallback, port);
+                if (sockTest.waitForConnected(1500)) {
+                    host = hostFallback;
+                    sockOk = true;
+                }
             }
         }
         sockTest.disconnectFromHost();

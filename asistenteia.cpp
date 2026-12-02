@@ -12970,6 +12970,240 @@ QJsonObject AsistenteIA::toolAuditoriaDescuadresCaja(const QJsonObject &args) {
           } else {
             totalSobrantes += desc;
             arq["tipo_descuadre"] = QString("⚠️ SOBRANTE DE CAJA (+%1 €)")
+                                        .arg(QString::number(desc, 'f', 2));
+          }
+          descuadresPorTienda[tNom] += desc;
+          descuadresPorUsuario[uNom] += desc;
+        } else {
+          arq["tipo_descuadre"] = "✅ Arqueo exacto (Sin descuadre)";
+        }
+
+        arrayArqueos.append(arq);
+      }
+    }
+  }
+
+  if (!consultadoNube) {
+    QStringList conexiones = resolverConexiones(tiendaFiltro);
+    for (const QString &connName : conexiones) {
+      if (!QSqlDatabase::contains(connName) ||
+          !QSqlDatabase::database(connName).isOpen())
+        continue;
+      QSqlDatabase db = QSqlDatabase::database(connName);
+      QString nombreTienda =
+          (connName == "DB" || (conf && connName == conf->getConexionLocal()))
+              ? "Tienda Local"
+              : connName;
+
+      QString sql =
+          "SELECT a.id, DATE_FORMAT(a.fecha, '%Y-%m-%d') AS fecha_fmt, a.hora, "
+          "a.ventasEfectivo, a.ventasTarjeta, a.entradas, a.efectivoReal, "
+          "a.efectivoContado, "
+          "a.descuadre, COALESCE(a.usuario, 'Sin Usuario') AS usuario "
+          "FROM arqueos a WHERE 1=1 ";
+
+      if (!fechaI.isEmpty())
+        sql += "AND a.fecha >= :f1 ";
+      if (!fechaF.isEmpty())
+        sql += "AND a.fecha <= :f2 ";
+      if (soloConDescuadre)
+        sql += "AND (a.descuadre < -0.01 OR a.descuadre > 0.01) ";
+      if (!usuario.isEmpty())
+        sql += "AND LOWER(a.usuario) LIKE :usu ";
+      sql += QString("ORDER BY a.fecha DESC, a.hora DESC LIMIT %1").arg(limite);
+
+      QSqlQuery q(db);
+      q.prepare(sql);
+      if (!fechaI.isEmpty())
+        q.bindValue(":f1", fechaI);
+      if (!fechaF.isEmpty())
+        q.bindValue(":f2", fechaF);
+      if (!usuario.isEmpty())
+        q.bindValue(":usu", "%" + usuario.toLower() + "%");
+
+      if (q.exec()) {
+        while (q.next()) {
+          QJsonObject arq;
+          QString uNom = q.value("usuario").toString();
+          double desc = q.value("descuadre").toDouble();
+
+          arq["id"] = q.value("id").toInt();
+          arq["tienda"] = nombreTienda;
+          arq["fecha"] = q.value("fecha_fmt").toString();
+          arq["hora"] = q.value("hora").toString();
+          arq["usuario"] = uNom;
+          arq["descuadre"] = QString::number(desc, 'f', 2) + " €";
+
+          if (qAbs(desc) >= 0.01) {
+            conteoConDescuadre++;
+            descuadreNetoAcumulado += desc;
+            if (desc < 0)
+              totalFaltantes += qAbs(desc);
+            else
+              totalSobrantes += desc;
+            descuadresPorTienda[nombreTienda] += desc;
+            descuadresPorUsuario[uNom] += desc;
+          }
+
+          arrayArqueos.append(arq);
+        }
+      }
+    }
+  }
+
+  QJsonObject objTiendasDesc;
+  for (auto it = descuadresPorTienda.begin(); it != descuadresPorTienda.end();
+       ++it) {
+    objTiendasDesc[it.key()] = QString::number(it.value(), 'f', 2) + " €";
+  }
+
+  QJsonObject objUsuariosDesc;
+  for (auto it = descuadresPorUsuario.begin(); it != descuadresPorUsuario.end();
+       ++it) {
+    objUsuariosDesc[it.key()] = QString::number(it.value(), 'f', 2) + " €";
+  }
+
+  res["tipo_resultado"] = "auditoria_descuadres_arqueos";
+  res["total_arqueos_revisados"] = arrayArqueos.size();
+  res["total_arqueos_con_descuadre"] = conteoConDescuadre;
+  res["total_faltantes_efectivo"] =
+      QString::number(totalFaltantes, 'f', 2) + " €";
+  res["total_sobrantes_efectivo"] =
+      QString::number(totalSobrantes, 'f', 2) + " €";
+  res["descuadre_neto_global"] =
+      QString::number(descuadreNetoAcumulado, 'f', 2) + " €";
+  res["descuadre_por_tienda"] = objTiendasDesc;
+  res["descuadre_por_cajero"] = objUsuariosDesc;
+  res["arqueos"] = arrayArqueos;
+  return res;
+}
+
+/**
+ * @brief Genera estadísticas agregadas y resumen de compras a proveedores
+ * externos (pedidos_nube / pedidos).
+ */
+QJsonObject
+AsistenteIA::toolResumenComprasProveedores(const QJsonObject &args) {
+  QJsonObject res;
+
+  // Validación de permisos de compras a proveedores o estadísticas
+  if (conf && conf->permisos() && !conf->permisos()->tiene("proveedores") &&
+      !conf->permisos()->tiene("estadisticas")) {
+    res["error"] = "Permiso denegado: El usuario activo no tiene autorización "
+                   "para consultar estadísticas o compras a proveedores.";
+    return res;
+  }
+
+  QString provFiltro = args.value("proveedor").toString().trimmed();
+  QString fechaI = args.value("fecha_inicio").toString().trimmed();
+  if (fechaI.isEmpty())
+    fechaI = args.value("fecha").toString().trimmed();
+  QString fechaF = args.value("fecha_fin").toString().trimmed();
+
+  // Normalizar formato "yyyy-MM" si el modelo solo pasa año y mes
+  static const QRegularExpression regMes("^(\\d{4})-(\\d{2})$");
+  if (regMes.match(fechaI).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaI + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaI = dMes.toString("yyyy-MM-dd");
+      if (fechaF.isEmpty()) {
+        fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                     .toString("yyyy-MM-dd");
+      }
+    }
+  }
+  if (regMes.match(fechaF).hasMatch()) {
+    QDate dMes = QDate::fromString(fechaF + "-01", "yyyy-MM-dd");
+    if (dMes.isValid()) {
+      fechaF = QDate(dMes.year(), dMes.month(), dMes.daysInMonth())
+                   .toString("yyyy-MM-dd");
+    }
+  }
+
+  QString tiendaFiltro = args.value("tienda").toString().trimmed();
+  if (tiendaFiltro.isEmpty())
+    tiendaFiltro = "todas";
+
+  int idTiendaFiltro = resolverIdTiendaFiltro(tiendaFiltro);
+
+  int limite = args.value("limite").toInt(20);
+  if (limite <= 0)
+    limite = 20;
+
+  QSqlDatabase db;
+  bool esNube = false;
+  if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
+      QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen()) {
+    db = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+    esNube = true;
+  } else {
+    db = obtenerBaseDatos();
+  }
+
+  if (!db.isOpen()) {
+    res["error"] = "Base de datos no disponible para resumen de compras.";
+    return res;
+  }
+
+  QJsonArray arrayProveedores;
+  double totalGastadoGlobal = 0.0;
+  int totalPedidosGlobal = 0;
+
+  if (esNube) {
+    QString sql = "SELECT p.idProveedor, COALESCE(pr.nombre, 'Sin Proveedor') "
+                  "AS proveedor_nom, "
+                  "COUNT(p.id_local) AS num_pedidos, "
+                  "SUM(p.nArticulos) AS total_unidades, "
+                  "SUM(p.totalbase) AS base_total, "
+                  "SUM(p.total) AS total_gastado, "
+                  "AVG(p.total) AS ticket_medio "
+                  "FROM pedidos_nube p "
+                  "LEFT JOIN proveedores pr ON p.idProveedor = pr.idProveedor "
+                  "WHERE 1=1 ";
+
+    if (idTiendaFiltro > 0)
+      sql += QString("AND p.id_tienda = %1 ").arg(idTiendaFiltro);
+    if (!provFiltro.isEmpty())
+      sql += "AND (LOWER(pr.nombre) LIKE :prov OR p.idProveedor = :idProv) ";
+    if (!fechaI.isEmpty())
+      sql += "AND p.fechaPedido >= :f1 ";
+    if (!fechaF.isEmpty())
+      sql += "AND p.fechaPedido <= :f2 ";
+    sql += QString("GROUP BY p.idProveedor, pr.nombre ORDER BY total_gastado "
+                   "DESC LIMIT %1")
+               .arg(limite);
+
+    QSqlQuery q(db);
+    q.prepare(sql);
+    if (!provFiltro.isEmpty()) {
+      q.bindValue(":prov", "%" + provFiltro.toLower() + "%");
+      q.bindValue(":idProv", provFiltro.toInt());
+    }
+    if (!fechaI.isEmpty())
+      q.bindValue(":f1", fechaI);
+    if (!fechaF.isEmpty())
+      q.bindValue(":f2", fechaF);
+
+    if (q.exec()) {
+      int pos = 1;
+      while (q.next()) {
+        QJsonObject item;
+        int idProv = q.value("idProveedor").toInt();
+        QString pNom = q.value("proveedor_nom").toString();
+        int nPed = q.value("num_pedidos").toInt();
+        int nArt = q.value("total_unidades").toInt();
+        double tBase = q.value("base_total").toDouble();
+        double tGasto = q.value("total_gastado").toDouble();
+        double tMedio = q.value("ticket_medio").toDouble();
+
+        item["posicion"] = pos++;
+        item["id_proveedor"] = idProv;
+        item["proveedor"] = pNom;
+        item["pedidos_realizados"] = nPed;
+        item["unidades_compradas"] = nArt;
+        item["base_imponible_total"] = QString::number(tBase, 'f', 2) + " €";
+        item["total_gastado_proveedor"] =
+            QString::number(tGasto, 'f', 2) + " €";
         item["pedido_medio"] = QString::number(tMedio, 'f', 2) + " €";
 
         totalGastadoGlobal += tGasto;

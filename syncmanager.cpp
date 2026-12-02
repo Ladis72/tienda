@@ -307,26 +307,20 @@ bool SyncManager::conectarNube() {
   QString host = q.value(0).toString().trimmed();
   int port = q.value(1).toInt() > 0 ? q.value(1).toInt() : 3306;
 
-  // Fallback dinámico: si el host configurado (ej. DDNS) no responde rápido,
-  // buscar la IP configurada en la tabla 'tiendas' (master / Cervantes) o en tienda.ini
+  // Fallback dinámico: si el host configurado en config_nube no responde,
+  // probar el respaldo definido en [Nube]/host de tienda.ini (sin redirigir a IPs de tiendas).
   QTcpSocket sockTest;
   sockTest.connectToHost(host, port);
-  bool socketOk = sockTest.waitForConnected(600);
+  bool socketOk = sockTest.waitForConnected(1500);
   if (!socketOk) {
-    QString ipFallback;
-    QSqlQuery qIp(QSqlDatabase::database(conf->getConexionLocal()));
-    if (qIp.exec("SELECT ip FROM tiendas WHERE (master = 1 OR LOWER(nombre) LIKE '%cervantes%') "
-                 "AND ip IS NOT NULL AND TRIM(ip) <> '' ORDER BY master DESC LIMIT 1") &&
-        qIp.next()) {
-      ipFallback = qIp.value(0).toString().trimmed();
-    }
-    if (ipFallback.isEmpty()) {
-      QSettings s(Configuracion::rutaIniConexion(), QSettings::IniFormat);
-      ipFallback = s.value("Nube/host", "").toString().trimmed();
-    }
+    // Abortar explícitamente el socket antes de reintentar para que Qt no ignore
+    // el segundo connectToHost() si el primer intento quedó en ConnectingState/HostLookupState.
+    sockTest.abort();
+    QSettings s(Configuracion::rutaIniLectura("Nube/host"), QSettings::IniFormat);
+    QString ipFallback = s.value("Nube/host", "").toString().trimmed();
     if (!ipFallback.isEmpty() && ipFallback != host) {
       sockTest.connectToHost(ipFallback, port);
-      if (sockTest.waitForConnected(600)) {
+      if (sockTest.waitForConnected(1500)) {
         host = ipFallback;
         socketOk = true;
       }
@@ -424,18 +418,11 @@ void SyncManager::comprobarConexion() {
     socket.connectToHost(host, port);
     bool ok = socket.waitForConnected(1500);
     if (!ok) {
-      // Fallback dinámico usando la IP de la tienda master en la tabla 'tiendas' o tienda.ini
-      QString ipFallback;
-      QSqlQuery qIp(QSqlDatabase::database(conf->getConexionLocal()));
-      if (qIp.exec("SELECT ip FROM tiendas WHERE (master = 1 OR LOWER(nombre) LIKE '%cervantes%') "
-                   "AND ip IS NOT NULL AND TRIM(ip) <> '' ORDER BY master DESC LIMIT 1") &&
-          qIp.next()) {
-        ipFallback = qIp.value(0).toString().trimmed();
-      }
-      if (ipFallback.isEmpty()) {
-        QSettings s(Configuracion::rutaIniConexion(), QSettings::IniFormat);
-        ipFallback = s.value("Nube/host", "").toString().trimmed();
-      }
+      // Abortar el intento anterior para permitir reconectar sobre el mismo socket
+      socket.abort();
+      // Fallback dinámico únicamente al respaldo [Nube]/host de tienda.ini
+      QSettings s(Configuracion::rutaIniLectura("Nube/host"), QSettings::IniFormat);
+      QString ipFallback = s.value("Nube/host", "").toString().trimmed();
       if (!ipFallback.isEmpty() && ipFallback != host) {
         socket.connectToHost(ipFallback, port);
         ok = socket.waitForConnected(1500);
