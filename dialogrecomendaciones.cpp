@@ -1,4 +1,5 @@
 #include "dialogrecomendaciones.h"
+#include "enlacetabla.h"
 #include "ui_dialogrecomendaciones.h"
 #include <QHeaderView>
 
@@ -20,6 +21,9 @@ DialogRecomendaciones::DialogRecomendaciones(QWidget *parent) :
     ui->tableViewRecomendaciones->setModel(m_modelo);
     ui->tableViewRecomendaciones->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     ui->tableViewRecomendaciones->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
+
+    // Enlace clicable en la descripción del producto (col 1) usando el EAN (col 0)
+    EnlaceTabla::instalar(ui->tableViewRecomendaciones, 1, 0, TipoFichaEnlace::Articulo, this);
 }
 
 DialogRecomendaciones::~DialogRecomendaciones()

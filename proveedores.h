@@ -23,6 +23,7 @@ public:
     explicit Proveedores(QWidget *parent = 0);
     ~Proveedores();
     void aplicarPermisos();
+    void cargarProveedorPorId(const QString &idProveedor);
 
 private slots:
     void on_pushButtonNuevo_clicked();

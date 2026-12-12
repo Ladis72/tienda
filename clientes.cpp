@@ -1,5 +1,6 @@
 #include "clientes.h"
 #include "buscarcliente.h"
+#include "enlacetabla.h"
 #include "ui_clientes.h"
 #include "saneadorglobal.h"
 #include "syncmanager.h"
@@ -56,6 +57,9 @@ void Clientes::inicializarComponentes() {
   proxyProductos->setDynamicSortFilter(false);
   ui->tableViewProductos->setModel(proxyProductos);
   ui->tableViewProductos->setSortingEnabled(true);
+
+  // Enlace clicable a ficha de artículo en el historial de productos del cliente
+  EnlaceTabla::instalar(ui->tableViewProductos, 1, 0, TipoFichaEnlace::Articulo, this);
   listaTickets = new QSqlQueryModel(this);
   ticket = new QSqlQueryModel(this);
   vistaTickets = new QStandardItemModel(this);

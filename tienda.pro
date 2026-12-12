@@ -132,7 +132,8 @@ SOURCES += main.cpp\
     dialognueva_nota.cpp \
     dialogreglasalud.cpp \
     dialoginventario.cpp \
-    dialogsyncimagenes.cpp
+    dialogsyncimagenes.cpp \
+    enlacetabla.cpp
 
 HEADERS  += tienda.h \
     ClickableLabel.h \
@@ -250,7 +251,8 @@ HEADERS  += tienda.h \
     dialognueva_nota.h \
     dialogreglasalud.h \
     dialoginventario.h \
-    dialogsyncimagenes.h
+    dialogsyncimagenes.h \
+    enlacetabla.h
 
 FORMS    += tienda.ui \
     generarvales.ui \

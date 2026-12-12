@@ -1,4 +1,5 @@
 #include "dialogestadisticasmermas.h"
+#include "enlacetabla.h"
 #include "ui_dialogestadisticasmermas.h"
 #include "configuracion.h"
 #include "estadisticas_utils.h"
@@ -31,6 +32,9 @@ DialogEstadisticasMermas::DialogEstadisticasMermas(QWidget *parent)
 
   // Configurar filtros
   inicializarFiltros();
+
+  // Enlace clicable a ficha de artículo en ranking de mermas
+  EnlaceTabla::instalar(ui->tablaRankingMermas, 2, 1, TipoFichaEnlace::Articulo, this);
 }
 
 DialogEstadisticasMermas::~DialogEstadisticasMermas() {

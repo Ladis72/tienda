@@ -1,4 +1,5 @@
 #include "historicotickets.h"
+#include "enlacetabla.h"
 #include <QMessageBox>
 #include <QStandardItemModel>
 #include "formaspago.h"
@@ -17,6 +18,15 @@ HistoricoTickets::HistoricoTickets(QWidget *parent)
     ticket = new QSqlQueryModel(this);
     nTicket = "";
     aplicarPermisos();
+
+    // Enlaces clicables: cliente en tabla de tickets y artículo en líneas del ticket
+    EnlaceTabla::instalar(
+        ui->tableViewTickets,
+        2,
+        TipoFichaEnlace::Cliente,
+        [](const QModelIndex &idx) { return idx.data(Qt::UserRole).toString().trimmed(); },
+        this);
+    EnlaceTabla::instalar(ui->tableViewLineasTicket, 3, 2, TipoFichaEnlace::Articulo, this);
 }
 
 HistoricoTickets::~HistoricoTickets()
@@ -62,8 +72,9 @@ void HistoricoTickets::mostrarTickets()
         QStandardItem *itemUsuario = new QStandardItem(
             base.nombreUsusario(nombreUsusario, conf->getConexionLocal()));
         vistaTickets->setItem(i, 1, itemUsuario);
-        QStandardItem *itemCliente = new QStandardItem(
-            base.nombreCliente(listaTickets->record(i).value(2).toString()));
+        const QString idCliente = listaTickets->record(i).value(2).toString().trimmed();
+        QStandardItem *itemCliente = new QStandardItem(base.nombreCliente(idCliente));
+        itemCliente->setData(idCliente, Qt::UserRole);
         vistaTickets->setItem(i, 2, itemCliente);
 
         // Extraer la fecha ya formateada como yyyy-MM-dd desde el alias fecha_str o fallback a QDate

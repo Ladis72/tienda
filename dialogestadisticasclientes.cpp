@@ -1,4 +1,5 @@
 #include "dialogestadisticasclientes.h"
+#include "enlacetabla.h"
 #include "ui_dialogestadisticasclientes.h"
 #include "clientes.h"
 #include "configuracion.h"
@@ -37,6 +38,11 @@ DialogEstadisticasClientes::DialogEstadisticasClientes(QWidget *parent)
   connect(ui->tablaRankingVIP, &QTableView::doubleClicked, this, &DialogEstadisticasClientes::onTablaDobleClick);
   connect(ui->tablaRecurrencia, &QTableView::doubleClicked, this, &DialogEstadisticasClientes::onTablaDobleClick);
   connect(ui->tablaRiesgoFuga, &QTableView::doubleClicked, this, &DialogEstadisticasClientes::onTablaDobleClick);
+
+  // Enlaces clicables directos sobre el nombre del cliente
+  EnlaceTabla::instalar(ui->tablaRankingVIP, 2, 1, TipoFichaEnlace::Cliente, this);
+  EnlaceTabla::instalar(ui->tablaRecurrencia, 2, 1, TipoFichaEnlace::Cliente, this);
+  EnlaceTabla::instalar(ui->tablaRiesgoFuga, 1, 0, TipoFichaEnlace::Cliente, this);
 }
 
 DialogEstadisticasClientes::~DialogEstadisticasClientes() {

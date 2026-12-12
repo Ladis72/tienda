@@ -19,6 +19,7 @@
 #include "conexion.h"
 #include "dialogcambiarproveedor.h"
 #include "dialogconvertirdocumento.h"
+#include "enlacetabla.h"
 #include "imprimirfacturaproveedor.h"
 #include "syncmanager.h"
 #include "ui_verfacturas.h"
@@ -146,6 +147,18 @@ VerFacturas::VerFacturas(QString docType, QWidget *parent)
     // Llenar la tabla inicialmente con los documentos del último mes
     llenarTabla();
     actualizarTextoBotonPagar();
+
+    // Enlace clicable al proveedor en facturas y albaranes
+    if (tipoDocumento != "tickets" && tipoDocumento != "verifactu_logs") {
+        EnlaceTabla::instalar(
+            ui->tableView,
+            2,
+            TipoFichaEnlace::Proveedor,
+            [](const QModelIndex &idx) {
+                return idx.siblingAtColumn(0).data(RoleIdProveedor).toString().trimmed();
+            },
+            this);
+    }
 
     idFactura = "";
 }

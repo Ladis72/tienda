@@ -1,4 +1,5 @@
 #include "gestorencargosdialog.h"
+#include "enlacetabla.h"
 #include "ui_gestorencargosdialog.h"
 #include "encargosdialog.h"
 #include "imprimirticket.h"
@@ -52,6 +53,20 @@ public:
             opt.palette.setColor(QPalette::WindowText, colorTexto);
         }
 
+        // Resaltar como enlace las columnas de cliente y producto sin perder el color de estado
+        if ((index.column() == 1 || index.column() == 3) && !opt.text.trimmed().isEmpty()) {
+            const TipoFichaEnlace tipo = (index.column() == 1)
+                ? TipoFichaEnlace::Cliente
+                : TipoFichaEnlace::Articulo;
+            const QString idVal = (index.column() == 1)
+                ? opt.text.trimmed()
+                : index.siblingAtColumn(2).data(Qt::DisplayRole).toString().trimmed();
+            if (EnlaceTabla::esIdValido(tipo, idVal)) {
+                opt.font.setUnderline(true);
+                opt.palette.setColor(QPalette::Text, QColor("#1565c0"));
+            }
+        }
+
         QStyledItemDelegate::paint(painter, opt, index);
     }
 };
@@ -80,6 +95,10 @@ GestorEncargosDialog::GestorEncargosDialog(QString autoFilterCliente, QWidget *p
     // Aplicar el delegado de colores
     ui->tableViewEncargos->setItemDelegate(new EncargosDelegate(this));
     ui->tableViewEncargos->setSelectionBehavior(QAbstractItemView::SelectRows);
+
+    // Enlaces clicables a cliente (col 1) y artículo (col 3 usando col 2), manteniendo EncargosDelegate
+    EnlaceTabla::instalar(ui->tableViewEncargos, 1, 1, TipoFichaEnlace::Cliente, this, false);
+    EnlaceTabla::instalar(ui->tableViewEncargos, 3, 2, TipoFichaEnlace::Articulo, this, false);
     
     // Estilo mejorado para el botón de cobrar
     if (ui->btnCobrarTPV) {

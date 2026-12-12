@@ -1,4 +1,5 @@
 #include "dialogestadisticasproductos.h"
+#include "enlacetabla.h"
 #include "ui_dialogestadisticasproductos.h"
 #include "configuracion.h"
 #include "syncmanager.h"
@@ -39,6 +40,11 @@ DialogEstadisticasProductos::DialogEstadisticasProductos(QWidget *parent)
 
   // Cargar combos de tiendas y familias
   inicializarFiltros();
+
+  // Enlaces clicables a ficha de artículo en tablas de productos
+  EnlaceTabla::instalar(ui->tablaTopVendidos, 2, 1, TipoFichaEnlace::Articulo, this);
+  EnlaceTabla::instalar(ui->tablaTopRentables, 2, 1, TipoFichaEnlace::Articulo, this);
+  EnlaceTabla::instalar(ui->tablaBajaRotacion, 1, 0, TipoFichaEnlace::Articulo, this);
 }
 
 DialogEstadisticasProductos::~DialogEstadisticasProductos() {

@@ -1,4 +1,5 @@
 #include "proveedores.h"
+#include "enlacetabla.h"
 #include "ui_proveedores.h"
 #include "saneadorglobal.h"
 #include <QMessageBox>
@@ -97,6 +98,23 @@ Proveedores::Proveedores(QWidget *parent)
   }
   refrescarBotones(mapper.currentIndex());
   aplicarPermisos();
+
+  // Enlace clicable a ficha de artículo en la pestaña de ventas del proveedor
+  EnlaceTabla::instalar(ui->tableViewVentas, 1, 0, TipoFichaEnlace::Articulo, this);
+}
+
+void Proveedores::cargarProveedorPorId(const QString &idProveedor) {
+  const QString idLimpio = idProveedor.trimmed();
+  if (idLimpio.isEmpty() || !modeloTabla) {
+    return;
+  }
+  for (int i = 0; i < modeloTabla->rowCount(); ++i) {
+    if (modeloTabla->record(i).value(0).toString().trimmed() == idLimpio) {
+      mapper.setCurrentIndex(i);
+      refrescarBotones(i);
+      break;
+    }
+  }
 }
 
 /**

@@ -1,4 +1,5 @@
 #include "prepararpedidos.h"
+#include "enlacetabla.h"
 #include "ui_prepararpedidos.h"
 #include "syncmanager.h"
 #include "configuracion.h"
@@ -783,6 +784,20 @@ void PrepararPedidos::rellenarTablaPrincipal()
         ui->tableWidgetPrincipal->clearSelection();
         mostrarDetalleArticulo("", "");
     }
+
+    // Configurar enlace clicable en la columna de descripción según la agrupación actual
+    EnlaceTabla::limpiar(ui->tableWidgetPrincipal);
+    const int colCod = (modoAgrupacion == 0) ? 0 : 1;
+    const int colDesc = (modoAgrupacion == 0) ? 1 : 2;
+    EnlaceTabla::instalar(
+        ui->tableWidgetPrincipal,
+        colDesc,
+        TipoFichaEnlace::Articulo,
+        [colCod](const QModelIndex &idx) {
+            const QString cod = idx.siblingAtColumn(colCod).data(Qt::DisplayRole).toString().trimmed();
+            return (cod == QLatin1String("PROVEEDOR")) ? QString() : cod;
+        },
+        this);
 }
 
 /**

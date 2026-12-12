@@ -16,7 +16,10 @@
 #include "dialogfotosmasivo.h"
 #include "dialogbuscarfotointernet.h"
 #include "dialogcambiarproveedor.h"
+#include "syncmanager.h"
 #include <QAction>
+#include <QBrush>
+#include <QColor>
 #include <QDate>
 #include <QDir>
 #include <QFile>
@@ -24,8 +27,10 @@
 #include <QFileInfo>
 #include <QInputDialog>
 #include <QList>
+#include <QMap>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QSet>
 #include <QTextCharFormat>
 #include <QTextCursor>
 #include <QToolBar>
@@ -648,44 +653,110 @@ void Articulos::llenarComboFormatos() {
   } while (consulta.next());
 }
 
-#include "syncmanager.h"
-
 void Articulos::llenarStockRemoto(QString ean) {
-  // El encabezado ya se pone en refrescarBotones, aquí solo añadimos filas de cada tienda remota
-  for (int i = 0; i < listaConexionesRemotas.length(); i++) {
-    QString conn = listaConexionesRemotas.at(i);
+  const QString eanLimpio = ean.trimmed();
+  if (eanLimpio.isEmpty()) {
+    return;
+  }
 
-    // Verificar que la conexión esté abierta
-    if (!QSqlDatabase::database(conn).isOpen()) {
+  // Obtener identificador y nombre de la tienda local para evitar duplicarla
+  // y poder resolver idTienda al abrir comprasVentasRemoto.
+  const QString connLocal = conf ? conf->getConexionLocal() : QString("DB");
+  int idTiendaLocal = conf ? conf->getIdTienda() : 0;
+  QString nombreTiendaLocal = base.nombreConexionLocal().trimmed();
+  QMap<QString, int> idPorNombreTienda;
+
+  if (QSqlDatabase::contains(connLocal) &&
+      QSqlDatabase::database(connLocal, false).isOpen()) {
+    QSqlQuery qTiendasLocal(QSqlDatabase::database(connLocal, false));
+    if (qTiendasLocal.exec("SELECT id, nombre, local FROM tiendas")) {
+      while (qTiendasLocal.next()) {
+        const int idT = qTiendasLocal.value("id").toInt();
+        const QString nomT = qTiendasLocal.value("nombre").toString().trimmed();
+        const bool esLocal = (qTiendasLocal.value("local").toInt() == 1);
+        if (!nomT.isEmpty()) {
+          idPorNombreTienda.insert(nomT.toLower(), idT);
+        }
+        if (esLocal) {
+          if (idTiendaLocal <= 0) {
+            idTiendaLocal = idT;
+          }
+          if (nombreTiendaLocal.isEmpty()) {
+            nombreTiendaLocal = nomT;
+          }
+        }
+      }
+    }
+  }
+
+  // Refrescar la lista de conexiones directas activas en este momento
+  if (conf) {
+    listaConexionesRemotas = conf->getNombreConexionesActivas();
+  }
+
+  // Registro de tiendas ya mostradas (nombre en minúsculas) para no duplicarlas
+  // entre la fase directa y el fallback de la Nube.
+  QSet<QString> tiendasAgregadas;
+
+  // ── FASE 1: Tiendas con conexión directa online ───────────────────────────
+  for (int i = 0; i < listaConexionesRemotas.length(); i++) {
+    const QString conn = listaConexionesRemotas.at(i).trimmed();
+    const QString claveNombre = conn.toLower();
+
+    if (conn.isEmpty() ||
+        conn.compare(connLocal, Qt::CaseInsensitive) == 0 ||
+        (!nombreTiendaLocal.isEmpty() &&
+         conn.compare(nombreTiendaLocal, Qt::CaseInsensitive) == 0) ||
+        tiendasAgregadas.contains(claveNombre)) {
+      continue;
+    }
+
+    // open=false evita bloqueos intentando reconectar un equipo desconectado
+    if (!QSqlDatabase::contains(conn) ||
+        !QSqlDatabase::database(conn, false).isOpen()) {
       qDebug() << "Saltando conexión remota no abierta:" << conn;
       continue;
     }
 
+    QString stockStr = base.sumarStockArticulo(eanLimpio, conn);
+    if (stockStr == "Desconocido") {
+      // Si la consulta falló en caliente, dejamos que la Fase 2 la resuelva vía Nube
+      qDebug() << "Conexión remota caída al consultar stock, se intentará vía Nube:" << conn;
+      continue;
+    }
+    if (stockStr.isEmpty()) {
+      stockStr = "0";
+    }
+
+    QSqlDatabase dbRem = QSqlDatabase::database(conn, false);
+
     QTreeWidgetItem *item = new QTreeWidgetItem(ui->treeWidgetStockTiendas);
     item->setText(0, conn);
-    item->setText(1, base.sumarStockArticulo(ean, conn));
+    item->setData(0, Qt::UserRole, idPorNombreTienda.value(claveNombre, 0));
+    item->setData(0, Qt::UserRole + 1, conn);
+    item->setText(1, stockStr);
 
     // Calcular pendientes remotos en las tablas temporales de la tienda remota
     // rE: Entradas de género temporales pendientes
     // rS: Salidas de género temporales pendientes
     // rP: Pedidos preparados temporales sin aceptar
     double rE = 0, rS = 0, rP = 0;
-    QSqlQuery qRE(QSqlDatabase::database(conn));
+    QSqlQuery qRE(dbRem);
     qRE.prepare("SELECT sum(cantidad) FROM entradaGenero_tmp WHERE cod = ?");
-    qRE.bindValue(0, ean);
+    qRE.bindValue(0, eanLimpio);
     if (qRE.exec() && qRE.next())
       rE = qRE.value(0).toDouble();
 
-    QSqlQuery qRS(QSqlDatabase::database(conn));
+    QSqlQuery qRS(dbRem);
     qRS.prepare("SELECT sum(cantidad) FROM salidaGenero_tmp WHERE cod = ?");
-    qRS.bindValue(0, ean);
+    qRS.bindValue(0, eanLimpio);
     if (qRS.exec() && qRS.next())
       rS = qRS.value(0).toDouble();
 
-    QSqlQuery qRP(QSqlDatabase::database(conn));
+    QSqlQuery qRP(dbRem);
     qRP.prepare("SELECT sum(cantidad + bonificacion) FROM lineaspedido_tmp "
                 "WHERE cod = ?");
-    qRP.bindValue(0, ean);
+    qRP.bindValue(0, eanLimpio);
     if (qRP.exec() && qRP.next())
       rP = qRP.value(0).toDouble();
 
@@ -699,7 +770,7 @@ void Articulos::llenarStockRemoto(QString ean) {
     item->setText(2, pList.join("|"));
 
     // Desglose de lotes de la tienda remota
-    QSqlQuery lotes = base.lotesProducto(ean, conn);
+    QSqlQuery lotes = base.lotesProducto(eanLimpio, conn);
     while (lotes.next()) {
       double cVal = lotes.record().value("cantidad").toDouble();
       if (cVal == 0) continue; // Evitar mostrar registros huérfanos con cantidad 0
@@ -710,6 +781,104 @@ void Articulos::llenarStockRemoto(QString ean) {
       if (!L.isEmpty())
         lote->setText(0, lote->text(0) + " (Lote: " + L + ")");
     }
+
+    tiendasAgregadas.insert(claveNombre);
+  }
+
+  // ── FASE 2: Tiendas offline obtenidas desde la Nube ───────────────────────
+  const bool nubeDisponible =
+      QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
+      QSqlDatabase::database(SyncManager::CONEXION_NUBE, false).isOpen();
+  if (!nubeDisponible) {
+    return;
+  }
+
+  QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE, false);
+  QSqlQuery qTiendasNube(dbNube);
+  qTiendasNube.prepare("SELECT id, nombre FROM tiendas WHERE id != ? ORDER BY nombre ASC");
+  qTiendasNube.bindValue(0, idTiendaLocal);
+  if (!qTiendasNube.exec()) {
+    qWarning() << "Articulos::llenarStockRemoto error listando tiendas en Nube:"
+               << qTiendasNube.lastError().text();
+    return;
+  }
+
+  // Marcado visual suave acorde al tema claro global para distinguir datos de la Nube
+  const QBrush fondoNube(QColor("#e3f2fd"));
+  const QBrush textoNube(QColor("#1565c0"));
+  const QString tooltipNube =
+      tr("Datos obtenidos desde la Nube (ordenador remoto desconectado). "
+         "Los pendientes temporales (E/S/P) requieren conexión directa.");
+
+  while (qTiendasNube.next()) {
+    const int idTienda = qTiendasNube.value("id").toInt();
+    const QString nombreTienda = qTiendasNube.value("nombre").toString().trimmed();
+    const QString claveNombre = nombreTienda.toLower();
+
+    if (claveNombre.isEmpty() || tiendasAgregadas.contains(claveNombre) ||
+        (!nombreTiendaLocal.isEmpty() &&
+         claveNombre == nombreTiendaLocal.toLower())) {
+      continue;
+    }
+
+    // Consultar stock agregado de la tienda en stock_tiendas_nube
+    double stockNube = 0.0;
+    QSqlQuery qStockNube(dbNube);
+    qStockNube.prepare("SELECT COALESCE(SUM(cantidad), 0) FROM stock_tiendas_nube "
+                       "WHERE id_tienda = ? AND cod = ?");
+    qStockNube.bindValue(0, idTienda);
+    qStockNube.bindValue(1, eanLimpio);
+    if (qStockNube.exec() && qStockNube.next()) {
+      stockNube = qStockNube.value(0).toDouble();
+    }
+
+    QTreeWidgetItem *item = new QTreeWidgetItem(ui->treeWidgetStockTiendas);
+    item->setText(0, nombreTienda + " (Nube)");
+    item->setData(0, Qt::UserRole, idTienda);
+    item->setData(0, Qt::UserRole + 1, nombreTienda);
+    item->setText(1, QString::number(stockNube));
+    item->setText(2, "Nube");
+    for (int col = 0; col < 3; ++col) {
+      item->setBackground(col, fondoNube);
+      item->setForeground(col, textoNube);
+      item->setToolTip(col, tooltipNube);
+    }
+
+    // Consultar desglose de lotes en stock_tiendas_nube (formato "yyyy-MM-dd")
+    QSqlQuery qLotesNube(dbNube);
+    qLotesNube.prepare("SELECT COALESCE(lote, '') AS lote, "
+                       "DATE_FORMAT(fecha, '%Y-%m-%d') AS fecha, "
+                       "SUM(cantidad) AS cantidad "
+                       "FROM stock_tiendas_nube "
+                       "WHERE id_tienda = ? AND cod = ? AND cantidad != 0 "
+                       "GROUP BY COALESCE(lote, ''), fecha "
+                       "HAVING SUM(cantidad) != 0 "
+                       "ORDER BY fecha ASC");
+    qLotesNube.bindValue(0, idTienda);
+    qLotesNube.bindValue(1, eanLimpio);
+    if (qLotesNube.exec()) {
+      while (qLotesNube.next()) {
+        const double cVal = qLotesNube.value("cantidad").toDouble();
+        if (cVal == 0) {
+          continue;
+        }
+        QTreeWidgetItem *loteItem = new QTreeWidgetItem(item);
+        QString textoFecha = qLotesNube.value("fecha").toString();
+        const QString loteStr = qLotesNube.value("lote").toString().trimmed();
+        if (!loteStr.isEmpty()) {
+          textoFecha += " (Lote: " + loteStr + ")";
+        }
+        loteItem->setText(0, textoFecha);
+        loteItem->setText(1, QString::number(cVal));
+        for (int col = 0; col < 3; ++col) {
+          loteItem->setBackground(col, fondoNube);
+          loteItem->setForeground(col, textoNube);
+          loteItem->setToolTip(col, tooltipNube);
+        }
+      }
+    }
+
+    tiendasAgregadas.insert(claveNombre);
   }
 }
 
@@ -1778,17 +1947,24 @@ void Articulos::on_checkBoxRemoto_stateChanged(int arg1) {
 void Articulos::on_treeWidgetStockTiendas_itemDoubleClicked(
     QTreeWidgetItem *item, int column) {
   Q_UNUSED(column);
-  QString baseDatosRemota;
-  int idTienda = 0;
-  if (!item->parent()) {
-    baseDatosRemota = item->text(0);
-    idTienda = item->data(0, Qt::UserRole).toInt();
-  } else {
-    baseDatosRemota = item->parent()->text(0);
-    idTienda = item->parent()->data(0, Qt::UserRole).toInt();
+  if (!item) {
+    return;
   }
+
+  QTreeWidgetItem *raiz = item->parent() ? item->parent() : item;
+  const int idTienda = raiz->data(0, Qt::UserRole).toInt();
+  QString baseDatosRemota = raiz->data(0, Qt::UserRole + 1).toString();
+  if (baseDatosRemota.isEmpty()) {
+    baseDatosRemota = raiz->text(0);
+  }
+
+  // open=false para evitar bloqueos si la tienda fue cargada desde la Nube
+  QSqlDatabase dbRemota = QSqlDatabase::contains(baseDatosRemota)
+                              ? QSqlDatabase::database(baseDatosRemota, false)
+                              : QSqlDatabase();
+
   comprasVentasRemoto *cvrWidget = new comprasVentasRemoto(
-      QSqlDatabase::database(baseDatosRemota), ui->lineEditCod->text(), idTienda, baseDatosRemota);
+      dbRemota, ui->lineEditCod->text(), idTienda, baseDatosRemota);
   cvrWidget->setAttribute(Qt::WA_DeleteOnClose);
   cvrWidget->show();
 }

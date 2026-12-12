@@ -3893,9 +3893,10 @@ QSqlQuery baseDatos::estadisticasVentaProductos(QString nPrimerTicket,
 QSqlQuery baseDatos::listadoVentaArticulos(QString inicio, QString final,
                                            QString nombreDB) {
   QSqlQuery consulta(QSqlDatabase::database(nombreDB));
-  consulta.prepare("SELECT descripcion , sum(cantidad) FROM lineasticket WHERE "
+  consulta.prepare("SELECT cod AS Código, descripcion AS Producto, SUM(cantidad) AS Cantidad "
+                   "FROM lineasticket WHERE "
                    "concat_ws('/',fecha,hora) >= ? "
-                   "AND concat_ws('/',fecha,hora) <= ? group by cod asc");
+                   "AND concat_ws('/',fecha,hora) <= ? GROUP BY cod ORDER BY cod ASC");
   consulta.bindValue(0, inicio);
   consulta.bindValue(1, final);
   consulta.exec();

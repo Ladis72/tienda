@@ -1,4 +1,5 @@
 #include "dialoginventario.h"
+#include "enlacetabla.h"
 #include "ui_dialoginventario.h"
 #include "configuracion.h"
 #include "stock.h"
@@ -38,6 +39,10 @@ DialogInventario::DialogInventario(const InfoOrigenEstadisticas &origenInicial, 
   // Fecha del reporte de inventario
   ui->lblFechaInventario->setText("Generado: " + QDate::currentDate().toString("yyyy-MM-dd") +
                                   " " + QTime::currentTime().toString("hh:mm"));
+
+  // Enlaces clicables a ficha de artículo en pestañas de artículos y lotes
+  EnlaceTabla::instalar(ui->tablaArticulos, 1, 0, TipoFichaEnlace::Articulo, this);
+  EnlaceTabla::instalar(ui->tablaLotes, 1, 0, TipoFichaEnlace::Articulo, this);
 }
 
 /**

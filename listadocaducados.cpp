@@ -1,4 +1,5 @@
 #include "listadocaducados.h"
+#include "enlacetabla.h"
 #include <QProcess>
 #include "qprinter.h"
 #include "qtextdocument.h"
@@ -24,6 +25,9 @@ ListadoCaducados::ListadoCaducados(QWidget *parent)
 
     ui->tableView->setModel(proxyModel);
     ui->tableView->setSortingEnabled(true);
+
+    // Enlace clicable en la columna del producto (col 3) usando el EAN (col 1)
+    EnlaceTabla::instalar(ui->tableView, 3, 1, TipoFichaEnlace::Articulo, this);
     
     llenarTabla(desde, hasta);
     ui->dateEditHasta->setDate(fechaActual);

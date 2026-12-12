@@ -1,4 +1,5 @@
 #include "dialogestadisticasstockmuerto.h"
+#include "enlacetabla.h"
 #include "ui_dialogestadisticasstockmuerto.h"
 #include "configuracion.h"
 #include "syncmanager.h"
@@ -26,6 +27,11 @@ DialogEstadisticasStockMuerto::DialogEstadisticasStockMuerto(QWidget *parent)
 
   // Configurar filtros y desplegables
   inicializarFiltros();
+
+  // Enlaces clicables a ficha de artículo en tablas de stock muerto
+  EnlaceTabla::instalar(ui->tablaStockMuerto, 2, 1, TipoFichaEnlace::Articulo, this);
+  EnlaceTabla::instalar(ui->tablaNuncaVendidos, 2, 1, TipoFichaEnlace::Articulo, this);
+  EnlaceTabla::instalar(ui->tablaLiquidacion, 1, 0, TipoFichaEnlace::Articulo, this);
 }
 
 DialogEstadisticasStockMuerto::~DialogEstadisticasStockMuerto() {

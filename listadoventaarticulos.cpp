@@ -1,4 +1,5 @@
 #include "listadoventaarticulos.h"
+#include "enlacetabla.h"
 #include <QSortFilterProxyModel>
 #include "ui_listadoventaarticulos.h"
 
@@ -11,6 +12,9 @@ ListadoVentaArticulos::ListadoVentaArticulos(QWidget *parent)
     ui->dateTimeEditDesde->setTime(QTime(0, 0));
     ui->dateTimeEditHasta->setDate(QDate::currentDate());
     ui->dateTimeEditHasta->setTime(QTime(23, 59));
+
+    // Enlace clicable en la columna del producto (col 1) usando el código (col 0)
+    EnlaceTabla::instalar(ui->tableView, 1, 0, TipoFichaEnlace::Articulo, this);
 }
 
 ListadoVentaArticulos::~ListadoVentaArticulos()
