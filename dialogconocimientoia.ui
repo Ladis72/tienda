@@ -147,6 +147,16 @@
          </widget>
         </item>
         <item>
+         <widget class="QPushButton" name="pushButtonForzarIndice">
+          <property name="toolTip">
+           <string>Vacía todos los embeddings actuales y recalcula el índice completo desde cero</string>
+          </property>
+          <property name="text">
+           <string>🔄 Forzar Regeneración</string>
+          </property>
+         </widget>
+        </item>
+        <item>
          <widget class="QLabel" name="labelEstadoIndice">
           <property name="text">
            <string>Índice semántico: Comprobando...</string>

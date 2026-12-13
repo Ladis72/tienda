@@ -1,5 +1,6 @@
 #include "totalizar.h"
 #include "ui_totalizar.h"
+#include <cmath>
 
 totalizar::totalizar(QString datos, double vale, QWidget *parent)
     : QDialog(parent)
@@ -60,21 +61,33 @@ void totalizar::on_pushButtonTicket_clicked()
 
 void totalizar::on_lineEditDescuento_textChanged(const QString &arg1)
 {
-    total = ui->lineEditImporte->text().toDouble() * (100 - arg1.toDouble()) / 100;
+    double dto = qBound(0.0, arg1.toDouble(), 100.0);
+    double importeBase = ui->lineEditImporte->text().toDouble();
+    total = std::round(importeBase * (100.0 - dto)) / 100.0;
     if (ui->checkBoxVale->isChecked()) {
-        total -= cantVale;
+        total = std::round((total - cantVale) * 100.0) / 100.0;
+        if (importeBase >= 0.0 && total < 0.0) {
+            total = 0.0;
+        }
         valeUsado = true;
     }
-    ui->lineEditTotal->setText(QString::number(total));
-    descuento = ui->lineEditDescuento->text().toDouble();
+    ui->lineEditTotal->setText(QString::number(total, 'f', 2));
+    descuento = dto;
     emit on_lineEditEntrega_textChanged(ui->lineEditEntrega->text());
 }
 
 void totalizar::on_lineEditEntrega_textChanged(const QString &arg1)
 {
-    double vuelta = arg1.toDouble() - ui->lineEditTotal->text().toDouble();
-    ui->lineEditCambio->setText(QString::number(vuelta));
-    entrega = ui->lineEditEntrega->text().toDouble();
+    if (arg1.trimmed().isEmpty()) {
+        entrega = 0.0;
+        cambio = 0.0;
+        ui->lineEditCambio->clear();
+        return;
+    }
+    double ent = arg1.toDouble();
+    double vuelta = std::round((ent - ui->lineEditTotal->text().toDouble()) * 100.0) / 100.0;
+    ui->lineEditCambio->setText(QString::number(vuelta, 'f', 2));
+    entrega = ent;
     cambio = vuelta;
 }
 
@@ -142,18 +155,19 @@ void totalizar::on_pushButtonFactura_clicked()
 
 void totalizar::on_checkBoxVale_stateChanged(int arg1)
 {
+    double importeBase = ui->lineEditImporte->text().toDouble();
+    double dto = qBound(0.0, ui->lineEditDescuento->text().toDouble(), 100.0);
+    total = std::round(importeBase * (100.0 - dto)) / 100.0;
     if (arg1 > 0) {
-        total = ui->lineEditImporte->text().toDouble()
-                    * (100 - ui->lineEditDescuento->text().toDouble()) / 100
-                - cantVale;
-        ui->lineEditTotal->setText(QString::number(total));
+        total = std::round((total - cantVale) * 100.0) / 100.0;
+        if (importeBase >= 0.0 && total < 0.0) {
+            total = 0.0;
+        }
         valeUsado = true;
     } else {
-        total = ui->lineEditImporte->text().toDouble()
-                * (100 - ui->lineEditDescuento->text().toDouble()) / 100;
-        ui->lineEditTotal->setText(QString::number(total));
         valeUsado = false;
     }
+    ui->lineEditTotal->setText(QString::number(total, 'f', 2));
     emit on_lineEditEntrega_textChanged(ui->lineEditEntrega->text());
     qDebug() << arg1;
 }

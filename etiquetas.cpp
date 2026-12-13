@@ -71,11 +71,23 @@ void Etiquetas::on_pushButtonImprimir_clicked() {
 }
 
 void Etiquetas::on_lineEditCod_returnPressed() {
-  if (base->existeDatoEnTabla(QSqlDatabase::database(conf->getConexionLocal()), "articulos", "cod",
-                              ui->lineEditCod->text())) {
-    base->insertarEtiqueta(conf->getConexionLocal(), ui->lineEditCod->text());
-    llenarModelo();
+  QString cod = ui->lineEditCod->text().trimmed();
+  if (cod.isEmpty()) {
+    return;
   }
+
+  if (!base->existeDatoEnTabla(QSqlDatabase::database(conf->getConexionLocal()), "articulos", "cod", cod)) {
+    // Resolver código auxiliar al código principal antes de añadir la etiqueta
+    const QString codPrincipal = base->codigoDesdeAux(conf->getConexionLocal(), cod);
+    if (codPrincipal.isEmpty() ||
+        !base->existeDatoEnTabla(QSqlDatabase::database(conf->getConexionLocal()), "articulos", "cod", codPrincipal)) {
+      return;
+    }
+    cod = codPrincipal;
+  }
+
+  base->insertarEtiqueta(conf->getConexionLocal(), cod);
+  llenarModelo();
 }
 
 void Etiquetas::llenarModelo() {

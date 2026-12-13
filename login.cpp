@@ -1,5 +1,6 @@
 #include "login.h"
 #include "ui_login.h"
+#include "ui_dialogautorizacionadmin.h"
 #include "hashutil.h"
 #include <QMessageBox>
 #include "conexion.h"
@@ -220,30 +221,12 @@ void Login::on_pushButton_clicked()
  */
 static bool solicitarAutorizacionAdmin(QWidget *parent) {
     QDialog dialog(parent);
-    dialog.setWindowTitle(QDialog::tr("Autorización de Administrador"));
-    dialog.setMinimumWidth(320);
-
-    QFormLayout form(&dialog);
-    form.addRow(new QLabel(QDialog::tr("Se requiere autorización de un administrador local\npara cambiar la base de datos de trabajo.")));
-
-    QLineEdit *userEdit = new QLineEdit(&dialog);
-    userEdit->setPlaceholderText(QDialog::tr("Usuario Administrador"));
-    form.addRow(QDialog::tr("Usuario:"), userEdit);
-
-    QLineEdit *passEdit = new QLineEdit(&dialog);
-    passEdit->setEchoMode(QLineEdit::Password);
-    passEdit->setPlaceholderText(QDialog::tr("Contraseña"));
-    form.addRow(QDialog::tr("Contraseña:"), passEdit);
-
-    QDialogButtonBox buttonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal, &dialog);
-    form.addRow(&buttonBox);
-
-    QObject::connect(&buttonBox, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    QObject::connect(&buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    Ui::DialogAutorizacionAdmin uiAuth;
+    uiAuth.setupUi(&dialog);
 
     while (dialog.exec() == QDialog::Accepted) {
-        QString user = userEdit->text().trimmed();
-        QString pass = passEdit->text();
+        QString user = uiAuth.lineEditUsuario->text().trimmed();
+        QString pass = uiAuth.lineEditPassword->text();
 
         if (user.isEmpty() || pass.isEmpty()) {
             QMessageBox::warning(&dialog, QDialog::tr("Datos incompletos"),

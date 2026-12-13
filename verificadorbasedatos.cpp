@@ -458,6 +458,10 @@ void VerificadorBaseDatos::on_pushButtonCorregir_clicked()
         return;
     }
 
+    bool ejecutarCharsetDdl = false;
+    QString tituloCharsetDdl;
+    int totalCharsetDdl = 0;
+
     db.transaction();
     bool todoOk = true;
     QString errorMsg;
@@ -529,24 +533,13 @@ void VerificadorBaseDatos::on_pushButtonCorregir_clicked()
                 continue;
             }
 
-            // Caso especial: Conversión de codificación de tablas (DDL)
+            // Caso especial: Conversión de codificación de tablas (DDL).
+            // Se difiere a después del commit() porque ALTER TABLE provoca un
+            // COMMIT implícito en MariaDB y rompería la atomicidad del resto.
             if (c.id == "tablas_charset_obsoleto") {
-                QSqlQuery q(db);
-                q.exec("SET FOREIGN_KEY_CHECKS=0;");
-
-                QSqlQuery qTablas(db);
-                if (qTablas.exec("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' AND TABLE_COLLATION IS NOT NULL AND TABLE_COLLATION NOT LIKE 'utf8mb4%';")) {
-                    while (qTablas.next()) {
-                        QString tbl = qTablas.value(0).toString();
-                        QSqlQuery qAlter(db);
-                        QString alterSql = QString("ALTER TABLE `%1` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;").arg(tbl);
-                        if (!qAlter.exec(alterSql)) {
-                            qDebug() << "Warning al convertir tabla" << tbl << ":" << qAlter.lastError().text();
-                        }
-                    }
-                }
-                q.exec("SET FOREIGN_KEY_CHECKS=1;");
-                correccionesRealizadas.append(QString("%1 (%2 tablas)").arg(c.titulo).arg(c.totalErrores));
+                ejecutarCharsetDdl = true;
+                tituloCharsetDdl = c.titulo;
+                totalCharsetDdl = c.totalErrores;
                 continue;
             }
 
@@ -571,6 +564,25 @@ void VerificadorBaseDatos::on_pushButtonCorregir_clicked()
 
     if (todoOk) {
         db.commit();
+
+        // Ejecutar DDL de conversión de charset fuera de la transacción DML
+        if (ejecutarCharsetDdl) {
+            QSqlQuery q(db);
+            q.exec("SET FOREIGN_KEY_CHECKS=0;");
+            QSqlQuery qTablas(db);
+            if (qTablas.exec("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' AND TABLE_COLLATION IS NOT NULL AND TABLE_COLLATION NOT LIKE 'utf8mb4%';")) {
+                while (qTablas.next()) {
+                    QString tbl = qTablas.value(0).toString();
+                    QSqlQuery qAlter(db);
+                    QString alterSql = QString("ALTER TABLE `%1` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;").arg(tbl);
+                    if (!qAlter.exec(alterSql)) {
+                        qDebug() << "Warning al convertir tabla" << tbl << ":" << qAlter.lastError().text();
+                    }
+                }
+            }
+            q.exec("SET FOREIGN_KEY_CHECKS=1;");
+            correccionesRealizadas.append(QString("%1 (%2 tablas)").arg(tituloCharsetDdl).arg(totalCharsetDdl));
+        }
 
         // Registrar las correcciones en el log de auditoría local tras confirmar la transacción
         for (const QString &corr : correccionesRealizadas) {

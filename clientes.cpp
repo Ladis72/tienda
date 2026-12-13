@@ -27,7 +27,12 @@ Clientes::Clientes(QWidget *parent, QString codigo)
   // sin cargar primero el cliente 0 ("Cliente Contado") innecesariamente.
   int idxEncontrado = -1;
   if (!codigo.isEmpty() && modeloTabla) {
-    for (int i = 0; i < modeloTabla->rowCount(); ++i) {
+    for (int i = 0;; ++i) {
+      if (i >= modeloTabla->rowCount()) {
+        if (!modeloTabla->canFetchMore()) break;
+        modeloTabla->fetchMore();
+        if (i >= modeloTabla->rowCount()) break;
+      }
       if (modeloTabla->record(i).value("idCliente").toString() == codigo) {
         idxEncontrado = i;
         break;
@@ -190,7 +195,7 @@ QStringList Clientes::recogerDatosFormulario() {
   listaDatosFormulario.append(ui->lineEditTlfn2->text());
   listaDatosFormulario.append(ui->lineEditMail->text());
   listaDatosFormulario.append(ui->lineEditDescuento->text());
-  listaDatosFormulario.append(ui->dateEdit->text());
+  listaDatosFormulario.append(ui->dateEdit->date().toString("yyyy-MM-dd"));
   listaDatosFormulario.append(ui->plainTextEdit->toPlainText());
 
   return listaDatosFormulario;
@@ -753,15 +758,21 @@ void Clientes::cargarTicketsPorRango(const QString &rangoMapeado) {
                    "TIME_FORMAT(hora, '%H:%i:%s') AS hora_str, descuento, total, fpago, cobrado, entrega, cambio";
 
     if (mostrarVentasB) {
+      QString filtroRangoA = rangoMapeado.isEmpty()
+                                 ? QString()
+                                 : QString(" AND DATE_FORMAT(fecha, '%1') = :rangoA").arg(fmtPeriodoSql);
+      QString filtroRangoB = rangoMapeado.isEmpty()
+                                 ? QString()
+                                 : QString(" AND DATE_FORMAT(fecha, '%1') = :rangoB").arg(fmtPeriodoSql);
       QString sql = QString(
           "SELECT * FROM ("
           "  SELECT %1, 'A' AS tipo_sector FROM tickets "
           "  WHERE cliente = :clienteA AND fecha BETWEEN :desdeA AND :hastaA %2 "
           "  UNION ALL "
           "  SELECT %1, 'B' AS tipo_sector FROM ticketss "
-          "  WHERE cliente = :clienteB AND fecha BETWEEN :desdeB AND :hastaB %2 "
-          ") AS sub ORDER BY fecha_str DESC, hora_str DESC LIMIT %3")
-                        .arg(cols, filtroRangoSql)
+          "  WHERE cliente = :clienteB AND fecha BETWEEN :desdeB AND :hastaB %3 "
+          ") AS sub ORDER BY fecha_str DESC, hora_str DESC LIMIT %4")
+                        .arg(cols, filtroRangoA, filtroRangoB)
                         .arg(LIMITE_FILAS);
       q.prepare(sql);
       q.bindValue(":clienteA", codigoCliente);
@@ -771,7 +782,8 @@ void Clientes::cargarTicketsPorRango(const QString &rangoMapeado) {
       q.bindValue(":desdeB", desde.toString("yyyy-MM-dd"));
       q.bindValue(":hastaB", hasta.toString("yyyy-MM-dd"));
       if (!rangoMapeado.isEmpty()) {
-        q.bindValue(":rango", rangoMapeado);
+        q.bindValue(":rangoA", rangoMapeado);
+        q.bindValue(":rangoB", rangoMapeado);
       }
     } else {
       QString sql = QString(
@@ -848,6 +860,12 @@ void Clientes::cargarTicketsPorRango(const QString &rangoMapeado) {
 
     QString sqlNube;
     if (mostrarVentasB) {
+      QString filtroRangoNubeA = rangoMapeado.isEmpty()
+                                     ? QString()
+                                     : QString(" AND DATE_FORMAT(t.fecha, '%1') = :rangoA").arg(fmtPeriodoSql);
+      QString filtroRangoNubeB = rangoMapeado.isEmpty()
+                                     ? QString()
+                                     : QString(" AND DATE_FORMAT(t.fecha, '%1') = :rangoB").arg(fmtPeriodoSql);
       sqlNube = QString(
           "SELECT * FROM ("
           "  SELECT t.ticket, t.usuario, DATE_FORMAT(t.fecha, '%Y-%m-%d') AS fecha_str, "
@@ -862,9 +880,9 @@ void Clientes::cargarTicketsPorRango(const QString &rangoMapeado) {
           "  t.cobrado, t.entrega, t.cambio, 'B' AS tipo_sector, "
           "  COALESCE(ti.nombre, CONCAT('Tienda ', t.id_tienda)) AS tienda_nombre "
           "  FROM ticketss_nube t LEFT JOIN tiendas ti ON t.id_tienda = ti.id "
-          "  WHERE t.cliente = :clienteB AND %1 AND t.fecha BETWEEN :desdeB AND :hastaB %2 "
-          ") AS sub ORDER BY fecha_str DESC, hora_str DESC LIMIT %3")
-                    .arg(condTiendaNube, filtroRangoNubeSql)
+          "  WHERE t.cliente = :clienteB AND %1 AND t.fecha BETWEEN :desdeB AND :hastaB %3 "
+          ") AS sub ORDER BY fecha_str DESC, hora_str DESC LIMIT %4")
+                    .arg(condTiendaNube, filtroRangoNubeA, filtroRangoNubeB)
                     .arg(LIMITE_FILAS);
       qNube.prepare(sqlNube);
       qNube.bindValue(":clienteA", codigoCliente);
@@ -874,7 +892,8 @@ void Clientes::cargarTicketsPorRango(const QString &rangoMapeado) {
       qNube.bindValue(":desdeB", desde.toString("yyyy-MM-dd"));
       qNube.bindValue(":hastaB", hasta.toString("yyyy-MM-dd"));
       if (!rangoMapeado.isEmpty()) {
-        qNube.bindValue(":rango", rangoMapeado);
+        qNube.bindValue(":rangoA", rangoMapeado);
+        qNube.bindValue(":rangoB", rangoMapeado);
       }
     } else {
       sqlNube = QString(
@@ -954,7 +973,11 @@ void Clientes::onBarClicked(int index, QBarSet *barset) {
 }
 
 void Clientes::onBarHovered(bool status, int index, QBarSet *barset) {
-  if (status && index >= 0 && index < mapeoCategRango.size()) {
+  if (!status || !seriesVentas || !barset || index < 0 ||
+      index >= mapeoCategRango.size() || index >= barset->count()) {
+    return;
+  }
+  {
     double totalPeriodo = 0;
     QList<QBarSet *> sets = seriesVentas->barSets();
     for (QBarSet *set : sets) {
@@ -1074,6 +1097,11 @@ void Clientes::on_pushButtonBorrar_clicked() {
       "Borrar un cliente puede influir en documentos anteriores.");
   msgBox.setStandardButtons(QMessageBox::Ok | QMessageBox::Cancel);
   msgBox.setDefaultButton(QMessageBox::Cancel);
+  if (ui->lineEditCod->text().trimmed() == "1") {
+    QMessageBox::warning(this, "Protegido",
+                         "No se puede eliminar el cliente Contado (ID 1).");
+    return;
+  }
   if (msgBox.exec() == QMessageBox::Ok) {
     // Borrar en LOCAL: el SyncManager gestionará la propagación.
     if (base.borrarCliente(QSqlDatabase::database(nombreConexionLocal),
@@ -1090,8 +1118,11 @@ void Clientes::on_pushButtonBorrar_clicked() {
     }
   }
   recargarTabla();
-  mapper.setCurrentIndex(idCliente);
-  refrescarBotones(idCliente);
+  int nuevoIdx = (modeloTabla && modeloTabla->rowCount() > 0)
+                     ? qBound(0, idCliente, modeloTabla->rowCount() - 1)
+                     : 0;
+  mapper.setCurrentIndex(nuevoIdx);
+  refrescarBotones(nuevoIdx);
 }
 
 void Clientes::on_pushButtonRefrescar_clicked() {
@@ -1108,7 +1139,12 @@ void Clientes::on_lineEditNombre_returnPressed() {
   BuscarCliente *buscar = new BuscarCliente(this, consulta);
   buscar->exec();
   qDebug() << buscar->resultado;
-  for (int i = 0; i < modeloTabla->rowCount(); i++) {
+  for (int i = 0;; i++) {
+    if (i >= modeloTabla->rowCount()) {
+      if (!modeloTabla->canFetchMore()) break;
+      modeloTabla->fetchMore();
+      if (i >= modeloTabla->rowCount()) break;
+    }
     if (modeloTabla->record(i).value("idCliente").toString() ==
         buscar->resultado) {
       mapper.setCurrentIndex(i);
@@ -1120,7 +1156,12 @@ void Clientes::on_lineEditNombre_returnPressed() {
 }
 
 void Clientes::on_lineEditCod_editingFinished() {
-  for (int i = 0; i < modeloTabla->rowCount(); ++i) {
+  for (int i = 0;; ++i) {
+    if (i >= modeloTabla->rowCount()) {
+      if (!modeloTabla->canFetchMore()) break;
+      modeloTabla->fetchMore();
+      if (i >= modeloTabla->rowCount()) break;
+    }
     if (modeloTabla->record(i).value("idCliente").toString() ==
         ui->lineEditCod->text()) {
       mapper.setCurrentIndex(i);

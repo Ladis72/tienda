@@ -4,6 +4,8 @@
 #include "gestorencargosdialog.h"
 #include "login.h"
 #include "ui_tienda.h"
+#include "ui_dialogseleccionartiendas.h"
+#include "ui_dialognotasflotante.h"
 #include "unificarproveedores.h"
 #include "verfacturas.h"
 #include "verifactudialog.h"
@@ -546,8 +548,8 @@ Tienda::Tienda(QWidget *parent) : QMainWindow(parent), ui(new Ui::Tienda) {
  * Pregunta si quieres hacer copia de seguridad antes de cerrar
  * Registra el cierre en el log y libera memoria
  ******************************************************************************/
-Tienda::~Tienda() {
-  // Preguntamos siempre al cerrar si se desea realizar la copia
+void Tienda::closeEvent(QCloseEvent *event) {
+  // Preguntar por la copia de seguridad mientras el bucle de eventos sigue activo
   int respuesta = QMessageBox::warning(
       this, tr("Salir de la aplicación"),
       tr("¿Quieres hacer una copia de seguridad antes de cerrar?"),
@@ -556,15 +558,44 @@ Tienda::~Tienda() {
   if (respuesta == QMessageBox::Yes) {
     base.insertarLog(conf->getConexionLocal(), "Info", conf->getUsuario(),
                      "Copia de seguridad iniciada al cerrar");
-    // on_pushButtonCopia_clicked se encargará de usar el directorio guardado
-    // ("cseg") o de preguntar por uno si no está configurado.
     on_pushButtonCopia_clicked();
   }
 
-  base.insertarLog(conf->getConexionLocal(), "Info", conf->getUsuario(),
-                   "Fin del programa ");
+  // Cerrar ventanas flotantes independientes antes de cerrar la ventana principal
+  if (m_dialogAsistenteIA) {
+    m_dialogAsistenteIA->close();
+  }
+  if (m_dialogNotasFlotante) {
+    m_dialogNotasFlotante->close();
+  }
+
+  QMainWindow::closeEvent(event);
+}
+
+Tienda::~Tienda() {
+  // Detener y esperar hilos hijos en ejecución (p.ej. MonitorCaducidades)
+  // antes de destruir Tienda para evitar QThread: Destroyed while still running.
+  const auto hilos = findChildren<QThread *>();
+  for (QThread *th : hilos) {
+    if (th && th->isRunning()) {
+      th->quit();
+      th->wait(3000);
+    }
+  }
+
+  // Liberar ventanas flotantes sin padre antes de destruir conf
+  delete m_dialogAsistenteIA;
+  m_dialogAsistenteIA = nullptr;
+  delete m_dialogNotasFlotante;
+  m_dialogNotasFlotante = nullptr;
+
+  if (conf) {
+    base.insertarLog(conf->getConexionLocal(), "Info", conf->getUsuario(),
+                     "Fin del programa ");
+  }
 
   delete conf; // Liberar configuración global
+  conf = nullptr;
   delete ui;   // Liberar interfaz generada por Qt
 }
 
@@ -597,13 +628,16 @@ void Tienda::on_ventasButton_clicked() {
  * @param rol Rol del usuario (-1 = sin sesión, 0 =admin, etc.)
  ******************************************************************************/
 void Tienda::permisos(int rol) {
-  // Mapa: cada clave de permiso → widget que controla
-  // Al añadir un nuevo botón/funcionalidad, solo hay que añadir aquí una línea
-  QMap<QString, QWidget *> mapa = {
+  // Lista de pares (clave de permiso → widget que controla).
+  // Se usa QList<QPair> en lugar de QMap para permitir múltiples widgets bajo
+  // la misma clave (p. ej. "estadisticas") sin sobrescribirse.
+  QList<QPair<QString, QWidget *>> mapa = {
       {"ventas", ui->ventasButton},
       {"articulos", ui->pushButtonArticulos},
       {"articulos.catalogador_ia", ui->pushButtonCatalogadorIA},
       {"articulos.fotos_masivo", ui->pushButtonFotosMasivo},
+      {"articulos.fotos_masivo", ui->pushButtonSyncImagenes},
+      {"articulos.unificar", ui->pushButtonUnificarGlobal},
       {"familias", ui->pushButtonFamilias},
       {"fabricantes", ui->pushButtonFabricantes},
       {"clientes", ui->pushButtonClientes},
@@ -618,6 +652,7 @@ void Tienda::permisos(int rol) {
       {"salidas", ui->pushButtonSalidas},
       {"venta_articulos", ui->pushButtonVentaArticulos},
       {"caducidades", ui->pushButtonCaducidades},
+      {"caducidades", btnMonitorCaducidades},
 
       {"movimientos", ui->movimientosButton},
       {"tickets", ui->pushButtonTickets},
@@ -660,10 +695,12 @@ void Tienda::permisos(int rol) {
 
   // Caso especial: sin sesión → todo bloqueado
   if (rol < 0) {
-    for (auto it = mapa.begin(); it != mapa.end(); ++it) {
-      if (it.value())
-        it.value()->setEnabled(false); // guard: widget puede ser nullptr
+    for (const auto &par : std::as_const(mapa)) {
+      if (par.second)
+        par.second->setEnabled(false); // guard: widget puede ser nullptr
     }
+    if (btnAsistenteIA)
+      btnAsistenteIA->setEnabled(false);
     ui->pushButtonSesion->setEnabled(true);
     usuario->setEnabled(true);
     if (notasWidget) {
@@ -673,11 +710,13 @@ void Tienda::permisos(int rol) {
   }
 
   // Caso normal: consultar al GestorPermisos para cada widget
-  for (auto it = mapa.begin(); it != mapa.end(); ++it) {
-    if (it.value())
-      it.value()->setEnabled(
-          conf->permisos()->tiene(it.key())); // guard: widget puede ser nullptr
+  for (const auto &par : std::as_const(mapa)) {
+    if (par.second)
+      par.second->setEnabled(
+          conf->permisos()->tiene(par.first)); // guard: widget puede ser nullptr
   }
+  if (btnAsistenteIA)
+    btnAsistenteIA->setEnabled(true);
 
   // Refrescar también los permisos internos del widget de notas
   if (notasWidget) {
@@ -990,24 +1029,19 @@ void Tienda::refrescarConexiones() {
       }
   }
 
-  // Si no se han determinado las tiendas a conectar (primera vez o Shift pulsado), mostrar diálogo
+  // Si no se han determinado las tiendas a conectar (primera vez o Shift pulsado), mostrar diálogo (.ui)
   if (tiendasSeleccionadas.isEmpty()) {
       QDialog dlg(this);
-      dlg.setWindowTitle(tr("Seleccionar Tiendas Remotas"));
-      dlg.resize(350, 420);
+      Ui::DialogSeleccionarTiendas uiTiendas;
+      uiTiendas.setupUi(&dlg);
 
-      QVBoxLayout *layout = new QVBoxLayout(&dlg);
-      QLabel *lblInfo = new QLabel(tr("Selecciona las tiendas a las que deseas conectar:"), &dlg);
-      layout->addWidget(lblInfo);
-
-      QListWidget *listWidget = new QListWidget(&dlg);
-      layout->addWidget(listWidget);
+      QListWidget *listWidget = uiTiendas.listWidgetTiendas;
 
       // Agregar tiendas a la lista con casillas de verificación
       for (const QString &nombre : nombresTiendas) {
           QListWidgetItem *item = new QListWidgetItem(nombre, listWidget);
           item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-          
+
           // Si había una selección guardada, restaurar su estado; si no, marcar por defecto
           if (!tiendasGuardadas.isEmpty()) {
               item->setCheckState(tiendasGuardadas.contains(nombre) ? Qt::Checked : Qt::Unchecked);
@@ -1016,39 +1050,19 @@ void Tienda::refrescarConexiones() {
           }
       }
 
-      // Layout para botones de marcación rápida
-      QHBoxLayout *btnLayout = new QHBoxLayout();
-      QPushButton *btnMarcarTodo = new QPushButton(tr("Marcar todo"), &dlg);
-      QPushButton *btnDesmarcarTodo = new QPushButton(tr("Desmarcar todo"), &dlg);
-      btnLayout->addWidget(btnMarcarTodo);
-      btnLayout->addWidget(btnDesmarcarTodo);
-      layout->addLayout(btnLayout);
-
-      connect(btnMarcarTodo, &QPushButton::clicked, [listWidget]() {
+      connect(uiTiendas.pushButtonMarcarTodo, &QPushButton::clicked, [listWidget]() {
           for (int i = 0; i < listWidget->count(); ++i) {
               listWidget->item(i)->setCheckState(Qt::Checked);
           }
       });
 
-      connect(btnDesmarcarTodo, &QPushButton::clicked, [listWidget]() {
+      connect(uiTiendas.pushButtonDesmarcarTodo, &QPushButton::clicked, [listWidget]() {
           for (int i = 0; i < listWidget->count(); ++i) {
               listWidget->item(i)->setCheckState(Qt::Unchecked);
           }
       });
 
-      // Opción para guardar la selección de forma persistente
-      QCheckBox *chkAuto = new QCheckBox(tr("Recordar mi selección y conectar directamente"), &dlg);
-      chkAuto->setToolTip(tr("Si se activa, el botón Conectar usará esta selección de forma directa.\n"
-                             "Para modificarla en el futuro, mantén pulsada la tecla Shift mientras haces clic en Conectar."));
-      chkAuto->setChecked(autoConectar);
-      layout->addWidget(chkAuto);
-
-      QDialogButtonBox *buttonBox = new QDialogButtonBox(
-          QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-      layout->addWidget(buttonBox);
-
-      connect(buttonBox, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-      connect(buttonBox, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+      uiTiendas.checkBoxAutoConectar->setChecked(autoConectar);
 
       if (dlg.exec() != QDialog::Accepted) {
           return; // Cancelado por el usuario
@@ -1076,7 +1090,8 @@ void Tienda::refrescarConexiones() {
           writePath = Configuracion::rutaIniUsuario();
       }
       QSettings settingsSave(writePath, QSettings::IniFormat);
-      settingsSave.setValue("TiendasRemotas/conectar_automatico", chkAuto->isChecked());
+      settingsSave.setValue("TiendasRemotas/conectar_automatico",
+                            uiTiendas.checkBoxAutoConectar->isChecked());
       settingsSave.setValue("TiendasRemotas/tiendas_seleccionadas", tiendasSeleccionadas);
       settingsSave.sync();
   }
@@ -1230,16 +1245,23 @@ bool Tienda::eventFilter(QObject *obj, QEvent *event) {
   if (event->type() == QEvent::KeyPress) {
     QKeyEvent *keyEvent = static_cast<QKeyEvent *>(event);
     if (keyEvent->key() == Qt::Key_F12) {
+      if (!conf || conf->getRol() < 0)
+        return true;
       if (keyEvent->modifiers() & Qt::ShiftModifier) {
-        onToggleNotasGlobal();
+        if (btnNotifNotas && btnNotifNotas->isEnabled())
+          onToggleNotasGlobal();
         return true;
       } else {
-        onBtnAsistenteIAClicked();
+        if (btnAsistenteIA && btnAsistenteIA->isEnabled())
+          onBtnAsistenteIAClicked();
         return true;
       }
     } else if (keyEvent->key() == Qt::Key_F8) {
-      // F8: Abrir TPV de ventas desde cualquier pestaña o parte de la ventana principal
-      on_ventasButton_clicked();
+      // F8: Abrir TPV de ventas solo si hay sesión y permiso activo
+      if (conf && conf->getRol() >= 0 && ui->ventasButton &&
+          ui->ventasButton->isEnabled()) {
+        on_ventasButton_clicked();
+      }
       return true;
     }
   }
@@ -1495,15 +1517,12 @@ void Tienda::onToggleNotasGlobal() {
     if (activeModal || !this->isActiveWindow()) {
         if (!m_dialogNotasFlotante) {
             m_dialogNotasFlotante = new QDialog(nullptr);
-            m_dialogNotasFlotante->setWindowTitle(tr("📋 Panel Global de Notas y Avisos"));
+            Ui::DialogNotasFlotante uiNotas;
+            uiNotas.setupUi(m_dialogNotasFlotante);
             m_dialogNotasFlotante->setWindowFlags(Qt::Window | Qt::WindowStaysOnTopHint);
-            m_dialogNotasFlotante->resize(700, 500);
-
-            QVBoxLayout *layout = new QVBoxLayout(m_dialogNotasFlotante);
-            layout->setContentsMargins(0, 0, 0, 0);
 
             NotasWidget *nw = new NotasWidget(m_dialogNotasFlotante);
-            layout->addWidget(nw);
+            uiNotas.verticalLayoutContenedor->addWidget(nw);
 
             connect(nw, &NotasWidget::hideRequested, m_dialogNotasFlotante, &QDialog::hide);
             connect(nw, &NotasWidget::pendingCountChanged, this, &Tienda::actualizarNotificacionNotas);

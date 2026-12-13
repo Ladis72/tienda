@@ -2,6 +2,7 @@
 #include "ui_configuracionotros.h"
 #include "asistenteia.h"
 #include "enriquecedorfichasia.h"
+#include "indexadorembeddings.h"
 #include <QCoreApplication>
 #include <QSettings>
 #include <QFileDialog>
@@ -63,11 +64,17 @@ ConfiguracionOtros::ConfiguracionOtros(QWidget *parent)
     // Control de permisos: solo los Administradores (rol == 0) pueden modificar la configuración de IA
     bool esAdmin = (conf && conf->getRol() == 0);
     ui->comboBoxModeloOllama->setEnabled(esAdmin);
+    ui->comboBoxModeloEmbedding->setEnabled(esAdmin);
     ui->lineEditUrlOllama->setEnabled(esAdmin);
     ui->pushButtonProbarOllama->setEnabled(esAdmin);
+    ui->lineEditSerperKey->setEnabled(esAdmin);
+    ui->lineEditTavilyKey->setEnabled(esAdmin);
     if (!esAdmin) {
+        ui->lineEditSerperKey->setEchoMode(QLineEdit::Password);
+        ui->lineEditTavilyKey->setEchoMode(QLineEdit::Password);
         ui->labelEstadoOllama->setText(tr("🔒 Configuración de IA reservada a Administradores"));
         ui->comboBoxModeloOllama->setToolTip(tr("Solo los administradores pueden cambiar el modelo central de IA"));
+        ui->comboBoxModeloEmbedding->setToolTip(tr("Solo los administradores pueden cambiar el modelo de embeddings"));
         ui->lineEditUrlOllama->setToolTip(tr("Solo los administradores pueden cambiar la URL de Ollama"));
     }
 
@@ -81,6 +88,12 @@ ConfiguracionOtros::ConfiguracionOtros(QWidget *parent)
     if (!modeloGuardado.isEmpty()) {
         ui->comboBoxModeloOllama->addItem(modeloGuardado);
         ui->comboBoxModeloOllama->setCurrentText(modeloGuardado);
+    }
+
+    QString modeloEmbGuardado = IndexadorEmbeddings::obtenerModeloEmbeddings();
+    if (!modeloEmbGuardado.isEmpty()) {
+        ui->comboBoxModeloEmbedding->addItem(modeloEmbGuardado);
+        ui->comboBoxModeloEmbedding->setCurrentText(modeloEmbGuardado);
     }
 
     // Cargar clave Serper API y Tavily API para búsqueda web de fichas
@@ -145,6 +158,22 @@ void ConfiguracionOtros::on_pushButtonAceptar_clicked()
         // Guardar modelo en base de datos centralizada (Nube / Local / tienda.ini)
         AsistenteIA::guardarModeloCentralizado(nuevoModelo);
 
+        // Guardar modelo de embeddings centralizado (Nube / Local / tienda.ini)
+        QString embAnterior = IndexadorEmbeddings::obtenerModeloEmbeddings();
+        QString nuevoEmb = ui->comboBoxModeloEmbedding->currentText().trimmed();
+        if (!nuevoEmb.isEmpty()) {
+            IndexadorEmbeddings::guardarModeloEmbeddings(nuevoEmb);
+            if (!embAnterior.isEmpty() && embAnterior != nuevoEmb) {
+                QMessageBox::information(
+                    this,
+                    tr("Modelo de Embeddings Actualizado"),
+                    tr("Se ha cambiado el modelo de embeddings de '%1' a '%2'.\n\n"
+                       "Recuerda abrir 'Conocimiento IA' y pulsar 'Regenerar Índice Semántico' "
+                       "para recalcular los vectores con el nuevo modelo.")
+                        .arg(embAnterior, nuevoEmb));
+            }
+        }
+
         // Si el modelo ha cambiado, descargar el modelo anterior de la memoria VRAM
         if (!modeloAnterior.isEmpty() && modeloAnterior != nuevoModelo) {
             if (urlOllama.isEmpty()) urlOllama = "http://localhost:11434";
@@ -184,7 +213,8 @@ void ConfiguracionOtros::on_pushButtonProbarOllama_clicked()
     connect(reply, &QNetworkReply::finished, this, [this, reply, mgr]() {
         reply->deleteLater();
         mgr->deleteLater();
-        ui->pushButtonProbarOllama->setEnabled(true);
+        bool esAdmin = (conf && conf->getRol() == 0);
+        ui->pushButtonProbarOllama->setEnabled(esAdmin);
 
         if (reply->error() != QNetworkReply::NoError) {
             ui->labelEstadoOllama->setText("❌ Error conectando: " + reply->errorString());
@@ -210,20 +240,57 @@ void ConfiguracionOtros::on_pushButtonProbarOllama_clicked()
             return;
         }
 
-        QString actual = ui->comboBoxModeloOllama->currentText();
-        ui->comboBoxModeloOllama->clear();
+        QStringList modelosChat;
+        QStringList modelosEmbed;
         for (const QString &m : modelos) {
+            if (IndexadorEmbeddings::esModeloEmbedding(m)) {
+                modelosEmbed.append(m);
+            } else {
+                modelosChat.append(m);
+            }
+        }
+
+        // Rellenar combo de modelo de chat (fallback a todos si no hubiera modelos no-embedding)
+        QString actual = ui->comboBoxModeloOllama->currentText().trimmed();
+        ui->comboBoxModeloOllama->clear();
+        const QStringList &listaChat = modelosChat.isEmpty() ? modelos : modelosChat;
+        for (const QString &m : listaChat) {
             ui->comboBoxModeloOllama->addItem(m);
         }
 
         int idx = ui->comboBoxModeloOllama->findText(actual);
         if (idx >= 0) {
             ui->comboBoxModeloOllama->setCurrentIndex(idx);
+        } else if (!actual.isEmpty()) {
+            ui->comboBoxModeloOllama->setCurrentText(actual);
         } else {
             ui->comboBoxModeloOllama->setCurrentIndex(0);
         }
 
-        ui->labelEstadoOllama->setText(QString("✅ Conexión exitosa. %1 modelo(s) detectado(s).").arg(modelos.size()));
+        // Rellenar combo de modelo de embeddings (priorizando modelos dedicados a embeddings)
+        QString actualEmb = ui->comboBoxModeloEmbedding->currentText().trimmed();
+        ui->comboBoxModeloEmbedding->clear();
+        for (const QString &m : modelosEmbed) {
+            ui->comboBoxModeloEmbedding->addItem(m);
+        }
+        for (const QString &m : modelosChat) {
+            ui->comboBoxModeloEmbedding->addItem(m);
+        }
+
+        if (!actualEmb.isEmpty()) {
+            int idxEmb = ui->comboBoxModeloEmbedding->findText(actualEmb);
+            if (idxEmb >= 0) {
+                ui->comboBoxModeloEmbedding->setCurrentIndex(idxEmb);
+            } else {
+                ui->comboBoxModeloEmbedding->insertItem(0, actualEmb);
+                ui->comboBoxModeloEmbedding->setCurrentIndex(0);
+            }
+        } else if (ui->comboBoxModeloEmbedding->count() > 0) {
+            ui->comboBoxModeloEmbedding->setCurrentIndex(0);
+        }
+
+        ui->labelEstadoOllama->setText(QString("✅ Conexión exitosa. %1 modelo(s) detectado(s) (%2 de embeddings).")
+                                           .arg(modelos.size()).arg(modelosEmbed.size()));
     });
 }
 

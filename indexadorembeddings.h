@@ -46,6 +46,12 @@ public:
     explicit WorkerIndexador(QObject *parent = nullptr);
     void solicitarCancelacion();
 
+    /// @brief Indica si se debe vaciar el índice previo antes de reindexar.
+    void setForzarReindexacion(bool forzar);
+
+    /// @brief Establece el modelo de embeddings desde el hilo principal (evita acceso SQL cross-thread).
+    void setModeloEmbeddings(const QString &modelo) { m_modeloEmbeddings = modelo; }
+
     /// @brief Configura las credenciales y parámetros de conexión para el hilo de trabajo.
     void configurarConexion(const QString &driver,
                             const QString &host,
@@ -64,6 +70,7 @@ protected:
 
 private:
     bool m_cancelar;
+    bool m_forzarReindexacion;
     QMutex m_mutexCancel;
 
     QString m_driver;
@@ -73,6 +80,7 @@ private:
     QString m_userName;
     QString m_password;
     QString m_connectOptions;
+    QString m_modeloEmbeddings;
 };
 
 /**
@@ -101,8 +109,32 @@ public:
     /// @brief Obtiene el número de embeddings actualmente cargados en memoria.
     int totalEnCache() const;
 
+    /// @brief Obtiene la dimensionalidad de los vectores cargados en memoria (0 si está vacía).
+    int dimensionesEnCache() const;
+
     /// @brief Obtiene la fecha/hora de última actualización del índice en memoria.
     QDateTime fechaUltimaActualizacion() const;
+
+    /// @brief Obtiene el nombre del modelo de embeddings configurado (BD centralizada o tienda.ini).
+    static QString obtenerModeloEmbeddings();
+
+    /// @brief Guarda el modelo de embeddings en ia_config (centralizado) y en tienda.ini (solo Admin).
+    static bool guardarModeloEmbeddings(const QString &nuevoModelo);
+
+    /// @brief Indica si un nombre de modelo corresponde a una familia de embeddings.
+    static bool esModeloEmbedding(const QString &nombreModelo);
+
+    /// @brief Formatea el texto con el prefijo adecuado según la familia del modelo de embeddings.
+    static QString formatearTextoParaModelo(const QString &texto, const QString &modelo, bool esQuery);
+
+    /// @brief Obtiene el umbral mínimo configurable para activar áreas semánticas (defecto 0.40).
+    static float obtenerUmbralAreas();
+
+    /// @brief Obtiene el umbral mínimo configurable para recuperar artículos semánticos (defecto 0.35).
+    static float obtenerUmbralArticulos();
+
+    /// @brief Obtiene el límite máximo configurable de artículos devueltos por búsqueda (defecto 50).
+    static int obtenerTopKArticulos();
 
     /// @brief Realiza una búsqueda semántica de los artículos más similares al texto consultado.
     /// @param query Texto o síntoma consultado por el usuario.
@@ -110,19 +142,25 @@ public:
     /// @param umbralMinimo Score mínimo de similitud coseno aceptado (por defecto 0.35).
     QList<ResultadoSimilitud> buscarArticulosSimilares(const QString &query, int topK = 50, float umbralMinimo = 0.35f);
 
+    /// @brief Busca los artículos más similares a partir de un vector embedding ya calculado.
+    QList<ResultadoSimilitud> buscarArticulosSimilaresVector(const QVector<float> &queryVec, int topK = 50, float umbralMinimo = 0.35f);
+
     /// @brief Busca las áreas de conocimiento de fitoterapia activadas por el síntoma o consulta.
     /// @param query Texto o síntoma consultado.
     /// @param umbralMinimo Score mínimo de similitud para activar el área.
     QList<ResultadoSimilitud> buscarAreasSimilares(const QString &query, float umbralMinimo = 0.40f);
 
+    /// @brief Busca las áreas de fitoterapia a partir de un vector embedding ya calculado.
+    QList<ResultadoSimilitud> buscarAreasSimilaresVector(const QVector<float> &queryVec, float umbralMinimo = 0.40f);
+
     /// @brief Obtiene el embedding vectorial de un texto único mediante Ollama.
     /// @param texto Contenido a convertir en vector.
-    /// @param esQuery Si es true añade el prefijo 'search_query: ', si es false añade 'search_document: '.
+    /// @param esQuery Si es true formatea como consulta, si es false formatea como documento.
     /// @param timeoutMs Tiempo máximo de espera en milisegundos.
     QVector<float> obtenerEmbedding(const QString &texto, bool esQuery = true, int timeoutMs = 3500);
 
-    /// @brief Inicia el proceso asíncrono de reindexación total o incremental.
-    void iniciarReindexacionAsync();
+    /// @brief Inicia el proceso asíncrono de reindexación incremental o completa forzada.
+    void iniciarReindexacionAsync(bool forzarCompleta = false);
 
     /// @brief Cancela la reindexación en segundo plano si está en curso.
     void cancelarReindexacion();
@@ -154,9 +192,6 @@ private:
 
     /// @brief Obtiene la URL base de Ollama configurada en la aplicación.
     static QString obtenerUrlOllama();
-
-    /// @brief Obtiene el nombre del modelo de embeddings configurado.
-    static QString obtenerModeloEmbeddings();
 
     /// @brief Ruta absoluta al fichero de caché local en disco.
     static QString rutaFicheroCache();

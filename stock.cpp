@@ -104,7 +104,12 @@ void Stock::on_pushButtonValidar_clicked() {
   }
 
   QSqlDatabase db = QSqlDatabase::database(conf->getConexionLocal());
-  db.transaction();
+  if (!db.transaction()) {
+    QMessageBox::critical(this, "Error",
+                          "No se pudo iniciar la transacción:\n" +
+                              db.lastError().text());
+    return;
+  }
 
   QSqlQuery q(db);
   bool ok = false;
@@ -196,8 +201,7 @@ void Stock::on_pushButtonValidar_clicked() {
     ok = q.exec();
   }
 
-  if (ok) {
-    db.commit();
+  if (ok && db.commit()) {
     QMessageBox::information(this, "Éxito", "Ajuste registrado correctamente.");
     refrescarLotes();
     limpiarFormulario();
@@ -205,7 +209,8 @@ void Stock::on_pushButtonValidar_clicked() {
     db.rollback();
     QMessageBox::critical(this, "Error",
                           "No se pudo registrar el ajuste:\n" +
-                              q.lastError().text());
+                              (q.lastError().isValid() ? q.lastError().text()
+                                                       : db.lastError().text()));
   }
 }
 

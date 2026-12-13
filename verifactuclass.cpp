@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QSettings>
 #include <QCryptographicHash>
+#include <QXmlStreamReader>
 #include <QXmlStreamWriter>
 #include <QFile>
 #include <QSslKey>
@@ -61,6 +62,9 @@ QString verifactuClass::formatearDecimalAEAT(double valor)
         s.chop(3); // Eliminar ".00"
     } else if (s.endsWith("0")) {
         s.chop(1); // Eliminar "0" final en el caso de ".X0"
+    }
+    if (s == "-0") {
+        s = "0";
     }
     return s;
 }
@@ -324,16 +328,46 @@ int verifactuClass::enviarAEAT(const QString &xmlContent, const VeriFactuConfig 
     int resultado = EstadoPendiente;
     if (reply->error() == QNetworkReply::NoError) {
         QByteArray response = reply->readAll();
-        // Distinguir la respuesta oficial de la AEAT: "Correcto" es aceptación limpia,
-        // "AceptadoConErrores"/"AceptadaConErrores" es aceptación con errores que el
-        // emisor debe subsanar (no debe tratarse como un éxito limpio).
-        if (response.contains("AceptadoConErrores") ||
-            response.contains("AceptadaConErrores")) {
-            resultado = EstadoAceptadoConErrores;
-        } else if (response.contains("Correcto")) {
+        QXmlStreamReader xml(response);
+        QString estadoEnvio;
+        QString estadoRegistro;
+        QString codigoError;
+        QString descError;
+
+        while (!xml.atEnd() && !xml.hasError()) {
+            if (xml.readNext() == QXmlStreamReader::StartElement) {
+                const QStringView localName = xml.name();
+                if (localName == QLatin1String("EstadoEnvio") && estadoEnvio.isEmpty()) {
+                    estadoEnvio = xml.readElementText().trimmed();
+                } else if (localName == QLatin1String("EstadoRegistro") && estadoRegistro.isEmpty()) {
+                    estadoRegistro = xml.readElementText().trimmed();
+                } else if (localName == QLatin1String("CodigoErrorRegistro") && codigoError.isEmpty()) {
+                    codigoError = xml.readElementText().trimmed();
+                } else if (localName == QLatin1String("DescripcionErrorRegistro") && descError.isEmpty()) {
+                    descError = xml.readElementText().trimmed();
+                }
+            }
+        }
+
+        // Evaluar primero el estado del registro individual y después el global
+        // para no aceptar "ParcialmenteCorrecto" como si fuera "Correcto".
+        const QString estadoEfectivo = !estadoRegistro.isEmpty() ? estadoRegistro : estadoEnvio;
+        if (estadoEfectivo == QLatin1String("Correcto")) {
             resultado = EstadoEnviado;
+        } else if (estadoEfectivo == QLatin1String("AceptadoConErrores") ||
+                   estadoEfectivo == QLatin1String("AceptadaConErrores")) {
+            resultado = EstadoAceptadoConErrores;
+            if (!codigoError.isEmpty() || !descError.isEmpty()) {
+                errStr = QString("[%1] %2").arg(codigoError, descError).trimmed();
+            }
         } else {
-            errStr = tr("El servidor AEAT retornó errores: %1").arg(QString::fromUtf8(response));
+            if (!codigoError.isEmpty() || !descError.isEmpty()) {
+                errStr = tr("AEAT rechazó el registro (%1): [%2] %3")
+                             .arg(estadoEfectivo, codigoError, descError);
+            } else {
+                errStr = tr("El servidor AEAT retornó errores (%1): %2")
+                             .arg(estadoEfectivo, QString::fromUtf8(response));
+            }
         }
     } else {
         if (reply->error() == QNetworkReply::OperationCanceledError) {
@@ -449,62 +483,66 @@ void verifactuClass::procesarEnviosPendientes(const DbConnectionParams &params)
         db.setUserName(params.user);
         db.setPassword(params.pass);
 
-        if (!db.open()) {
-            qWarning() << "No se pudo abrir la conexión a la base de datos de reintentos VeriFactu:"
-                       << db.lastError().text();
-            return;
-        }
+        if (db.open()) {
+            VeriFactuConfig config = cargarConfiguracion();
+            // Si no estamos en modo remisión a la AEAT, no tiene sentido el reenvío
+            if (config.modo == 1) {
+                // Adquirir lock distribuido para impedir envíos duplicados simultáneos
+                QSqlQuery qLock(db);
+                bool lockObtenido =
+                    (qLock.exec("SELECT GET_LOCK('verifactu_retry_lock', 0)") &&
+                     qLock.next() && qLock.value(0).toInt() == 1);
+                if (lockObtenido) {
+                    QSqlQuery query(db);
+                    // Buscamos los logs pendientes en orden cronológico ascendente para no romper la cadena
+                    QString sql = "SELECT id, id_factura, cadena_firmada FROM verifactu_logs "
+                                  "WHERE estado_envio = 0 ORDER BY id ASC";
 
-        VeriFactuConfig config = cargarConfiguracion();
-        // Si no estamos en modo remisión a la AEAT, no tiene sentido el reenvío
-        if (config.modo != 1) {
-            db.close();
-            return;
-        }
+                    if (query.exec(sql)) {
+                        while (query.next()) {
+                            int logId = query.value("id").toInt();
+                            QString numSerie = query.value("id_factura").toString();
+                            QString xmlContent = query.value("cadena_firmada").toString();
 
-        QSqlQuery query(db);
-        // Buscamos los logs pendientes en orden cronológico ascendente para no romper la cadena
-        QString sql = "SELECT id, id_factura, cadena_firmada FROM verifactu_logs "
-                      "WHERE estado_envio = 0 ORDER BY id ASC";
+                            QString errStr;
+                            qDebug() << "Reintentando enviar ticket pendiente" << numSerie << "a la AEAT...";
+                            int resultado = enviarAEAT(xmlContent, config, errStr);
 
-        if (query.exec(sql)) {
-            while (query.next()) {
-                int logId = query.value("id").toInt();
-                QString numSerie = query.value("id_factura").toString();
-                QString xmlContent = query.value("cadena_firmada").toString();
-
-                QString errStr;
-                qDebug() << "Reintentando enviar ticket pendiente" << numSerie << "a la AEAT...";
-                int resultado = enviarAEAT(xmlContent, config, errStr);
-
-                if (resultado == EstadoPendiente) {
-                    qWarning() << "Reenvío fallido para ticket" << numSerie
-                               << ". Deteniendo cola de reintentos. Motivo:" << errStr;
-                    // Si falla un envío (por ejemplo, sigue sin haber conexión), detenemos el bucle
-                    break;
-                } else {
-                    // Aceptado (EstadoEnviado) o AceptadoConErrores: ya no se reintenta
-                    QSqlQuery updateQuery(db);
-                    updateQuery.prepare("UPDATE verifactu_logs SET estado_envio = :estado WHERE id = :id");
-                    updateQuery.bindValue(":estado", resultado);
-                    updateQuery.bindValue(":id", logId);
-                    if (updateQuery.exec()) {
-                        qDebug() << "Reenvío exitoso para ticket pendiente" << numSerie;
+                            if (resultado == EstadoPendiente) {
+                                qWarning() << "Reenvío fallido para ticket" << numSerie
+                                           << ". Deteniendo cola de reintentos. Motivo:" << errStr;
+                                break;
+                            } else {
+                                // Aceptado (EstadoEnviado) o AceptadoConErrores: ya no se reintenta
+                                QSqlQuery updateQuery(db);
+                                updateQuery.prepare("UPDATE verifactu_logs SET estado_envio = :estado WHERE id = :id");
+                                updateQuery.bindValue(":estado", resultado);
+                                updateQuery.bindValue(":id", logId);
+                                if (updateQuery.exec()) {
+                                    qDebug() << "Reenvío exitoso para ticket pendiente" << numSerie;
+                                } else {
+                                    qWarning() << "Fallo al actualizar el estado de envío para ticket" << numSerie
+                                               << updateQuery.lastError().text();
+                                }
+                            }
+                        }
                     } else {
-                        qWarning() << "Fallo al actualizar el estado de envío para ticket" << numSerie
-                                   << updateQuery.lastError().text();
+                        qWarning() << "Error al consultar la lista de envíos de VeriFactu pendientes:"
+                                   << query.lastError().text();
                     }
+                    qLock.exec("SELECT RELEASE_LOCK('verifactu_retry_lock')");
+                } else {
+                    qDebug() << "VeriFactu: cola de reintentos ya en ejecución en otro puesto/hilo.";
                 }
             }
+            db.close();
         } else {
-            qWarning() << "Error al consultar la lista de envíos de VeriFactu pendientes:"
-                       << query.lastError().text();
+            qWarning() << "No se pudo abrir la conexión a la base de datos de reintentos VeriFactu:"
+                       << db.lastError().text();
         }
-
-        db.close();
     }
     
-    // Eliminamos del registro global la conexión temporal una vez destruidos todos los objetos SQL
+    // Eliminamos siempre del registro global la conexión temporal
     QSqlDatabase::removeDatabase(nombreConexion);
 }
 

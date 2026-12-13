@@ -18,6 +18,7 @@ AceptarPedido::AceptarPedido(
     idProveedor = base.idProveedor(proveedor, conf->getConexionLocal());
     descuentoReal = 0;
     fecha = fechaPedido;
+    this->nDoc = nDoc;
     ui->lineEditNDoc->setText(nDoc);
     ui->dateEditDocumento->setDate(QDate::fromString(fecha, "yyyy-MM-dd"));
     modeloPedido = new QSqlQueryModel(this);
@@ -147,6 +148,11 @@ bool AceptarPedido::procesarPedido(QSqlQueryModel *modelo)
         notasPedido = queryNotes.value("notas").toString();
     }
 
+    // Cargar todas las filas del modelo (QSqlQueryModel solo precarga 256 por defecto)
+    while (modelo->canFetchMore()) {
+        modelo->fetchMore();
+    }
+
     int totalUnidades = 0;
     for (int i = 0; i < modelo->rowCount(); ++i) {
         datos.clear();
@@ -160,12 +166,15 @@ bool AceptarPedido::procesarPedido(QSqlQueryModel *modelo)
         descripcion = modelo->record(i).value("descripcion").toString();
         lote = modelo->record(i).value("lote").toString();
         
-        // Sanitizar fechaCaducidad para evitar errores de restricción NOT NULL en la base de datos
-        fechaCaducidad = modelo->record(i).value("fc").toString();
-        QDate dCad = QDate::fromString(fechaCaducidad, "yyyy-MM-dd");
+        // Sanitizar fechaCaducidad (leer QDate directamente para compatibilidad Qt 6 + MariaDB)
+        QVariant fcVar = modelo->record(i).value("fc");
+        QDate dCad = fcVar.toDate();
         if (!dCad.isValid()) {
-            fechaCaducidad = QDate::currentDate().toString("yyyy-MM-dd");
+            dCad = QDate::fromString(fcVar.toString().left(10), "yyyy-MM-dd");
         }
+        fechaCaducidad = dCad.isValid()
+                             ? dCad.toString("yyyy-MM-dd")
+                             : QDate::currentDate().toString("yyyy-MM-dd");
         precioCosto = modelo->record(i).value("costo").toDouble();
         pvp = modelo->record(i).value("pvp").toDouble();
         baseProducto = modelo->record(i).value("base").toString();
@@ -317,11 +326,11 @@ bool AceptarPedido::procesarPedido(QSqlQueryModel *modelo)
         if (base.actualizarArticulosDesdeCompras(conf->getConexionLocal(), datos)) {
             qDebug() << "actualizando " << datos.at(1);
         } else {
-            QMessageBox msg;
+            QMessageBox msg(this);
             msg.setText("ERROR");
             msg.setInformativeText(
                 "No se ha podido actualizar la información de la tabla artículos");
-            msg.show();
+            msg.exec();
             db.rollback();
             return false;
         }

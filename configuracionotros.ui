@@ -302,6 +302,33 @@
            </layout>
           </item>
           <item>
+           <layout class="QHBoxLayout" name="horizontalLayoutModeloEmbedding">
+            <item>
+             <widget class="QLabel" name="labelModeloEmbedding">
+              <property name="text">
+               <string>Modelo embeddings:</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QComboBox" name="comboBoxModeloEmbedding">
+              <property name="editable">
+               <bool>true</bool>
+              </property>
+              <property name="minimumSize">
+               <size>
+                <width>200</width>
+                <height>0</height>
+               </size>
+              </property>
+              <property name="toolTip">
+               <string>Modelo de Ollama usado para la búsqueda semántica (RAG). Se sincroniza entre tiendas.</string>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
+          <item>
            <widget class="QLabel" name="labelInfoAtajo">
             <property name="text">
              <string>Atajos de acceso rápido: F12 o Ctrl+I en la ventana principal.</string>

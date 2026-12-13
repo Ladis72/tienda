@@ -23,6 +23,17 @@
 #include <QThread>
 #include <QUrl>
 
+// Helpers de validación de identificadores SQL para evitar inyección en
+// consultas dinámicas sobre tablas o columnas.
+static bool esIdentificadorSqlValido(const QString &id) {
+  static const QRegularExpression reId("^[A-Za-z_][A-Za-z0-9_]*$");
+  return reId.match(id).hasMatch();
+}
+
+static bool esTablaTicketsValida(const QString &tabla) {
+  static const QStringList tablasPermitidas = {"tickets", "ticketss"};
+  return tablasPermitidas.contains(tabla);
+}
 
 baseDatos::baseDatos() {}
 
@@ -239,6 +250,8 @@ QSqlQuery baseDatos::buscarProducto(QSqlDatabase db, QString tabla,
         ? "IF(pt.pvp IS NOT NULL, pt.pvp, articulos.pvp)" 
         : "articulos.pvp";
 
+    // Permite encontrar el producto tanto por descripción como por su código principal
+    // o por cualquiera de sus códigos auxiliares registrados en codaux.
     QString sql = QString(
         "SELECT articulos.cod, articulos.descripcion, %1 as pvp, articulos.iva, "
         "0 as stock, articulos.min, articulos.max, 0 as pendientes_pedido, "
@@ -250,10 +263,15 @@ QSqlQuery baseDatos::buscarProducto(QSqlDatabase db, QString tabla,
         "LEFT JOIN lotes ON articulos.cod = lotes.ean "
         "LEFT JOIN precios_tienda pt ON articulos.cod = pt.cod_articulo "
         "WHERE articulos.descripcion LIKE ? "
+        "OR articulos.cod LIKE ? "
+        "OR EXISTS (SELECT 1 FROM codaux ca WHERE ca.cod = articulos.cod AND ca.aux LIKE ?) "
         "GROUP BY articulos.cod").arg(pvpQuery);
 
+    const QString patron = "%" + nombre.trimmed() + "%";
     consulta.prepare(sql);
-    consulta.bindValue(0, "%" + nombre + "%");
+    consulta.bindValue(0, patron);
+    consulta.bindValue(1, patron);
+    consulta.bindValue(2, patron);
     if (!consulta.exec()) {
       qDebug() << "buscarProducto:" << consulta.lastError().text();
     }
@@ -1603,12 +1621,18 @@ QString baseDatos::codigoParaNuevoProveedor() {
 }
 
 QString baseDatos::codigoDesdeAux(QString base, QString aux) {
+  // Normalizar espacios antes de buscar en codaux para evitar falsos negativos del lector
+  const QString auxLimpio = aux.trimmed();
+  if (auxLimpio.isEmpty()) {
+    return QString();
+  }
   QSqlQuery consulta(QSqlDatabase::database(base));
-  consulta.prepare("SELECT cod FROM codaux WHERE aux = ?");
-  consulta.bindValue(0, aux);
-  consulta.exec();
-  consulta.first();
-  return consulta.value(0).toString();
+  consulta.prepare("SELECT cod FROM codaux WHERE aux = ? LIMIT 1");
+  consulta.bindValue(0, auxLimpio);
+  if (consulta.exec() && consulta.first()) {
+    return consulta.value(0).toString().trimmed();
+  }
+  return QString();
 }
 
 QSqlQuery baseDatos::datosTicket(QString base, QString nTicket) {
@@ -1699,9 +1723,13 @@ bool baseDatos::nuevoTicketTmp(int orden, int cliente, int vendedor) {
 }
 
 bool baseDatos::grabarTicket(QString base, QString serie, QStringList datos) {
+  if (!esTablaTicketsValida(serie)) {
+    qWarning() << "grabarTicket: tabla de tickets no permitida:" << serie;
+    return false;
+  }
   QSqlQuery consulta(QSqlDatabase::database(base));
-  consulta.prepare("INSERT INTO " + serie +
-                   " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)");
+  consulta.prepare("INSERT INTO `" + serie +
+                   "` VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)");
   // consulta.bindValue(0,serie);
   for (int i = 0; i < datos.length(); ++i) {
     consulta.bindValue(i, datos.at(i));
@@ -1831,23 +1859,33 @@ double baseDatos::descuentoCliente(QString idCliente) {
 
 bool baseDatos::existeDatoEnTabla(QSqlDatabase db, QString tabla,
                                    QString columna, QString dato) {
+  if (!esIdentificadorSqlValido(tabla) || !esIdentificadorSqlValido(columna)) {
+    qWarning() << "existeDatoEnTabla: identificador no válido:" << tabla
+               << columna;
+    return false;
+  }
   QSqlQuery consulta(db);
-  
-  consulta.prepare("SELECT * FROM " + tabla + " WHERE " + columna + " = :dato");
+
+  consulta.prepare("SELECT * FROM `" + tabla + "` WHERE `" + columna +
+                   "` = :dato");
   consulta.bindValue(":dato", dato);
-  
+
   return consulta.exec() && consulta.next();
 }
 
 void baseDatos::insertarEnTabla(QSqlDatabase db, QString tabla,
                                 QStringList datos) {
+  if (!esIdentificadorSqlValido(tabla)) {
+    qWarning() << "insertarEnTabla: tabla no válida:" << tabla;
+    return;
+  }
   QSqlQuery consulta(db);
   QString cadenaDatos;
   for (int i = 0; i < datos.length() - 1; ++i) {
     cadenaDatos += "?,";
   }
   cadenaDatos += "?";
-  consulta.prepare("INSERT INTO " + tabla + " VALUES(NULL," + cadenaDatos +
+  consulta.prepare("INSERT INTO `" + tabla + "` VALUES(NULL," + cadenaDatos +
                    ")");
   for (int i = 0; i < datos.length(); ++i) {
     consulta.bindValue(i, datos.at(i));
@@ -1859,8 +1897,12 @@ void baseDatos::insertarEnTabla(QSqlDatabase db, QString tabla,
 }
 
 void baseDatos::vaciarTabla(QString tabla, QSqlDatabase db) {
+  if (!esIdentificadorSqlValido(tabla)) {
+    qWarning() << "vaciarTabla: tabla no válida:" << tabla;
+    return;
+  }
   QSqlQuery consulta(db);
-  consulta.exec("TRUNCATE " + tabla);
+  consulta.exec("TRUNCATE `" + tabla + "`");
 }
 
 bool baseDatos::crearProveedor(QSqlDatabase db, QStringList datos) {
@@ -1905,9 +1947,15 @@ double baseDatos::sumarColumna(QString base, QString tabla, QString campo,
                                QString campoCondicion, QString condicion) {
   if (campoCondicion.isNull())
     campoCondicion = campo;
+  if (!esIdentificadorSqlValido(campo) || !esIdentificadorSqlValido(tabla) ||
+      !esIdentificadorSqlValido(campoCondicion)) {
+    qWarning() << "sumarColumna: identificador no válido:" << campo << tabla
+               << campoCondicion;
+    return 0.0;
+  }
   QSqlQuery consulta(QSqlDatabase::database(base));
-  consulta.prepare("SELECT sum(" + campo + ") FROM " + tabla + " WHERE " +
-                   campoCondicion + " = ?");
+  consulta.prepare("SELECT sum(`" + campo + "`) FROM `" + tabla + "` WHERE `" +
+                   campoCondicion + "` = ?");
   consulta.bindValue(0, condicion);
   if (!consulta.exec()) {
     qDebug() << "sumarColumna:" << consulta.lastError().text();
@@ -1918,10 +1966,16 @@ double baseDatos::sumarColumna(QString base, QString tabla, QString campo,
 
 int baseDatos::contarLineas(QString tabla, QString base, QString campoCondicion,
                             QString condicion) {
+  if (!esIdentificadorSqlValido(tabla) ||
+      !esIdentificadorSqlValido(campoCondicion)) {
+    qWarning() << "contarLineas: identificador no válido:" << tabla
+               << campoCondicion;
+    return 0;
+  }
   // Se realiza una consulta SELECT COUNT(*) para contar las filas reales asociadas a la condición
   QSqlQuery consulta(QSqlDatabase::database(base));
-  consulta.prepare("SELECT COUNT(*) FROM " + tabla + " WHERE " + campoCondicion +
-                   " = ?");
+  consulta.prepare("SELECT COUNT(*) FROM `" + tabla + "` WHERE `" +
+                   campoCondicion + "` = ?");
   consulta.bindValue(0, condicion);
   if (consulta.exec() && consulta.first()) {
     return consulta.value(0).toInt();
@@ -3084,9 +3138,13 @@ bool baseDatos::pasarLineaPedidoAHistorico(QString base, QStringList datos) {
 }
 
 QSqlQuery baseDatos::ventas(QString fecha, QString tabla, QString base) {
+  if (!esTablaTicketsValida(tabla)) {
+    qWarning() << "ventas: tabla no permitida:" << tabla;
+    return QSqlQuery();
+  }
   QSqlQuery consulta(QSqlDatabase::database(base));
-  consulta.prepare("SELECT sum(total) , fpago FROM " + tabla +
-                   " WHERE fecha = ? group by fecha , fpago");
+  consulta.prepare("SELECT sum(total) , fpago FROM `" + tabla +
+                   "` WHERE fecha = ? group by fecha , fpago");
   consulta.bindValue(0, fecha);
   consulta.exec();
   return consulta;
@@ -3103,9 +3161,13 @@ QSqlQuery baseDatos::ventasPorUsusario(QString fecha, QString base) {
 
 QSqlQuery baseDatos::ventasDesdeUltimoArqueo(QString fechaI, QString horaI,
                                              QString tabla, QString base) {
+  if (!esTablaTicketsValida(tabla)) {
+    qWarning() << "ventasDesdeUltimoArqueo: tabla no permitida:" << tabla;
+    return QSqlQuery();
+  }
   QSqlQuery consulta(QSqlDatabase::database(base));
-  consulta.prepare("SELECT sum(total) , fpago FROM " + tabla +
-                   " WHERE concat_ws('/',fecha , hora) >= ? group by fpago");
+  consulta.prepare("SELECT sum(total) , fpago FROM `" + tabla +
+                   "` WHERE concat_ws('/',fecha , hora) >= ? group by fpago");
   consulta.bindValue(0, fechaI + "/" + horaI);
   consulta.exec();
   return consulta;
@@ -3390,12 +3452,16 @@ bool baseDatos::enviarArqueoPorIdGoogleSheets(int idArqueo, QString base, QObjec
 
 QSqlQuery baseDatos::ventasEntreFechas(QString fechaI, QString FechaF,
                                        QString tabla, QString base) {
+  if (!esTablaTicketsValida(tabla)) {
+    qWarning() << "ventasEntreFechas: tabla no permitida:" << tabla;
+    return QSqlQuery();
+  }
   // Se usa DATE_FORMAT para que la fecha llegue como VARCHAR "yyyy-MM-dd" al driver
   // Qt 6.11 + MariaDB 12.x. Sin el format, el driver devuelve QDate y toString()
   // sin formato usa el locale del sistema (vacío o "dd/MM/yyyy" en español).
   QSqlQuery consulta(QSqlDatabase::database(base));
-  consulta.prepare("SELECT DATE_FORMAT(fecha,'%Y-%m-%d') , SUM(total) FROM " + tabla +
-                   " WHERE fecha >= ? AND fecha <= ? GROUP BY fecha");
+  consulta.prepare("SELECT DATE_FORMAT(fecha,'%Y-%m-%d') , SUM(total) FROM `" +
+                   tabla + "` WHERE fecha >= ? AND fecha <= ? GROUP BY fecha");
   consulta.bindValue(0, fechaI);
   consulta.bindValue(1, FechaF);
   consulta.exec();
@@ -3879,14 +3945,19 @@ QSqlQuery baseDatos::estadisticasVentaProductos(QString nPrimerTicket,
                                                 QString nPrimerTicketB,
                                                 QString nUltimoTicketB) {
   QSqlQuery consulta(QSqlDatabase::database(conf->getConexionLocal()));
-  consulta.exec("SELECT descripcion , sum(cantidad) FROM lineasticket WHERE "
-                "cast(nticket as "
-                "unsigned) between '" +
-                nPrimerTicket + "' and '" + nUltimoTicket +
-                "' or nticket between '" + nPrimerTicketB + "' and '" +
-                nUltimoTicketB + "' group by cod order by descripcion asc");
-  consulta.first();
-  qDebug() << consulta.lastError();
+  consulta.prepare(
+      "SELECT descripcion , sum(cantidad) FROM lineasticket WHERE "
+      "cast(nticket as unsigned) between ? and ? "
+      "or nticket between ? and ? group by cod order by descripcion asc");
+  consulta.bindValue(0, nPrimerTicket);
+  consulta.bindValue(1, nUltimoTicket);
+  consulta.bindValue(2, nPrimerTicketB);
+  consulta.bindValue(3, nUltimoTicketB);
+  if (consulta.exec()) {
+    consulta.first();
+  } else {
+    qDebug() << consulta.lastError();
+  }
   return consulta;
 }
 
@@ -4173,10 +4244,23 @@ bool baseDatos::copiaSeguridad(QString base, QString nombre) {
   process.start("mysqldump", argumentos);
   // Limitar la espera a 120 segundos para evitar congelar indefinidamente la interfaz si mysqldump se bloquea
   if (process.waitForFinished(120000)) {
-    qDebug() << "Completada sin errores el backup de: " << nombre;
-    return true;
+    const QFileInfo fi(nombre);
+    if (process.exitStatus() == QProcess::NormalExit &&
+        process.exitCode() == 0 && fi.exists() && fi.size() > 0) {
+      qDebug() << "Completada sin errores el backup de:" << nombre
+               << "(" << fi.size() << "bytes)";
+      return true;
+    }
+    qWarning() << "Backup fallido (exitCode:" << process.exitCode()
+               << ", tamaño:" << fi.size()
+               << "):" << QString::fromUtf8(process.readAllStandardError());
+    if (fi.exists() && fi.size() == 0) {
+      QFile::remove(nombre);
+    }
+    return false;
   } else {
     process.kill();
+    process.waitForFinished(3000);
     qDebug() << "Backup error o timeout tras 120s:";
     qDebug() << process.errorString();
   }
@@ -4295,8 +4379,9 @@ QStringList baseDatos::obtenerUltimoRegistroVerifactuAtomico(QSqlDatabase db) {
   QSqlQuery query(db);
   // FOR UPDATE bloquea la fila del último registro para que otro puesto
   // que intente leerla espere a que esta transacción termine.
-  if (query.exec("SELECT hash_actual, id_factura, fecha_hora FROM verifactu_logs "
-                 "ORDER BY id DESC LIMIT 1 FOR UPDATE")) {
+  if (query.exec("SELECT hash_actual, id_factura, "
+                 "DATE_FORMAT(fecha_hora, '%Y-%m-%d %H:%i:%s') "
+                 "FROM verifactu_logs ORDER BY id DESC LIMIT 1 FOR UPDATE")) {
     if (query.next()) {
       return QStringList()
           << query.value(0).toString()
@@ -4447,17 +4532,21 @@ QSqlQueryModel *baseDatos::consultarNotas(const QString &db,
                                           const QString &filtroEstado) {
   QString sql =
       "SELECT id, prioridad, titulo, usuario, "
-      "DATE_FORMAT(fecha_creacion, '%d/%m/%Y %H:%i') AS fecha_creacion, "
-      "IFNULL(DATE_FORMAT(fecha_limite, '%d/%m/%Y'), '') AS fecha_limite, "
+      "DATE_FORMAT(fecha_creacion, '%Y-%m-%d %H:%i') AS fecha_creacion, "
+      "IFNULL(DATE_FORMAT(fecha_limite, '%Y-%m-%d'), '') AS fecha_limite, "
       "estado, descripcion "
       "FROM notas";
-  if (!filtroEstado.isEmpty() && filtroEstado != "Todas")
-    sql += " WHERE estado = '" + filtroEstado + "'";
+  const bool filtrarEstado = !filtroEstado.isEmpty() && filtroEstado != "Todas";
+  if (filtrarEstado)
+    sql += " WHERE estado = :estado";
   sql +=
       " ORDER BY FIELD(prioridad,'Alta','Normal','Baja'), fecha_creacion DESC";
 
   QSqlQuery query(QSqlDatabase::database(db));
-  query.exec(sql);
+  query.prepare(sql);
+  if (filtrarEstado)
+    query.bindValue(":estado", filtroEstado);
+  query.exec();
   if (query.lastError().isValid())
     qWarning() << "Error al consultar notas:" << query.lastError().text();
 
@@ -6933,6 +7022,46 @@ bool baseDatos::inicializarEsquemaNube() {
          "  INDEX `idx_motivo` (`motivo`)"
          ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
 
+  // 8b. Facturas y albaranes de proveedores en la nube
+  q.exec("CREATE TABLE IF NOT EXISTS `facturas_nube` ("
+         "  `id_tienda` INT NOT NULL,"
+         "  `id_local` INT NOT NULL,"
+         "  `nFactura` VARCHAR(50) NOT NULL,"
+         "  `fechaFactura` DATE NOT NULL,"
+         "  `idProveedor` INT NOT NULL,"
+         "  `totalBase` DOUBLE NOT NULL DEFAULT 0,"
+         "  `totalIva` DOUBLE NOT NULL DEFAULT 0,"
+         "  `totalRe` DOUBLE NOT NULL DEFAULT 0,"
+         "  `total` DOUBLE NOT NULL DEFAULT 0,"
+         "  `vencimiento` DATE NOT NULL,"
+         "  `pagada` TINYINT(1) NOT NULL DEFAULT 0,"
+         "  `notas` MEDIUMTEXT DEFAULT NULL,"
+         "  `updated_at` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+         "  PRIMARY KEY (`id_tienda`, `id_local`),"
+         "  INDEX `idx_prov_fecha` (`idProveedor`, `fechaFactura`),"
+         "  INDEX `idx_nfactura` (`nFactura`),"
+         "  INDEX `idx_vencimiento` (`vencimiento`, `pagada`)"
+         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+
+  q.exec("CREATE TABLE IF NOT EXISTS `albaranes_nube` ("
+         "  `id_tienda` INT NOT NULL,"
+         "  `id_local` INT NOT NULL,"
+         "  `nFactura` VARCHAR(50) NOT NULL,"
+         "  `fechaFactura` DATE NOT NULL,"
+         "  `idProveedor` INT NOT NULL,"
+         "  `totalBase` DOUBLE NOT NULL DEFAULT 0,"
+         "  `totalIva` DOUBLE NOT NULL DEFAULT 0,"
+         "  `totalRe` DOUBLE NOT NULL DEFAULT 0,"
+         "  `total` DOUBLE NOT NULL DEFAULT 0,"
+         "  `facturada` TINYINT(1) NOT NULL DEFAULT 0,"
+         "  `idFactura` VARCHAR(50) DEFAULT NULL,"
+         "  `notas` MEDIUMTEXT DEFAULT NULL,"
+         "  `updated_at` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+         "  PRIMARY KEY (`id_tienda`, `id_local`),"
+         "  INDEX `idx_prov_fecha` (`idProveedor`, `fechaFactura`),"
+         "  INDEX `idx_nfactura` (`nFactura`)"
+         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+
   // Índices analíticos adicionales para máxima velocidad en la nube
   q.exec("ALTER TABLE `lineaspedido_nube` ADD INDEX IF NOT EXISTS `idx_prov_cod` (`idProveedor`, `cod`)");
   q.exec("ALTER TABLE `lineasticket_nube` ADD INDEX IF NOT EXISTS `idx_cod_fecha` (`cod`, `fecha`)");
@@ -7034,11 +7163,28 @@ bool baseDatos::crearTablasIA(QSqlDatabase &db) {
     q.exec("CREATE TABLE IF NOT EXISTS ia_config ("
            "id INTEGER PRIMARY KEY, "
            "modelo TEXT NOT NULL, "
+           "modelo_embedding TEXT DEFAULT 'nomic-embed-text', "
            "num_ctx INTEGER DEFAULT 32768, "
            "url_servidor TEXT DEFAULT '', "
            "id_tienda_origen INTEGER DEFAULT 1, "
            "updated_at TEXT DEFAULT (datetime('now', 'localtime'))"
            ");");
+
+    // Asegurar columna modelo_embedding en SQLite si la tabla venía de una versión anterior
+    {
+      bool tieneModeloEmbedding = false;
+      if (q.exec("PRAGMA table_info(ia_config)")) {
+        while (q.next()) {
+          if (q.value("name").toString().compare("modelo_embedding", Qt::CaseInsensitive) == 0) {
+            tieneModeloEmbedding = true;
+            break;
+          }
+        }
+      }
+      if (!tieneModeloEmbedding) {
+        q.exec("ALTER TABLE ia_config ADD COLUMN modelo_embedding TEXT DEFAULT 'nomic-embed-text';");
+      }
+    }
 
     // 2. ia_conocimiento
     q.exec("CREATE TABLE IF NOT EXISTS ia_conocimiento ("
@@ -7102,12 +7248,14 @@ bool baseDatos::crearTablasIA(QSqlDatabase &db) {
     q.exec("CREATE TABLE IF NOT EXISTS `ia_config` ("
            "  `id` INT PRIMARY KEY, "
            "  `modelo` VARCHAR(100) NOT NULL, "
+           "  `modelo_embedding` VARCHAR(100) DEFAULT 'nomic-embed-text', "
            "  `num_ctx` INT DEFAULT 32768, "
            "  `url_servidor` VARCHAR(255) DEFAULT '', "
            "  `id_tienda_origen` INT DEFAULT 1, "
            "  `updated_at` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
 
+    q.exec("ALTER TABLE `ia_config` ADD COLUMN IF NOT EXISTS `modelo_embedding` VARCHAR(100) DEFAULT 'nomic-embed-text'");
     q.exec("ALTER TABLE `ia_config` ADD COLUMN IF NOT EXISTS `id_tienda_origen` INT DEFAULT 1");
     q.exec("ALTER TABLE `ia_config` ADD COLUMN IF NOT EXISTS `num_ctx` INT DEFAULT 32768");
     q.exec("ALTER TABLE `ia_config` ADD COLUMN IF NOT EXISTS `url_servidor` VARCHAR(255) DEFAULT ''");
@@ -7214,9 +7362,9 @@ bool baseDatos::subirTicketNube(int idTienda, int nTicket, const QString &fecha,
 
   QSqlDatabase dbNube;
   if (connPropia) {
-    QSqlDatabase dbSrc = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
-    dbNube = QSqlDatabase::cloneDatabase(dbSrc, connName);
+    dbNube = QSqlDatabase::cloneDatabase(SyncManager::CONEXION_NUBE, connName);
     if (!dbNube.open()) {
+      dbNube = QSqlDatabase();
       QSqlDatabase::removeDatabase(connName);
       return false;
     }
@@ -7331,9 +7479,9 @@ bool baseDatos::subirArqueoNube(int idTienda, int idLocal, const QString &fecha,
 
   QSqlDatabase dbNube;
   if (connPropia) {
-    QSqlDatabase dbSrc = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
-    dbNube = QSqlDatabase::cloneDatabase(dbSrc, connName);
+    dbNube = QSqlDatabase::cloneDatabase(SyncManager::CONEXION_NUBE, connName);
     if (!dbNube.open()) {
+      dbNube = QSqlDatabase();
       QSqlDatabase::removeDatabase(connName);
       return false;
     }

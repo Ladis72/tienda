@@ -204,11 +204,9 @@ void Cajas::ventas()
         }
     }
 
-    // Sumar los anticipos netos de encargos en efectivo recibidos desde el último arqueo
-    double anticiposEfectivo = base->anticiposEfectivoDesdeUltimoArqueo(fechaUltimoArqueo,
-                                                                        horaUltimoArqueo,
-                                                                        conf->getConexionLocal());
-    ventasEfectivo += anticiposEfectivo;
+    // Nota: los anticipos en efectivo (y sus devoluciones) ya se registran en
+    // entradasSalidas y se suman en Cajas::ES() (salidas). No se suman aquí
+    // con anticiposEfectivoDesdeUltimoArqueo() para evitar contarlos dos veces.
 
     // Sumar los anticipos de encargos en tarjeta/no-efectivo recibidos desde el último arqueo
     double anticiposTarjeta = base->anticiposNoEfectivoDesdeUltimoArqueo(fechaUltimoArqueo,

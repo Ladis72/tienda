@@ -6,9 +6,15 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>950</width>
-    <height>680</height>
+    <width>1120</width>
+    <height>740</height>
    </rect>
+  </property>
+  <property name="minimumSize">
+   <size>
+    <width>820</width>
+    <height>520</height>
+   </size>
   </property>
   <property name="windowTitle">
    <string>Enriquecimiento Masivo de Fichas de Producto con IA y Fuentes Web</string>
@@ -16,48 +22,66 @@
   <property name="styleSheet">
    <string notr="true">QDialog { background-color: #f8f9fa; }</string>
   </property>
-  <layout class="QVBoxLayout" name="verticalLayoutPrincipal">
+  <layout class="QVBoxLayout" name="verticalLayoutPrincipal" stretch="0,0,0,0,1,0">
    <property name="spacing">
-    <number>10</number>
+    <number>6</number>
    </property>
    <property name="leftMargin">
-    <number>14</number>
+    <number>10</number>
    </property>
    <property name="topMargin">
-    <number>14</number>
+    <number>8</number>
    </property>
    <property name="rightMargin">
-    <number>14</number>
+    <number>10</number>
    </property>
    <property name="bottomMargin">
-    <number>14</number>
+    <number>8</number>
    </property>
    <item>
     <widget class="QFrame" name="frameCabecera">
+     <property name="sizePolicy">
+      <sizepolicy hsizetype="Preferred" vsizetype="Maximum">
+       <horstretch>0</horstretch>
+       <verstretch>0</verstretch>
+      </sizepolicy>
+     </property>
      <property name="styleSheet">
       <string notr="true">QFrame#frameCabecera {
     background-color: #e8f5e9;
     border: 1px solid #c8e6c9;
-    border-radius: 8px;
-    padding: 8px;
+    border-radius: 6px;
+    padding: 4px 8px;
 }</string>
      </property>
      <layout class="QHBoxLayout" name="horizontalLayoutCabecera">
+      <property name="leftMargin">
+       <number>4</number>
+      </property>
+      <property name="topMargin">
+       <number>2</number>
+      </property>
+      <property name="rightMargin">
+       <number>4</number>
+      </property>
+      <property name="bottomMargin">
+       <number>2</number>
+      </property>
       <item>
        <widget class="QLabel" name="labelIcono">
         <property name="maximumSize">
          <size>
-          <width>40</width>
-          <height>40</height>
+          <width>26</width>
+          <height>26</height>
          </size>
-        </property>
-        <property name="text">
-         <string>📦</string>
         </property>
         <property name="font">
          <font>
-          <pointsize>22</pointsize>
+          <pointsize>15</pointsize>
          </font>
+        </property>
+        <property name="text">
+         <string>📦</string>
         </property>
         <property name="alignment">
          <set>Qt::AlignmentFlag::AlignCenter</set>
@@ -67,13 +91,13 @@
       <item>
        <layout class="QVBoxLayout" name="verticalLayoutTitulos">
         <property name="spacing">
-         <number>2</number>
+         <number>1</number>
         </property>
         <item>
          <widget class="QLabel" name="labelTitulo">
           <property name="font">
            <font>
-            <pointsize>13</pointsize>
+            <pointsize>11</pointsize>
             <bold>true</bold>
            </font>
           </property>
@@ -87,6 +111,11 @@
         </item>
         <item>
          <widget class="QLabel" name="labelSubtitulo">
+          <property name="font">
+           <font>
+            <pointsize>9</pointsize>
+           </font>
+          </property>
           <property name="styleSheet">
            <string notr="true">color: #555555;</string>
           </property>
@@ -105,7 +134,7 @@
         <property name="sizeHint" stdset="0">
          <size>
           <width>40</width>
-          <height>20</height>
+          <height>10</height>
          </size>
         </property>
        </spacer>
@@ -115,14 +144,35 @@
    </item>
    <item>
     <widget class="QGroupBox" name="groupBoxFiltros">
+     <property name="sizePolicy">
+      <sizepolicy hsizetype="Preferred" vsizetype="Maximum">
+       <horstretch>0</horstretch>
+       <verstretch>0</verstretch>
+      </sizepolicy>
+     </property>
      <property name="title">
       <string>Filtros y Opciones de Catalogación</string>
      </property>
-     <layout class="QHBoxLayout" name="horizontalLayoutFiltros">
-      <property name="spacing">
-       <number>12</number>
+     <layout class="QGridLayout" name="gridLayoutFiltros">
+      <property name="leftMargin">
+       <number>8</number>
       </property>
-      <item>
+      <property name="topMargin">
+       <number>4</number>
+      </property>
+      <property name="rightMargin">
+       <number>8</number>
+      </property>
+      <property name="bottomMargin">
+       <number>6</number>
+      </property>
+      <property name="horizontalSpacing">
+       <number>10</number>
+      </property>
+      <property name="verticalSpacing">
+       <number>4</number>
+      </property>
+      <item row="0" column="0">
        <widget class="QCheckBox" name="checkBoxSoloSinNotas">
         <property name="text">
          <string>Solo artículos sin notas</string>
@@ -132,7 +182,7 @@
         </property>
        </widget>
       </item>
-      <item>
+      <item row="0" column="1">
        <widget class="QCheckBox" name="checkBoxAleatorio">
         <property name="toolTip">
          <string>Carga una selección aleatoria de artículos del catálogo en vez de los últimos registrados</string>
@@ -145,7 +195,7 @@
         </property>
        </widget>
       </item>
-      <item>
+      <item row="0" column="2">
        <widget class="QCheckBox" name="checkBoxSoloEanValido">
         <property name="text">
          <string>Solo con EAN válido</string>
@@ -155,7 +205,7 @@
         </property>
        </widget>
       </item>
-      <item>
+      <item row="0" column="3">
        <widget class="QCheckBox" name="checkBoxModoInteractivo">
         <property name="toolTip">
          <string>Pausa en cada artículo generado para que puedas revisar, editar, aceptar o rechazar la nota antes de continuar con el siguiente</string>
@@ -168,7 +218,7 @@
         </property>
        </widget>
       </item>
-      <item>
+      <item row="0" column="4">
        <widget class="QCheckBox" name="checkBoxActualizarBD">
         <property name="toolTip">
          <string>Guarda automáticamente en MariaDB las fichas con estado OK sin detenerse a pedir confirmación individual</string>
@@ -181,8 +231,11 @@
         </property>
        </widget>
       </item>
-      <item>
+      <item row="1" column="0">
        <layout class="QHBoxLayout" name="horizontalLayoutLimite">
+        <property name="spacing">
+         <number>6</number>
+        </property>
         <item>
          <widget class="QLabel" name="labelLimite">
           <property name="text">
@@ -203,9 +256,58 @@
           </property>
          </widget>
         </item>
+        <item>
+         <spacer name="horizontalSpacerLimite">
+          <property name="orientation">
+           <enum>Qt::Orientation::Horizontal</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>10</width>
+            <height>10</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
        </layout>
       </item>
-      <item>
+      <item row="1" column="1">
+       <layout class="QHBoxLayout" name="horizontalLayoutStock">
+        <property name="spacing">
+         <number>6</number>
+        </property>
+        <item>
+         <widget class="QLabel" name="labelFiltroStock">
+          <property name="text">
+           <string>Stock:</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QComboBox" name="comboBoxFiltroStock">
+          <property name="toolTip">
+           <string>Filtra los artículos a catalogar según su stock disponible (en esta tienda o en cualquiera de las tiendas de la nube)</string>
+          </property>
+          <item>
+           <property name="text">
+            <string>Todos</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Solo con stock local</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Solo con stock en la nube</string>
+           </property>
+          </item>
+         </widget>
+        </item>
+       </layout>
+      </item>
+      <item row="1" column="2">
        <spacer name="horizontalSpacerFiltros">
         <property name="orientation">
          <enum>Qt::Orientation::Horizontal</enum>
@@ -213,19 +315,19 @@
         <property name="sizeHint" stdset="0">
          <size>
           <width>40</width>
-          <height>20</height>
+          <height>10</height>
          </size>
         </property>
        </spacer>
       </item>
-      <item>
+      <item row="1" column="3">
        <widget class="QPushButton" name="pushButtonCargarLista">
         <property name="text">
          <string>🔍 Buscar Artículos</string>
         </property>
        </widget>
       </item>
-      <item>
+      <item row="1" column="4">
        <widget class="QPushButton" name="pushButtonExcluir">
         <property name="styleSheet">
          <string notr="true">QPushButton {
@@ -233,7 +335,7 @@
     color: #b91c1c;
     border: 1px solid #fca5a5;
     border-radius: 4px;
-    padding: 5px 10px;
+    padding: 4px 10px;
     font-weight: bold;
 }
 QPushButton:hover {
@@ -254,33 +356,39 @@ QPushButton:hover {
    <item>
     <layout class="QHBoxLayout" name="horizontalLayoutMetricas">
      <property name="spacing">
-      <number>10</number>
+      <number>8</number>
      </property>
      <item>
       <widget class="QFrame" name="frameStatTotal">
-       <property name="styleSheet">
-        <string notr="true">background-color: #e0f2fe; border: 1px solid #bae6fd; border-radius: 6px; padding: 6px;</string>
+       <property name="sizePolicy">
+        <sizepolicy hsizetype="Preferred" vsizetype="Maximum">
+         <horstretch>0</horstretch>
+         <verstretch>0</verstretch>
+        </sizepolicy>
        </property>
-       <layout class="QVBoxLayout" name="verticalLayoutStatTotal">
+       <property name="styleSheet">
+        <string notr="true">background-color: #e0f2fe; border: 1px solid #bae6fd; border-radius: 5px; padding: 2px 6px;</string>
+       </property>
+       <layout class="QHBoxLayout" name="horizontalLayoutStatTotal">
         <property name="spacing">
-         <number>1</number>
+         <number>6</number>
         </property>
         <property name="leftMargin">
-         <number>4</number>
+         <number>8</number>
         </property>
         <property name="topMargin">
-         <number>4</number>
+         <number>3</number>
         </property>
         <property name="rightMargin">
-         <number>4</number>
+         <number>8</number>
         </property>
         <property name="bottomMargin">
-         <number>4</number>
+         <number>3</number>
         </property>
         <item>
          <widget class="QLabel" name="labelTotalTitulo">
           <property name="text">
-           <string>Artículos en cola</string>
+           <string>Artículos en cola:</string>
           </property>
           <property name="alignment">
            <set>Qt::AlignmentFlag::AlignCenter</set>
@@ -291,12 +399,12 @@ QPushButton:hover {
          <widget class="QLabel" name="labelTotalValor">
           <property name="font">
            <font>
-            <pointsize>14</pointsize>
+            <pointsize>11</pointsize>
             <bold>true</bold>
            </font>
           </property>
           <property name="styleSheet">
-           <string notr="true">color: #0369a1;</string>
+           <string notr="true">color: #0369a1; border: none; padding: 0px;</string>
           </property>
           <property name="text">
            <string>0</string>
@@ -311,29 +419,35 @@ QPushButton:hover {
      </item>
      <item>
       <widget class="QFrame" name="frameStatOk">
-       <property name="styleSheet">
-        <string notr="true">background-color: #dcfce7; border: 1px solid #bbf7d0; border-radius: 6px; padding: 6px;</string>
+       <property name="sizePolicy">
+        <sizepolicy hsizetype="Preferred" vsizetype="Maximum">
+         <horstretch>0</horstretch>
+         <verstretch>0</verstretch>
+        </sizepolicy>
        </property>
-       <layout class="QVBoxLayout" name="verticalLayoutStatOk">
+       <property name="styleSheet">
+        <string notr="true">background-color: #dcfce7; border: 1px solid #bbf7d0; border-radius: 5px; padding: 2px 6px;</string>
+       </property>
+       <layout class="QHBoxLayout" name="horizontalLayoutStatOk">
         <property name="spacing">
-         <number>1</number>
+         <number>6</number>
         </property>
         <property name="leftMargin">
-         <number>4</number>
+         <number>8</number>
         </property>
         <property name="topMargin">
-         <number>4</number>
+         <number>3</number>
         </property>
         <property name="rightMargin">
-         <number>4</number>
+         <number>8</number>
         </property>
         <property name="bottomMargin">
-         <number>4</number>
+         <number>3</number>
         </property>
         <item>
          <widget class="QLabel" name="labelOkTitulo">
           <property name="text">
-           <string>✅ Verificados (OK)</string>
+           <string>✅ Verificados (OK):</string>
           </property>
           <property name="alignment">
            <set>Qt::AlignmentFlag::AlignCenter</set>
@@ -344,12 +458,12 @@ QPushButton:hover {
          <widget class="QLabel" name="labelOkValor">
           <property name="font">
            <font>
-            <pointsize>14</pointsize>
+            <pointsize>11</pointsize>
             <bold>true</bold>
            </font>
           </property>
           <property name="styleSheet">
-           <string notr="true">color: #15803d;</string>
+           <string notr="true">color: #15803d; border: none; padding: 0px;</string>
           </property>
           <property name="text">
            <string>0</string>
@@ -364,29 +478,35 @@ QPushButton:hover {
      </item>
      <item>
       <widget class="QFrame" name="frameStatRevisar">
-       <property name="styleSheet">
-        <string notr="true">background-color: #fef3c7; border: 1px solid #fde68a; border-radius: 6px; padding: 6px;</string>
+       <property name="sizePolicy">
+        <sizepolicy hsizetype="Preferred" vsizetype="Maximum">
+         <horstretch>0</horstretch>
+         <verstretch>0</verstretch>
+        </sizepolicy>
        </property>
-       <layout class="QVBoxLayout" name="verticalLayoutStatRevisar">
+       <property name="styleSheet">
+        <string notr="true">background-color: #fef3c7; border: 1px solid #fde68a; border-radius: 5px; padding: 2px 6px;</string>
+       </property>
+       <layout class="QHBoxLayout" name="horizontalLayoutStatRevisar">
         <property name="spacing">
-         <number>1</number>
+         <number>6</number>
         </property>
         <property name="leftMargin">
-         <number>4</number>
+         <number>8</number>
         </property>
         <property name="topMargin">
-         <number>4</number>
+         <number>3</number>
         </property>
         <property name="rightMargin">
-         <number>4</number>
+         <number>8</number>
         </property>
         <property name="bottomMargin">
-         <number>4</number>
+         <number>3</number>
         </property>
         <item>
          <widget class="QLabel" name="labelRevisarTitulo">
           <property name="text">
-           <string>⚠️ A Revisar</string>
+           <string>⚠️ A Revisar:</string>
           </property>
           <property name="alignment">
            <set>Qt::AlignmentFlag::AlignCenter</set>
@@ -397,12 +517,12 @@ QPushButton:hover {
          <widget class="QLabel" name="labelRevisarValor">
           <property name="font">
            <font>
-            <pointsize>14</pointsize>
+            <pointsize>11</pointsize>
             <bold>true</bold>
            </font>
           </property>
           <property name="styleSheet">
-           <string notr="true">color: #b45309;</string>
+           <string notr="true">color: #b45309; border: none; padding: 0px;</string>
           </property>
           <property name="text">
            <string>0</string>
@@ -417,29 +537,35 @@ QPushButton:hover {
      </item>
      <item>
       <widget class="QFrame" name="frameStatError">
-       <property name="styleSheet">
-        <string notr="true">background-color: #fee2e2; border: 1px solid #fecaca; border-radius: 6px; padding: 6px;</string>
+       <property name="sizePolicy">
+        <sizepolicy hsizetype="Preferred" vsizetype="Maximum">
+         <horstretch>0</horstretch>
+         <verstretch>0</verstretch>
+        </sizepolicy>
        </property>
-       <layout class="QVBoxLayout" name="verticalLayoutStatError">
+       <property name="styleSheet">
+        <string notr="true">background-color: #fee2e2; border: 1px solid #fecaca; border-radius: 5px; padding: 2px 6px;</string>
+       </property>
+       <layout class="QHBoxLayout" name="horizontalLayoutStatError">
         <property name="spacing">
-         <number>1</number>
+         <number>6</number>
         </property>
         <property name="leftMargin">
-         <number>4</number>
+         <number>8</number>
         </property>
         <property name="topMargin">
-         <number>4</number>
+         <number>3</number>
         </property>
         <property name="rightMargin">
-         <number>4</number>
+         <number>8</number>
         </property>
         <property name="bottomMargin">
-         <number>4</number>
+         <number>3</number>
         </property>
         <item>
          <widget class="QLabel" name="labelErrorTitulo">
           <property name="text">
-           <string>❌ Errores</string>
+           <string>❌ Errores:</string>
           </property>
           <property name="alignment">
            <set>Qt::AlignmentFlag::AlignCenter</set>
@@ -450,12 +576,12 @@ QPushButton:hover {
          <widget class="QLabel" name="labelErrorValor">
           <property name="font">
            <font>
-            <pointsize>14</pointsize>
+            <pointsize>11</pointsize>
             <bold>true</bold>
            </font>
           </property>
           <property name="styleSheet">
-           <string notr="true">color: #b91c1c;</string>
+           <string notr="true">color: #b91c1c; border: none; padding: 0px;</string>
           </property>
           <property name="text">
            <string>0</string>
@@ -486,6 +612,12 @@ QPushButton:hover {
      </item>
      <item>
       <widget class="QProgressBar" name="progressBarLote">
+       <property name="maximumSize">
+        <size>
+         <width>16777215</width>
+         <height>18</height>
+        </size>
+       </property>
        <property name="value">
         <number>0</number>
        </property>
@@ -498,10 +630,31 @@ QPushButton:hover {
    </item>
    <item>
     <widget class="QSplitter" name="splitterResultados">
+     <property name="sizePolicy">
+      <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
+       <horstretch>0</horstretch>
+       <verstretch>1</verstretch>
+      </sizepolicy>
+     </property>
      <property name="orientation">
       <enum>Qt::Orientation::Vertical</enum>
      </property>
+     <property name="childrenCollapsible">
+      <bool>false</bool>
+     </property>
      <widget class="QTableWidget" name="tableWidgetResultados">
+      <property name="sizePolicy">
+       <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
+        <horstretch>0</horstretch>
+        <verstretch>2</verstretch>
+       </sizepolicy>
+      </property>
+      <property name="minimumSize">
+       <size>
+        <width>0</width>
+        <height>160</height>
+       </size>
+      </property>
       <property name="alternatingRowColors">
        <bool>true</bool>
       </property>
@@ -516,21 +669,36 @@ QPushButton:hover {
       </property>
      </widget>
      <widget class="QGroupBox" name="groupBoxPrevisualizacion">
+      <property name="sizePolicy">
+       <sizepolicy hsizetype="Expanding" vsizetype="Preferred">
+        <horstretch>0</horstretch>
+        <verstretch>1</verstretch>
+       </sizepolicy>
+      </property>
+      <property name="minimumSize">
+       <size>
+        <width>0</width>
+        <height>120</height>
+       </size>
+      </property>
       <property name="title">
        <string>📝 Previsualización y Revisión Individual de la Ficha</string>
       </property>
       <layout class="QVBoxLayout" name="verticalLayoutPrevisualizacion">
+       <property name="spacing">
+        <number>4</number>
+       </property>
        <property name="leftMargin">
-        <number>8</number>
+        <number>6</number>
        </property>
        <property name="topMargin">
-        <number>8</number>
+        <number>4</number>
        </property>
        <property name="rightMargin">
-        <number>8</number>
+        <number>6</number>
        </property>
        <property name="bottomMargin">
-        <number>8</number>
+        <number>6</number>
        </property>
        <item>
         <layout class="QHBoxLayout" name="horizontalLayoutHeaderFicha">
@@ -554,7 +722,7 @@ QPushButton:hover {
            <property name="sizeHint" stdset="0">
             <size>
              <width>40</width>
-             <height>20</height>
+             <height>10</height>
             </size>
            </property>
           </spacer>
@@ -570,6 +738,12 @@ QPushButton:hover {
        </item>
        <item>
         <widget class="QTextEdit" name="textEditFichaDetalle">
+         <property name="minimumSize">
+          <size>
+           <width>0</width>
+           <height>65</height>
+          </size>
+         </property>
          <property name="placeholderText">
           <string>El contenido de la ficha técnica generada (Indicación, Composición, Posología, Contraindicaciones y Fuentes) aparecerá aquí para que puedas revisarlo y editarlo directamente antes de aceptarlo.</string>
          </property>
@@ -577,13 +751,19 @@ QPushButton:hover {
        </item>
        <item>
         <widget class="QLabel" name="labelFuentesFicha">
+         <property name="sizePolicy">
+          <sizepolicy hsizetype="Preferred" vsizetype="Maximum">
+           <horstretch>0</horstretch>
+           <verstretch>0</verstretch>
+          </sizepolicy>
+         </property>
          <property name="font">
           <font>
            <pointsize>9</pointsize>
           </font>
          </property>
          <property name="styleSheet">
-          <string notr="true">padding: 4px 8px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 4px; color: #475569;</string>
+          <string notr="true">padding: 3px 8px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 4px; color: #475569;</string>
          </property>
          <property name="text">
           <string/>
@@ -609,7 +789,7 @@ QPushButton:hover {
     color: white;
     font-weight: bold;
     border-radius: 4px;
-    padding: 6px 14px;
+    padding: 5px 12px;
 }
 QPushButton:hover {
     background-color: #388e3c;
@@ -628,7 +808,7 @@ QPushButton:hover {
     color: #b91c1c;
     border: 1px solid #fecaca;
     border-radius: 4px;
-    padding: 6px 14px;
+    padding: 5px 12px;
     font-weight: bold;
 }
 QPushButton:hover {
@@ -655,7 +835,7 @@ QPushButton:hover {
            <property name="sizeHint" stdset="0">
             <size>
              <width>40</width>
-             <height>20</height>
+             <height>10</height>
             </size>
            </property>
           </spacer>
@@ -715,6 +895,19 @@ QPushButton:hover {
         <string>⏹️ Detener</string>
        </property>
       </widget>
+     </item>
+     <item>
+      <spacer name="horizontalSpacerAcciones">
+       <property name="orientation">
+        <enum>Qt::Orientation::Horizontal</enum>
+       </property>
+       <property name="sizeHint" stdset="0">
+        <size>
+         <width>40</width>
+         <height>10</height>
+        </size>
+       </property>
+      </spacer>
      </item>
      <item>
       <widget class="QPushButton" name="pushButtonCerrar">

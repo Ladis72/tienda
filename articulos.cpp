@@ -480,8 +480,10 @@ QStringList Articulos::recogerDatosFormulario() {
   } else {
     listaDatosFormulario.append(ui->lineEditEncargados->text());
   }
-  listaDatosFormulario.append(ui->dateEditUltimaVenta->text());
-  listaDatosFormulario.append(ui->dateEditUltimoPedido->text());
+  listaDatosFormulario.append(
+      ui->dateEditUltimaVenta->date().toString("yyyy-MM-dd"));
+  listaDatosFormulario.append(
+      ui->dateEditUltimoPedido->date().toString("yyyy-MM-dd"));
   if (ui->lineEditCodFamila->text().isEmpty()) {
     listaDatosFormulario.append("0");
   } else {
@@ -625,7 +627,7 @@ void Articulos::cargarCompras() {
 }
 
 void Articulos::cargarCodAux() {
-  QString codSanitizado = escSQL(ui->lineEditCod->text());
+  QString codSanitizado = escSQL(ui->lineEditCod->text().trimmed());
   if (modeloAux) {
     delete modeloAux;
     modeloAux = nullptr;
@@ -633,15 +635,40 @@ void Articulos::cargarCodAux() {
   modeloAux = new QSqlTableModel(
       this, QSqlDatabase::database(conf->getConexionLocal()));
   modeloAux->setTable("codaux");
-  modeloAux->setEditStrategy(QSqlTableModel::OnRowChange);
+  // Evitar escrituras implícitas por fila; las altas y bajas se gestionan por SQL explícito
+  modeloAux->setEditStrategy(QSqlTableModel::OnManualSubmit);
 
   // Se sanitiza la entrada rodeándola con comillas simples y escapando comillas
   // y barras internas (evita inyección vía backslash)
   modeloAux->setFilter(QString("cod = '%1'").arg(codSanitizado));
 
   modeloAux->select();
+
+  // Cabeceras legibles y ocultación de columnas técnicas de sincronización
+  const int colId = modeloAux->fieldIndex("id");
+  const int colCod = modeloAux->fieldIndex("cod");
+  const int colAux = modeloAux->fieldIndex("aux");
+  const int colTienda = modeloAux->fieldIndex("id_tienda_origen");
+  const int colUpdated = modeloAux->fieldIndex("updated_at");
+
+  if (colCod >= 0) {
+    modeloAux->setHeaderData(colCod, Qt::Horizontal, tr("Código"));
+  }
+  if (colAux >= 0) {
+    modeloAux->setHeaderData(colAux, Qt::Horizontal, tr("Código auxiliar"));
+  }
+
   ui->tableViewAux->setModel(modeloAux);
-  ui->tableViewAux->hideColumn(0);
+  ui->tableViewAux->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  ui->tableViewAux->setSelectionBehavior(QAbstractItemView::SelectRows);
+  ui->tableViewAux->setSelectionMode(QAbstractItemView::SingleSelection);
+
+  if (colId >= 0) ui->tableViewAux->hideColumn(colId);
+  if (colTienda >= 0) ui->tableViewAux->hideColumn(colTienda);
+  if (colUpdated >= 0) ui->tableViewAux->hideColumn(colUpdated);
+
+  ui->tableViewAux->resizeColumnsToContents();
+  ui->tableViewAux->horizontalHeader()->setStretchLastSection(true);
 }
 
 void Articulos::llenarComboFormatos() {
@@ -775,7 +802,11 @@ void Articulos::llenarStockRemoto(QString ean) {
       double cVal = lotes.record().value("cantidad").toDouble();
       if (cVal == 0) continue; // Evitar mostrar registros huérfanos con cantidad 0
       QTreeWidgetItem *lote = new QTreeWidgetItem(item);
-      lote->setText(0, lotes.record().value("fecha").toString());
+      const QVariant fVar = lotes.record().value("fecha");
+      const QString fStr = fVar.toDate().isValid()
+                               ? fVar.toDate().toString("yyyy-MM-dd")
+                               : fVar.toString();
+      lote->setText(0, fStr);
       lote->setText(1, lotes.record().value("cantidad").toString());
       QString L = lotes.value("lote").toString();
       if (!L.isEmpty())
@@ -888,6 +919,10 @@ DatosGrafico Articulos::extraerVentasPorFechas(QSqlQueryModel *modelo) {
   if (!modelo || modelo->rowCount() == 0 || modelo->columnCount() < 3)
     return datos; // modelo vacío o mal estructurado
 
+  while (modelo->canFetchMore()) {
+    modelo->fetchMore();
+  }
+
   QString nombreProducto = modelo->data(modelo->index(0, 0)).toString();
   datos.titulo = QString("Evolución de ventas: %1").arg(nombreProducto);
   QString formatoFecha;
@@ -918,6 +953,11 @@ DatosGrafico Articulos::extraerVentasPorFechas(QSqlQueryModel *modelo) {
     QString fecha = modelo->data(modelo->index(fila, 1)).toString();
     double cantidad = modelo->data(modelo->index(fila, 2)).toDouble();
     mapaDatos[fecha] += cantidad;
+  }
+
+  if (granularidad.isEmpty() || !fechaMin.isValid() || !fechaMax.isValid() ||
+      fechaMin > fechaMax) {
+    return datos;
   }
 
   QDate actual = fechaMin;
@@ -1054,8 +1094,8 @@ void Articulos::borrarFormulario() {
   foreach (QLineEdit *le, ui->General->findChildren<QLineEdit *>()) {
     le->clear();
   }
-  ui->dateEditUltimaVenta->setDate(QDate::fromString("2000-01-01"));
-  ui->dateEditUltimoPedido->setDate(QDate::fromString("2000-01-01"));
+  ui->dateEditUltimaVenta->setDate(QDate(2000, 1, 1));
+  ui->dateEditUltimoPedido->setDate(QDate(2000, 1, 1));
   ui->labelFoto->clear();
   ui->labelNombreProducto->clear();
   ui->labelPrecioGrande->setText("0.00 €");
@@ -1171,12 +1211,20 @@ void Articulos::on_pushButtonBorrar_clicked() {
   msgBox.setButtonText(QMessageBox::No, "Cancelar");
 
   if (msgBox.exec() == QMessageBox::Yes) {
-    base.borrarLotesArticulo(conf->getConexionLocal(), ui->lineEditCod->text());
-    if (base.borrarArticulo(QSqlDatabase::database(conf->getConexionLocal()),
-                            ui->lineEditCod->text())) {
+    QSqlDatabase db = QSqlDatabase::database(conf->getConexionLocal());
+    if (!db.transaction()) {
+      QMessageBox::critical(this, "Error",
+                            "No se pudo iniciar la transacción de borrado.");
+      return;
+    }
+    const QString codBorrar = ui->lineEditCod->text();
+    const bool lotesOk = base.borrarLotesArticulo(conf->getConexionLocal(), codBorrar);
+    const bool artOk = lotesOk && base.borrarArticulo(db, codBorrar);
+    if (artOk && db.commit()) {
       QMessageBox::information(this, "Éxito",
                                "El artículo ha sido eliminado correctamente.");
     } else {
+      db.rollback();
       QMessageBox::critical(this, "Error", "No se pudo eliminar el artículo.");
     }
     recargarTabla();
@@ -1363,7 +1411,12 @@ void Articulos::on_lineEditDesc_returnPressed() {
   qDebug() << consulta.lastError().text();
   BuscarProducto *buscar = new BuscarProducto(this, consulta);
   if (buscar->exec() == QDialog::Accepted) {
-    for (int i = 0; i < modeloTabla->rowCount(); i++) {
+    for (int i = 0;; i++) {
+      if (i >= modeloTabla->rowCount()) {
+        if (!modeloTabla->canFetchMore()) break;
+        modeloTabla->fetchMore();
+        if (i >= modeloTabla->rowCount()) break;
+      }
       if (modeloTabla->record(i).value("cod").toString() == buscar->resultado) {
         if (mapper) mapper->setCurrentIndex(i);
         refrescarBotones(i);
@@ -1384,7 +1437,12 @@ void Articulos::on_pushButtonBuscarNotas_clicked() {
   BuscarPorNotas *buscarNotas = new BuscarPorNotas(this, consulta);
   if (buscarNotas->exec() == QDialog::Accepted) {
     // Si el usuario selecciona un artículo, actualizar la posición del mapper al código retornado
-    for (int i = 0; i < modeloTabla->rowCount(); i++) {
+    for (int i = 0;; i++) {
+      if (i >= modeloTabla->rowCount()) {
+        if (!modeloTabla->canFetchMore()) break;
+        modeloTabla->fetchMore();
+        if (i >= modeloTabla->rowCount()) break;
+      }
       if (modeloTabla->record(i).value("cod").toString() == buscarNotas->resultado) {
         if (mapper) mapper->setCurrentIndex(i);
         refrescarBotones(i);
@@ -1442,9 +1500,18 @@ void Articulos::on_pushButtonFotosLote_clicked() {
 }
 
 void Articulos::on_lineEditCod_returnPressed() {
-  for (int i = 0; i < modeloTabla->rowCount(); i++) {
-    if (modeloTabla->record(i).value("cod").toString() ==
-        ui->lineEditCod->text()) {
+  const QString codEntrada = ui->lineEditCod->text().trimmed();
+  if (codEntrada.isEmpty()) {
+    return;
+  }
+
+  for (int i = 0;; i++) {
+    if (i >= modeloTabla->rowCount()) {
+      if (!modeloTabla->canFetchMore()) break;
+      modeloTabla->fetchMore();
+      if (i >= modeloTabla->rowCount()) break;
+    }
+    if (modeloTabla->record(i).value("cod").toString().trimmed() == codEntrada) {
       if (mapper) mapper->setCurrentIndex(i);
       refrescarBotones(i);
       return;
@@ -1452,9 +1519,10 @@ void Articulos::on_lineEditCod_returnPressed() {
   }
   qDebug() << "MAL";
   QString cod =
-      base.codigoDesdeAux(conf->getConexionLocal(), ui->lineEditCod->text());
+      base.codigoDesdeAux(conf->getConexionLocal(), codEntrada);
   QSqlRecord registroProd =
-      base.consulta_producto(conf->getConexionLocal(), cod);
+      cod.isEmpty() ? QSqlRecord()
+                    : base.consulta_producto(conf->getConexionLocal(), cod);
 
   if (!registroProd.isEmpty()) {
     ui->lineEditCod->setText(registroProd.value("cod").toString());
@@ -1674,7 +1742,12 @@ void Articulos::on_pushButtonCambiarCodigo_clicked() {
            "El proceso ha terminado exitosamente."));
     recargarTabla();
     // Buscar el nuevo registro para posicionar el cursor
-    for (int i = 0; i < modeloTabla->rowCount(); ++i) {
+    for (int i = 0;; ++i) {
+      if (i >= modeloTabla->rowCount()) {
+        if (!modeloTabla->canFetchMore()) break;
+        modeloTabla->fetchMore();
+        if (i >= modeloTabla->rowCount()) break;
+      }
       if (modeloTabla->record(i).value("cod").toString() == newCod) {
         if (mapper) mapper->setCurrentIndex(i);
         refrescarBotones(i);
@@ -1754,24 +1827,90 @@ void Articulos::on_pushButtonVer_clicked() {
 }
 
 void Articulos::on_pushButtonAnadir_clicked() {
+  const QString cod = ui->lineEditCod->text().trimmed();
+  const QString aux = ui->lineEditAux->text().trimmed();
+
   // Verificar que exista un código de artículo antes de asociarle un código auxiliar
-  if (ui->lineEditCod->text().trimmed().isEmpty()) {
+  if (cod.isEmpty()) {
     QMessageBox::warning(this, tr("ATENCIÓN"),
                          tr("No se puede añadir un código auxiliar si el artículo no tiene código."));
     ui->lineEditCod->setFocus();
     return;
   }
 
-  if (!ui->lineEditAux->text().isEmpty()) {
-    modeloAux->insertRow(0);
-    QSqlRecord record = modeloAux->record();
-    record.setValue(1, ui->lineEditCod->text());
-    record.setValue(2, ui->lineEditAux->text());
-    modeloAux->setRecord(0, record);
-    modeloAux->submitAll();
-    cargarCodAux();
+  if (aux.isEmpty()) {
+    ui->lineEditAux->setFocus();
+    return;
   }
-  return;
+
+  if (aux == cod) {
+    QMessageBox::warning(this, tr("ATENCIÓN"),
+                         tr("El código auxiliar no puede coincidir con el código principal del artículo."));
+    ui->lineEditAux->setFocus();
+    return;
+  }
+
+  QSqlDatabase db = QSqlDatabase::database(conf->getConexionLocal());
+
+  // Asegurar que el artículo principal existe en BD antes de vincularle auxiliares
+  QSqlQuery qExisteArt(db);
+  qExisteArt.prepare("SELECT 1 FROM articulos WHERE cod = ? LIMIT 1");
+  qExisteArt.addBindValue(cod);
+  if (!qExisteArt.exec() || !qExisteArt.first()) {
+    QMessageBox::warning(this, tr("ATENCIÓN"),
+                         tr("Guarde primero el artículo antes de añadirle códigos auxiliares."));
+    return;
+  }
+
+  // Evitar que un código auxiliar coincida con el código principal de otro producto
+  QSqlQuery qEsPrincipal(db);
+  qEsPrincipal.prepare("SELECT descripcion FROM articulos WHERE cod = ? LIMIT 1");
+  qEsPrincipal.addBindValue(aux);
+  if (qEsPrincipal.exec() && qEsPrincipal.first()) {
+    QMessageBox::warning(
+        this, tr("ATENCIÓN"),
+        tr("El código '%1' ya es el código principal del artículo:\n%2")
+            .arg(aux, qEsPrincipal.value(0).toString()));
+    ui->lineEditAux->setFocus();
+    return;
+  }
+
+  // Comprobar si este código auxiliar ya está registrado en codaux
+  QSqlQuery qDup(db);
+  qDup.prepare("SELECT cod FROM codaux WHERE aux = ? LIMIT 1");
+  qDup.addBindValue(aux);
+  if (qDup.exec() && qDup.first()) {
+    const QString codExistente = qDup.value(0).toString().trimmed();
+    if (codExistente == cod) {
+      QMessageBox::information(this, tr("Aviso"),
+                               tr("Este código auxiliar ya está asignado a este producto."));
+      ui->lineEditAux->clear();
+    } else {
+      QMessageBox::warning(
+          this, tr("ATENCIÓN"),
+          tr("El código auxiliar '%1' ya está asignado al artículo '%2'.")
+              .arg(aux, codExistente));
+    }
+    ui->lineEditAux->setFocus();
+    return;
+  }
+
+  // Inserción explícita con id_tienda_origen para que se propague limpiamente por SyncManager
+  QSqlQuery qIns(db);
+  qIns.prepare("INSERT INTO codaux (cod, aux, id_tienda_origen) VALUES (?, ?, ?)");
+  qIns.addBindValue(cod);
+  qIns.addBindValue(aux);
+  qIns.addBindValue(conf->getIdTienda());
+  if (!qIns.exec()) {
+    QMessageBox::warning(this, tr("Error"),
+                         tr("No se pudo guardar el código auxiliar:\n%1")
+                             .arg(qIns.lastError().text()));
+    return;
+  }
+
+  ui->lineEditAux->clear();
+  cargarCodAux();
+  ui->lineEditAux->setFocus();
 }
 
 void Articulos::on_pushButtonAnadirAPedido_clicked() {
@@ -1815,7 +1954,37 @@ void Articulos::on_pushButtonTrazabilidad_clicked() {
 }
 
 void Articulos::on_pushButtonEliminar_clicked() {
-  modeloAux->removeRow(ui->tableViewAux->currentIndex().row());
+  if (!modeloAux) {
+    return;
+  }
+
+  const QModelIndex idx = ui->tableViewAux->currentIndex();
+  if (!idx.isValid()) {
+    QMessageBox::information(this, tr("Aviso"),
+                             tr("Seleccione primero el código auxiliar que desea eliminar."));
+    return;
+  }
+
+  const QSqlRecord rec = modeloAux->record(idx.row());
+  const QString cod = rec.value("cod").toString().trimmed();
+  const QString aux = rec.value("aux").toString().trimmed();
+  if (aux.isEmpty()) {
+    return;
+  }
+
+  // Borrado explícito por (aux, cod) para disparar el trigger por clave natural 'aux'
+  QSqlQuery qDel(QSqlDatabase::database(conf->getConexionLocal()));
+  qDel.prepare("DELETE FROM codaux WHERE aux = ? AND cod = ?");
+  qDel.addBindValue(aux);
+  qDel.addBindValue(cod);
+  if (!qDel.exec()) {
+    QMessageBox::warning(this, tr("Error"),
+                         tr("No se pudo eliminar el código auxiliar:\n%1")
+                             .arg(qDel.lastError().text()));
+    return;
+  }
+
+  cargarCodAux();
 }
 
 void Articulos::on_tableViewCompras_clicked(const QModelIndex &index) {

@@ -23,6 +23,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSqlRecord>
+#include <QUuid>
 
 Tpv::Tpv(QWidget *parent)
     : QWidget(parent)
@@ -403,7 +404,8 @@ QString Tpv::generarHashFactura(const QString &datosFactura)
     return QString(hash.toHex());
 }
 
-bool Tpv::grabarLineasTicket(const QString serie)
+bool Tpv::grabarLineasTicket(const QString serie,
+                             const QMap<int, QPair<QString, QString>> &fechasDevolucion)
 {
     QStringList lineaTicket;
     for (int i = 0; i < modeloTicket->rowCount(); i++) {
@@ -445,13 +447,14 @@ bool Tpv::grabarLineasTicket(const QString serie)
             int udsRestantes = base.compensarStockNegativo(conf->getConexionLocal(), codArticulo, udsDevueltas);
 
             if (udsRestantes > 0) {
-                // Uso en la pila (RAII) para evitar fugas de memoria
-                DialogFecha fechaCaducidad(lineaTicket.at(2), this);
-                fechaCaducidad.exec();
-                QString fecha = (fechaCaducidad.fecha.isValid() && fechaCaducidad.fecha > QDate::currentDate())
-                                    ? fechaCaducidad.fecha.toString("yyyy-MM-dd")
-                                    : QDate::currentDate().addYears(1).toString("yyyy-MM-dd");
-                QString lote = fechaCaducidad.lote;
+                QString fecha;
+                QString lote;
+                if (fechasDevolucion.contains(i)) {
+                    fecha = fechasDevolucion.value(i).first;
+                    lote = fechasDevolucion.value(i).second;
+                } else {
+                    fecha = QDate::currentDate().addYears(1).toString("yyyy-MM-dd");
+                }
                 QString idLote = base.idLote(conf->getConexionLocal(), codArticulo, lote, fecha);
 
                 // Si no se especificó código de lote y existe ya un lote positivo en esa fecha, reutilizarlo
@@ -498,11 +501,19 @@ void Tpv::mostrarFoto()
 
 void Tpv::on_lineEdit_cod_returnPressed()
 {
-    QSqlRecord registro = base.consulta_producto(conf->getConexionCommon(), ui->lineEdit_cod->text());
+    const QString codEntrada = ui->lineEdit_cod->text().trimmed();
+    if (codEntrada.isEmpty()) {
+        return;
+    }
+
+    QSqlRecord registro = base.consulta_producto(conf->getConexionCommon(), codEntrada);
     
     if (registro.isEmpty()) {
-        QString cod = base.codigoDesdeAux(conf->getConexionCommon(), ui->lineEdit_cod->text());
-        registro = base.consulta_producto(conf->getConexionCommon(), cod);
+        // Si no coincide con el código principal, intentar resolverlo mediante códigos auxiliares
+        const QString cod = base.codigoDesdeAux(conf->getConexionCommon(), codEntrada);
+        if (!cod.isEmpty()) {
+            registro = base.consulta_producto(conf->getConexionCommon(), cod);
+        }
     }
     
     if (!registro.isEmpty()) {
@@ -762,17 +773,22 @@ void Tpv::on_btn_cobrar_clicked()
     tabla = "tickets";
 
     QStringList confTicket = base.recuperarConfigTicket(conf->getConexionLocal());
-    QFile cajon(confTicket.at(3));
-    qDebug() << confTicket.at(3);
-    cajon.open(QIODevice::WriteOnly);
-    QTextStream codigoApertura(&cajon);
-    QString codApertura = confTicket.at(4);
-    qDebug() << codApertura;
-    QStringList cadaCodApertura = codApertura.split(",");
-    for (int i = 0; i < cadaCodApertura.size(); ++i) {
-        codigoApertura << char(cadaCodApertura.at(i).toInt());
+    if (confTicket.size() >= 5) {
+        QFile cajon(confTicket.value(3));
+        qDebug() << confTicket.value(3);
+        if (cajon.open(QIODevice::WriteOnly)) {
+            QTextStream codigoApertura(&cajon);
+            QString codApertura = confTicket.value(4);
+            qDebug() << codApertura;
+            QStringList cadaCodApertura = codApertura.split(",", Qt::SkipEmptyParts);
+            for (int i = 0; i < cadaCodApertura.size(); ++i) {
+                codigoApertura << char(cadaCodApertura.at(i).toInt());
+            }
+            cajon.close();
+        }
+    } else {
+        qWarning() << "Tpv::on_btn_cobrar_clicked: configuración de ticket incompleta.";
     }
-    cajon.close();
     qDebug() << "Finalizado apertura cajon";
 
     if (modeloTicket->rowCount() == 0) {
@@ -787,7 +803,24 @@ void Tpv::on_btn_cobrar_clicked()
 
     if (totalizacion->exec() != totalizacion->Accepted) {
         delete totalizacion;
+        totalizacion = nullptr;
         return;
+    }
+
+    // Recoger fechas de caducidad de devoluciones ANTES de abrir la transacción
+    // para no mantener bloqueos FOR UPDATE mientras el usuario interactúa.
+    QMap<int, QPair<QString, QString>> fechasDevolucion;
+    for (int i = 0; i < modeloTicket->rowCount(); ++i) {
+        int cantLinea = modeloTicket->record(i).value(4).toInt();
+        if (cantLinea < 0) {
+            QString desc = modeloTicket->record(i).value(3).toString();
+            DialogFecha fechaCaducidad(desc, this);
+            fechaCaducidad.exec();
+            QString fecha = (fechaCaducidad.fecha.isValid() && fechaCaducidad.fecha > QDate::currentDate())
+                                ? fechaCaducidad.fecha.toString("yyyy-MM-dd")
+                                : QDate::currentDate().addYears(1).toString("yyyy-MM-dd");
+            fechasDevolucion.insert(i, qMakePair(fecha, fechaCaducidad.lote));
+        }
     }
 
     QSqlDatabase db = QSqlDatabase::database(conf->getConexionLocal());
@@ -817,8 +850,14 @@ void Tpv::on_btn_cobrar_clicked()
     }
     QString ticketImpresion = QString::number(ticket);
 
+    QString vfXmlPendiente;
+    QString vfNumSeriePendiente;
+    QString vfHashPendiente;
+    VeriFactuConfig vfConfigPendiente;
+    int vfModoPendiente = 0;
+
     try {
-        if (!grabarLineasTicket(serie)) {
+        if (!grabarLineasTicket(serie, fechasDevolucion)) {
             throw std::runtime_error("Error al grabar las lineas del ticket");
         }
         if (totalizacion->valeUsado) {
@@ -909,46 +948,19 @@ void Tpv::on_btn_cobrar_clicked()
                 desglosesIva
             );
             
-            // Si el modo es VERI*FACTU, remitimos telemáticamente a la AEAT.
-            // En modo local (2) nunca se remite: el estado queda "Local", no "Enviado".
-            int estadoEnvio = verifactuClass::EstadoLocal;
-            if (vfConfig.modo == 1) {
-                estadoEnvio = verifactuClass::EstadoPendiente;
-                QString errStr;
-                int resultadoEnvio = verifactuClass::enviarAEAT(xmlContent, vfConfig, errStr);
-                if (resultadoEnvio == verifactuClass::EstadoPendiente) {
-                    estadoEnvio = verifactuClass::EstadoPendiente; // Pendiente / Error
-                    qWarning() << "Error en la remisión VeriFactu a la AEAT:" << errStr;
-                    // Registramos en local pero guardando el error en el log del sistema
-                    base.insertarLog(conf->getConexionLocal(), "VeriFactuError", conf->getUsuario(),
-                                     QString("Fallo envío ticket %1: %2").arg(numSerie).arg(errStr));
-                } else if (resultadoEnvio == verifactuClass::EstadoAceptadoConErrores) {
-                    // La AEAT admitió el registro pero notificó errores a subsanar
-                    estadoEnvio = verifactuClass::EstadoAceptadoConErrores;
-                    qWarning() << "AEAT aceptó con errores el ticket" << numSerie << ":" << errStr;
-                    base.insertarLog(conf->getConexionLocal(), "VeriFactuError", conf->getUsuario(),
-                                     QString("AEAT aceptó con errores ticket %1: %2").arg(numSerie).arg(errStr));
-                } else {
-                    estadoEnvio = verifactuClass::EstadoEnviado;
-                    qDebug() << "Ticket" << numSerie << "remitido con éxito a la AEAT.";
-                }
-            } else if (vfConfig.modo == 2) {
-                // Modo No VeriFactu: guardar el XML firmado localmente en una carpeta del sistema
-                QString dirCopia = base.devolverDirectorio("cseg");
-                if (dirCopia.isEmpty() || !QDir(dirCopia).exists()) {
-                    dirCopia = QCoreApplication::applicationDirPath() + "/verifactu_xml";
-                } else {
-                    dirCopia += "/verifactu_xml";
-                }
-                QDir().mkpath(dirCopia);
-                QString fileXmlPath = QString("%1/%2.xml").arg(dirCopia).arg(numSerie);
-                QFile file(fileXmlPath);
-                if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-                    file.write(xmlContent.toUtf8());
-                    file.close();
-                } else {
-                    qWarning() << "No se pudo guardar el XML de VeriFactu localmente en:" << fileXmlPath;
-                }
+            // En la transacción solo guardamos el registro VeriFactu con estado
+            // inicial (EstadoPendiente en modo 1, EstadoLocal en modo 2). La
+            // llamada HTTPS a la AEAT o escritura en disco se hace DESPUÉS del
+            // commit() para no retener locks ni bloquear la UI.
+            int estadoEnvio = (vfConfig.modo == 1)
+                                  ? verifactuClass::EstadoPendiente
+                                  : verifactuClass::EstadoLocal;
+            if (vfConfig.modo == 1 || vfConfig.modo == 2) {
+                vfModoPendiente = vfConfig.modo;
+                vfConfigPendiente = vfConfig;
+                vfXmlPendiente = xmlContent;
+                vfNumSeriePendiente = numSerie;
+                vfHashPendiente = hashFactura;
             }
             
             // Registrar los datos en la tabla verifactu_logs de la base de datos
@@ -970,6 +982,106 @@ void Tpv::on_btn_cobrar_clicked()
         if (!db.commit()) {
             throw std::runtime_error("Error al confirmar la transacción: "
                                      + db.lastError().text().toStdString());
+        }
+
+        // Si se usó un vale, propagar su estado USADO a la nube DESPUÉS del commit() local
+        if (totalizacion->valeUsado) {
+            QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+            if (dbNube.isOpen()) {
+                QSqlQuery qUuid(QSqlDatabase::database(conf->getConexionLocal()));
+                qUuid.prepare("SELECT vale_uuid FROM vales WHERE idvales = ?");
+                qUuid.addBindValue(idVale);
+                if (qUuid.exec() && qUuid.first()) {
+                    const QString uuid = qUuid.value(0).toString();
+                    QSqlQuery qNubeUpdate(dbNube);
+                    qNubeUpdate.prepare(
+                        "UPDATE vales SET estado = 2, fechaUso = CURRENT_DATE() WHERE vale_uuid = ?");
+                    qNubeUpdate.addBindValue(uuid);
+                    if (!qNubeUpdate.exec()) {
+                        qWarning() << "Error al marcar vale UUID" << uuid
+                                   << "en la nube:" << qNubeUpdate.lastError().text();
+                    }
+                }
+            }
+        }
+
+        // Remisión VeriFactu / guardado en disco DESPUÉS del commit()
+        if (vfModoPendiente == 1 && !vfXmlPendiente.isEmpty()) {
+            const QString dbHost = db.hostName();
+            const int dbPort = db.port();
+            const QString dbName = db.databaseName();
+            const QString dbUser = db.userName();
+            const QString dbPass = db.password();
+            const QString usuarioAct = conf ? conf->getUsuario() : QString();
+            QtConcurrent::run([vfXmlPendiente, vfConfigPendiente, vfNumSeriePendiente,
+                               vfHashPendiente, dbHost, dbPort, dbName, dbUser, dbPass,
+                               usuarioAct]() {
+                QString errStr;
+                int resultadoEnvio =
+                    verifactuClass::enviarAEAT(vfXmlPendiente, vfConfigPendiente, errStr);
+                int nuevoEstado = verifactuClass::EstadoEnviado;
+                if (resultadoEnvio == verifactuClass::EstadoPendiente) {
+                    nuevoEstado = verifactuClass::EstadoPendiente;
+                    qWarning() << "Error en la remisión VeriFactu a la AEAT:" << errStr;
+                } else if (resultadoEnvio == verifactuClass::EstadoAceptadoConErrores) {
+                    nuevoEstado = verifactuClass::EstadoAceptadoConErrores;
+                    qWarning() << "AEAT aceptó con errores el ticket"
+                               << vfNumSeriePendiente << ":" << errStr;
+                } else {
+                    qDebug() << "Ticket" << vfNumSeriePendiente
+                             << "remitido con éxito a la AEAT.";
+                }
+
+                QString connBg = QString("VeriFactuBg_%1")
+                                     .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+                {
+                    QSqlDatabase dbBg = QSqlDatabase::addDatabase("QMYSQL", connBg);
+                    dbBg.setHostName(dbHost);
+                    dbBg.setPort(dbPort);
+                    dbBg.setDatabaseName(dbName);
+                    dbBg.setUserName(dbUser);
+                    dbBg.setPassword(dbPass);
+                    if (dbBg.open()) {
+                        QSqlQuery qUpd(dbBg);
+                        qUpd.prepare(
+                            "UPDATE verifactu_logs SET estado_envio = ? WHERE hash_actual = ?");
+                        qUpd.bindValue(0, nuevoEstado);
+                        qUpd.bindValue(1, vfHashPendiente);
+                        qUpd.exec();
+
+                        if (nuevoEstado != verifactuClass::EstadoEnviado) {
+                            QSqlQuery qLog(dbBg);
+                            qLog.prepare(
+                                "INSERT INTO logs (categoria, usuario, mensaje) "
+                                "VALUES (?, ?, ?)");
+                            qLog.bindValue(0, "VeriFactuError");
+                            qLog.bindValue(1, usuarioAct);
+                            qLog.bindValue(2, QString("Ticket %1: %2")
+                                                  .arg(vfNumSeriePendiente, errStr));
+                            qLog.exec();
+                        }
+                        dbBg.close();
+                    }
+                }
+                QSqlDatabase::removeDatabase(connBg);
+            });
+        } else if (vfModoPendiente == 2 && !vfXmlPendiente.isEmpty()) {
+            QString dirCopia = base.devolverDirectorio("cseg");
+            if (dirCopia.isEmpty() || !QDir(dirCopia).exists()) {
+                dirCopia = QCoreApplication::applicationDirPath() + "/verifactu_xml";
+            } else {
+                dirCopia += "/verifactu_xml";
+            }
+            QDir().mkpath(dirCopia);
+            QString fileXmlPath = QString("%1/%2.xml").arg(dirCopia, vfNumSeriePendiente);
+            QFile file(fileXmlPath);
+            if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+                file.write(vfXmlPendiente.toUtf8());
+                file.close();
+            } else {
+                qWarning() << "No se pudo guardar el XML de VeriFactu localmente en:"
+                           << fileXmlPath;
+            }
         }
 
         // Subida asíncrona del ticket y sus líneas a la base de datos central en la nube (nubeCervantes).
@@ -1045,6 +1157,7 @@ void Tpv::on_btn_cobrar_clicked()
         db.rollback();
         QMessageBox::critical(this, "ERROR", QString::fromStdString(e.what()));
         delete totalizacion;
+        totalizacion = nullptr;
         return;
     }
     // for (int i = 0; i < modeloTicket->rowCount(); i++) {
@@ -1111,6 +1224,8 @@ void Tpv::on_btn_cobrar_clicked()
     } else if (totalizacion->factura == true) {
         ImprimirFactura(ticketImpresion, tabla == "ticketss", this);
     }
+    delete totalizacion;
+    totalizacion = nullptr;
 }
 
 void Tpv::on_tableViewTicketsPendientes_clicked(const QModelIndex &index)
@@ -1249,16 +1364,21 @@ void Tpv::on_btn_preTicket_clicked()
         QStringList lineaTicket;
 
         QStringList confTicket = base.recuperarConfigTicket(conf->getConexionLocal());
+        if (confTicket.size() < 6) {
+            QMessageBox::warning(this, "Impresora",
+                                 "La configuración de ticket está incompleta. Revise Configuración → Ticket.");
+            return;
+        }
 
         QFile impresora("ticket.txt");
         impresora.open(QIODevice::WriteOnly);
         QTextStream texto(&impresora);
-        QString abrirCajon = confTicket.at(4);
-        QStringList comandoAbrirCajon = abrirCajon.split(",");
+        QString abrirCajon = confTicket.value(4);
+        QStringList comandoAbrirCajon = abrirCajon.split(",", Qt::SkipEmptyParts);
         for (int i = 0; i < comandoAbrirCajon.size(); ++i) {
             texto << char(comandoAbrirCajon.at(i).toInt());
         }
-        texto << confTicket.at(0) + "\n\n";
+        texto << confTicket.value(0) + "\n\n";
         texto << QDate::currentDate().toString("yyyy-MM-dd") + "  "
                      + QTime::currentTime().toString("hh:mm") + "   " + "Ticket: TICKET";
         texto << "\n";
@@ -1303,10 +1423,10 @@ void Tpv::on_btn_preTicket_clicked()
         texto << "Total : " + QString::number(calcularPrecioTotal()) + "\n";
 
         texto << "\n\n\n";
-        texto << confTicket.at(1);
+        texto << confTicket.value(1);
         texto << "\n\n\n\n";
-        QString codCorte = confTicket.at(5);
-        QStringList cadaCodCorte = codCorte.split(",");
+        QString codCorte = confTicket.value(5);
+        QStringList cadaCodCorte = codCorte.split(",", Qt::SkipEmptyParts);
         for (int i = 0; i < cadaCodCorte.size(); ++i) {
             texto << char(cadaCodCorte.at(i).toInt());
         }
@@ -1320,10 +1440,10 @@ void Tpv::on_btn_preTicket_clicked()
             qWarning() << "Tpv::imprimirPreticket: no se pudo abrir ticket.txt:"
                        << ficheroTicket.errorString();
         } else {
-            QFile impresoraDevice(confTicket.at(3));
+            QFile impresoraDevice(confTicket.value(3));
             if (!impresoraDevice.open(QIODevice::WriteOnly | QIODevice::Append)) {
                 qWarning() << "Tpv::imprimirPreticket: no se pudo abrir la impresora"
-                           << confTicket.at(3) << ":" << impresoraDevice.errorString();
+                           << confTicket.value(3) << ":" << impresoraDevice.errorString();
             } else {
                 impresoraDevice.write(ficheroTicket.readAll());
                 impresoraDevice.close();
@@ -1898,10 +2018,10 @@ void Tpv::on_btn_encargo_clicked()
  */
 void Tpv::usarVale(int ticket, int idVale, double cantVale)
 {
-    // --- 1. Grabar l\u00ednea negativa de descuento en el ticket ---
+    // --- 1. Grabar línea negativa de descuento en el ticket ---
     QStringList lineaTicket;
     lineaTicket.append(QString::number(ticket));
-    lineaTicket.append("9999999999999");          // c\u00f3digo reservado para vales
+    lineaTicket.append("9999999999999");          // código reservado para vales
     lineaTicket.append("Vale fidelidad");
     lineaTicket.append("1");                       // cantidad
     lineaTicket.append("0");                       // IVA
@@ -1910,45 +2030,17 @@ void Tpv::usarVale(int ticket, int idVale, double cantVale)
     lineaTicket.append("-" + QString::number(cantVale)); // total negativo
     lineaTicket.append(QDate::currentDate().toString("yyyy-MM-dd"));
     lineaTicket.append(QTime::currentTime().toString("hh:mm"));
-    base.grabarLineaTicket(lineaTicket);
+    if (!base.grabarLineaTicket(lineaTicket)) {
+        throw std::runtime_error("Error al grabar la línea del vale en el ticket");
+    }
 
     QString conexionLocal = conf->getConexionLocal();
 
-    // --- 2. Marcar vale como USADO en la BD local ---
-    if (base.usarVale(conexionLocal, idVale)) {
-        qDebug() << "Vale" << idVale << "marcado como usado en BD local";
-    } else {
-        qWarning() << "Error al marcar el vale" << idVale << "en BD local";
+    // --- 2. Marcar vale como USADO en la BD local (la nube se actualiza tras db.commit()) ---
+    if (!base.usarVale(conexionLocal, idVale)) {
+        throw std::runtime_error("Error al marcar el vale como usado en la BD local");
     }
-
-    // --- 3. Propagar a la nube si est\u00e1 disponible ---
-    // El SyncManager bajar\u00e1 el cambio al resto de tiendas en su pr\u00f3ximo ciclo.
-    // Si no hay conexi\u00f3n, el trigger local en sync_cola garantiza la propagaci\u00f3n
-    // autom\u00e1tica cuando se recupere la conexi\u00f3n con la nube.
-    QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
-    if (dbNube.isOpen()) {
-        // Obtener el vale_uuid del vale recién marcado en local
-        QSqlQuery qUuid(QSqlDatabase::database(conexionLocal));
-        qUuid.prepare("SELECT vale_uuid FROM vales WHERE idvales = ?");
-        qUuid.addBindValue(idVale);
-        if (qUuid.exec() && qUuid.first()) {
-            QString uuid = qUuid.value(0).toString();
-            
-            // Marcar en la nube usando el UUID (idvales no es igual en la nube)
-            QSqlQuery qNubeUpdate(dbNube);
-            qNubeUpdate.prepare("UPDATE vales SET estado = 2, fechaUso = CURRENT_DATE() WHERE vale_uuid = ?");
-            qNubeUpdate.addBindValue(uuid);
-            if (qNubeUpdate.exec()) {
-                qDebug() << "Vale" << idVale << "(UUID:" << uuid << ") marcado como usado en la nube inmediatamente.";
-            } else {
-                qWarning() << "Error al marcar vale UUID" << uuid << "en la nube:" << qNubeUpdate.lastError().text();
-            }
-        } else {
-            qWarning() << "No se pudo obtener el vale_uuid para idvales" << idVale;
-        }
-    } else {
-        qDebug() << "Vale" << idVale << ": nube no disponible, sync_cola propagar\u00e1 el cambio";
-    }
+    qDebug() << "Vale" << idVale << "marcado como usado en BD local";
 }
 
 // listaConexionesRemotas = conf->getNombreConexiones();

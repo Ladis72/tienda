@@ -124,7 +124,8 @@ protected:
 
     QString generarHashFactura(const QString &datosFactura);
 
-    bool grabarLineasTicket(const QString serie);
+    bool grabarLineasTicket(const QString serie,
+                            const QMap<int, QPair<QString, QString>> &fechasDevolucion = {});
     //void mostrarFoto();
 
 signals:

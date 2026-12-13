@@ -1,5 +1,6 @@
 #include "dialogenriquecimientomasivo.h"
 #include "ui_dialogenriquecimientomasivo.h"
+#include "ui_dialogrevisionfichaia.h"
 
 #include <QSqlQuery>
 #include <QSqlError>
@@ -11,8 +12,11 @@
 #include <QTextBrowser>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSet>
 #include <QDebug>
 #include "configuracion.h"
+#include "enlacetabla.h"
+#include "syncmanager.h"
 
 extern Configuracion *conf;
 
@@ -49,7 +53,10 @@ DialogEnriquecimientoMasivo::DialogEnriquecimientoMasivo(QWidget *parent)
 
     configurarTabla();
 
-    ui->splitterResultados->setSizes(QList<int>() << 360 << 240);
+    // Priorizar el espacio vertical para la tabla de resultados (aprox. 65% tabla / 35% ficha)
+    ui->splitterResultados->setStretchFactor(0, 3);
+    ui->splitterResultados->setStretchFactor(1, 2);
+    ui->splitterResultados->setSizes(QList<int>() << 400 << 200);
     ui->pushButtonAceptarFicha->setEnabled(false);
     ui->pushButtonRechazarFicha->setEnabled(false);
 
@@ -95,6 +102,11 @@ void DialogEnriquecimientoMasivo::configurarTabla()
     ui->tableWidgetResultados->horizontalHeader()->setSectionResizeMode(8, QHeaderView::ResizeToContents);
     ui->tableWidgetResultados->setSelectionBehavior(QAbstractItemView::SelectRows);
     ui->tableWidgetResultados->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    ui->tableWidgetResultados->verticalHeader()->setVisible(false);
+    ui->tableWidgetResultados->verticalHeader()->setDefaultSectionSize(24);
+
+    // Convertir la columna de descripción en enlace clicable hacia la ficha del artículo
+    EnlaceTabla::instalar(ui->tableWidgetResultados, 1, 0, TipoFichaEnlace::Articulo, this);
 }
 
 /**
@@ -142,6 +154,47 @@ void DialogEnriquecimientoMasivo::on_pushButtonCargarLista_clicked()
     bool soloSinNotas = ui->checkBoxSoloSinNotas->isChecked();
     bool soloEanValido = ui->checkBoxSoloEanValido->isChecked();
     int limite = ui->spinBoxLimite->value();
+    int filtroStock = ui->comboBoxFiltroStock ? ui->comboBoxFiltroStock->currentIndex() : 0; // 0: Todos, 1: Local, 2: Nube
+
+    // Si se pide filtrar por stock en la nube, obtener los códigos con stock positivo en stock_tiendas_nube
+    QSet<QString> codigosConStockNube;
+    if (filtroStock == 2) {
+        QSqlDatabase dbNube;
+        if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE)) {
+            dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+            if (!dbNube.isOpen()) {
+                dbNube.open();
+            }
+        }
+        if (!dbNube.isOpen()) {
+            ui->labelEstadoGeneral->setText(tr("⚠️ No hay conexión activa con la base de datos en la nube."));
+            ui->labelTotalValor->setText("0");
+            ui->progressBarLote->setMaximum(0);
+            ui->progressBarLote->setValue(0);
+            QMessageBox::warning(this, tr("Sin conexión a la nube"),
+                                 tr("No hay conexión activa con la base de datos en la nube para filtrar por stock."));
+            return;
+        }
+
+        QSqlQuery qNube(dbNube);
+        if (!qNube.exec("SELECT cod FROM stock_tiendas_nube GROUP BY cod HAVING SUM(cantidad) > 0")) {
+            ui->labelEstadoGeneral->setText(tr("❌ Error al consultar stock en la nube: %1").arg(qNube.lastError().text()));
+            return;
+        }
+        while (qNube.next()) {
+            QString c = qNube.value(0).toString().trimmed();
+            if (!c.isEmpty()) {
+                codigosConStockNube.insert(c);
+            }
+        }
+        if (codigosConStockNube.isEmpty()) {
+            ui->labelTotalValor->setText("0");
+            ui->progressBarLote->setMaximum(0);
+            ui->progressBarLote->setValue(0);
+            ui->labelEstadoGeneral->setText(tr("No se encontraron artículos con stock en la nube."));
+            return;
+        }
+    }
 
     QString queryStr =
         "SELECT a.cod, a.descripcion, COALESCE(b.nombre, a.fabricante, '') AS fabricante, "
@@ -153,6 +206,11 @@ void DialogEnriquecimientoMasivo::on_pushButtonCargarLista_clicked()
 
     if (soloSinNotas) {
         queryStr += "AND (a.notas IS NULL OR TRIM(a.notas) = '') ";
+    }
+
+    if (filtroStock == 1) {
+        queryStr += "AND (COALESCE((SELECT SUM(l.cantidad) FROM lotes l WHERE l.ean = a.cod), 0) > 0 "
+                    "     OR COALESCE(a.stock, 0) > 0) ";
     }
 
     if (ui->checkBoxAleatorio && ui->checkBoxAleatorio->isChecked()) {
@@ -184,6 +242,9 @@ void DialogEnriquecimientoMasivo::on_pushButtonCargarLista_clicked()
         QString notas = q.value(5).toString().trimmed();
 
         if (soloEanValido && !esEan13Valido(cod)) {
+            continue;
+        }
+        if (filtroStock == 2 && !codigosConStockNube.contains(cod)) {
             continue;
         }
 
@@ -703,65 +764,38 @@ bool DialogEnriquecimientoMasivo::mostrarDialogoRevision(int row)
     }
 
     QDialog dlg(this);
+    Ui::DialogRevisionFichaIA uiRev;
+    uiRev.setupUi(&dlg);
     dlg.setWindowTitle(tr("Revisión Individual de Ficha — %1 (%2)").arg(art.descripcion, art.ean));
-    dlg.resize(750, 580);
-
-    QVBoxLayout *layout = new QVBoxLayout(&dlg);
 
     // Cabecera con datos del producto
-    QLabel *labelHeader = new QLabel(QString("<h3>%1</h3><p><b>EAN:</b> %2 | <b>Fabricante:</b> %3 | <b>Familia:</b> %4</p>")
-                                     .arg(art.descripcion, art.ean, art.fabricante, art.familia), &dlg);
-    layout->addWidget(labelHeader);
+    uiRev.labelHeader->setText(
+        QString("<h3>%1</h3><p><b>EAN:</b> %2 | <b>Fabricante:</b> %3 | <b>Familia:</b> %4</p>")
+            .arg(art.descripcion, art.ean, art.fabricante, art.familia));
 
     // Insignia de estado y exactitud
-    QLabel *labelBadge = new QLabel(&dlg);
     if (res.estado == "ok") {
-        labelBadge->setText(tr("✅ Estado IA: VERIFICADO (OK) | Exactitud léxica: %1% | Confianza: %2")
-                            .arg(QString::number(qRound(res.exactitud * 100)), res.confianza.toUpper()));
-        labelBadge->setStyleSheet("background-color:#dcfce7; color:#15803d; padding:8px; border-radius:4px; font-weight:bold; border:1px solid #a5d6a7;");
+        uiRev.labelBadge->setText(
+            tr("✅ Estado IA: VERIFICADO (OK) | Exactitud léxica: %1% | Confianza: %2")
+                .arg(QString::number(qRound(res.exactitud * 100)), res.confianza.toUpper()));
+        uiRev.labelBadge->setProperty("estadoRevision", "ok");
     } else if (res.estado == "revisar") {
-        labelBadge->setText(tr("⚠️ Estado IA: REQUIERE REVISIÓN | Exactitud léxica: %1% | Confianza: %2")
-                            .arg(QString::number(qRound(res.exactitud * 100)), res.confianza.toUpper()));
-        labelBadge->setStyleSheet("background-color:#fef3c7; color:#b45309; padding:8px; border-radius:4px; font-weight:bold; border:1px solid #ffcc80;");
+        uiRev.labelBadge->setText(
+            tr("⚠️ Estado IA: REQUIERE REVISIÓN | Exactitud léxica: %1% | Confianza: %2")
+                .arg(QString::number(qRound(res.exactitud * 100)), res.confianza.toUpper()));
+        uiRev.labelBadge->setProperty("estadoRevision", "revisar");
     } else {
-        labelBadge->setText(tr("❌ Estado IA: ERROR — %1").arg(res.error));
-        labelBadge->setStyleSheet("background-color:#fee2e2; color:#b91c1c; padding:8px; border-radius:4px; font-weight:bold; border:1px solid #ef9a9a;");
+        uiRev.labelBadge->setText(tr("❌ Estado IA: ERROR — %1").arg(res.error));
+        uiRev.labelBadge->setProperty("estadoRevision", "error");
     }
-    layout->addWidget(labelBadge);
 
     // Editor de texto enriquecido editable
-    QTextEdit *editor = new QTextEdit(&dlg);
+    QTextEdit *editor = uiRev.textEditFicha;
     editor->setHtml(res.htmlFormateado);
-    layout->addWidget(editor);
-
-    // Botonera de decisión
-    QHBoxLayout *btnLayout = new QHBoxLayout();
-
-    QPushButton *btnAceptar = new QPushButton(tr("✅ Aceptar y Guardar en BD"), &dlg);
-    btnAceptar->setStyleSheet("background-color: #2e7d32; color: white; font-weight: bold; border-radius: 4px; padding: 7px 14px;");
-
-    QPushButton *btnRechazar = new QPushButton(tr("❌ Rechazar Ficha"), &dlg);
-    btnRechazar->setStyleSheet("background-color: #fee2e2; color: #b91c1c; font-weight: bold; border-radius: 4px; padding: 7px 14px; border: 1px solid #fecaca;");
-
-    QPushButton *btnOmitir = new QPushButton(tr("⏭️ Omitir"), &dlg);
-    btnOmitir->setToolTip(tr("Pasa al siguiente artículo dejando esta ficha pendiente sin guardar"));
-
-    QPushButton *btnAuto = new QPushButton(tr("⏩ Auto-Aceptar Siguientes OK"), &dlg);
-    btnAuto->setToolTip(tr("Acepta esta ficha y continúa el lote procesando automáticamente las siguientes sin volver a preguntar"));
-
-    QPushButton *btnDetener = new QPushButton(tr("⏹️ Detener Lote"), &dlg);
-
-    btnLayout->addWidget(btnAceptar);
-    btnLayout->addWidget(btnRechazar);
-    btnLayout->addWidget(btnOmitir);
-    btnLayout->addWidget(btnAuto);
-    btnLayout->addStretch();
-    btnLayout->addWidget(btnDetener);
-    layout->addLayout(btnLayout);
 
     bool continuarLote = true;
 
-    connect(btnAceptar, &QPushButton::clicked, [&]() {
+    connect(uiRev.pushButtonAceptar, &QPushButton::clicked, [&]() {
         QString htmlActualizado = editor->toHtml().trimmed();
         if (guardarEnBaseDatos(art.ean, htmlActualizado)) {
             res.htmlFormateado = htmlActualizado;
@@ -781,7 +815,7 @@ bool DialogEnriquecimientoMasivo::mostrarDialogoRevision(int row)
         }
     });
 
-    connect(btnRechazar, &QPushButton::clicked, [&]() {
+    connect(uiRev.pushButtonRechazar, &QPushButton::clicked, [&]() {
         res.estado = "rechazado";
         QTableWidgetItem *itemGuardado = ui->tableWidgetResultados->item(row, 7);
         if (itemGuardado) {
@@ -795,12 +829,12 @@ bool DialogEnriquecimientoMasivo::mostrarDialogoRevision(int row)
         dlg.reject();
     });
 
-    connect(btnOmitir, &QPushButton::clicked, [&]() {
+    connect(uiRev.pushButtonOmitir, &QPushButton::clicked, [&]() {
         continuarLote = true;
         dlg.close();
     });
 
-    connect(btnAuto, &QPushButton::clicked, [&]() {
+    connect(uiRev.pushButtonAuto, &QPushButton::clicked, [&]() {
         QString htmlActualizado = editor->toHtml().trimmed();
         if (guardarEnBaseDatos(art.ean, htmlActualizado)) {
             res.htmlFormateado = htmlActualizado;
@@ -818,7 +852,7 @@ bool DialogEnriquecimientoMasivo::mostrarDialogoRevision(int row)
         dlg.accept();
     });
 
-    connect(btnDetener, &QPushButton::clicked, [&]() {
+    connect(uiRev.pushButtonDetener, &QPushButton::clicked, [&]() {
         continuarLote = false;
         dlg.close();
     });

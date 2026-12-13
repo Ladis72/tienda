@@ -75,8 +75,8 @@ void VerifactuDialog::llenarTabla()
 {
     modeloTabla->clear();
 
-    QString fechaInicial = ui->dateEditDesde->text(); // El formato es "yyyy-MM-dd"
-    QString fechaFinal = ui->dateEditHasta->text();   // El formato es "yyyy-MM-dd"
+    QString fechaInicial = ui->dateEditDesde->date().toString("yyyy-MM-dd");
+    QString fechaFinal = ui->dateEditHasta->date().toString("yyyy-MM-dd");
 
     // Validación del rango de fechas
     if (ui->dateEditDesde->date() > ui->dateEditHasta->date()) {

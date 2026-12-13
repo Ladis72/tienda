@@ -10,13 +10,16 @@ TARGET   = tests
 
 INCLUDEPATH += ..
 
+# Dependencias requeridas por verifactuClass::cargarConfiguracion()
 SOURCES += \
     main.cpp \
     test_hashutil.cpp \
     test_verifactu.cpp \
     test_formateo.cpp \
     ../verifactuclass.cpp \
-    ../formateo.cpp
+    ../formateo.cpp \
+    ../configuracion.cpp \
+    ../gestorpermisos.cpp
 
 HEADERS += \
     test_hashutil.h \
@@ -24,7 +27,10 @@ HEADERS += \
     test_formateo.h \
     ../verifactuclass.h \
     ../hashutil.h \
-    ../formateo.h
+    ../formateo.h \
+    ../configuracion.h \
+    ../gestorpermisos.h \
+    ../skip_sync_guard.h
 
 # libqrencode se usa en verifactuClass::generarCodigoQR
 LIBS += -lqrencode

@@ -110,6 +110,10 @@ SOURCES += main.cpp\
     dialogtrazabilidad.cpp \
     dialoganadirasalidas.cpp \
     asistenteia.cpp \
+    asistenteia_sql.cpp \
+    asistenteia_tools_stock.cpp \
+    asistenteia_tools_ventas.cpp \
+    asistenteia_tools_compras_clientes.cpp \
     dialogasistenteia.cpp \
     dialogconocimientoia.cpp \
     dialoglogsia.cpp \
@@ -228,6 +232,7 @@ HEADERS  += tienda.h \
     dialogtrazabilidad.h \
     dialoganadirasalidas.h \
     asistenteia.h \
+    asistenteia_internal.h \
     dialogasistenteia.h \
     dialogconocimientoia.h \
     dialoglogsia.h \
@@ -344,7 +349,11 @@ FORMS    += tienda.ui \
     dialognueva_nota.ui \
     dialogreglasalud.ui \
     dialoginventario.ui \
-    dialogsyncimagenes.ui
+    dialogsyncimagenes.ui \
+    dialogautorizacionadmin.ui \
+    dialogseleccionartiendas.ui \
+    dialognotasflotante.ui \
+    dialogrevisionfichaia.ui
 
 #include($$PWD/QtRptProject/QtRPT/QtRPT.pri)
 

@@ -26,6 +26,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSettings>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -36,9 +37,9 @@
 
 extern Configuracion *conf;
 
-// Identificador mágico para el archivo de caché binario
+// Identificador mágico para el archivo de caché binario (v2 incluye nombre del modelo)
 static const char CACHE_MAGIC[7] = {'I', 'A', 'E', 'M', 'B', '0', '1'};
-static const qint32 CACHE_VERSION = 1;
+static const qint32 CACHE_VERSION = 2;
 
 /* ========================================================================= */
 /*                         MÉTODOS AUXILIARES Y MATEMÁTICOS                  */
@@ -135,15 +136,36 @@ QString IndexadorEmbeddings::obtenerUrlOllama()
 }
 
 /**
- * @brief Obtiene el nombre del modelo configurado para embeddings (por defecto nomic-embed-text).
+ * @brief Obtiene el nombre del modelo configurado para embeddings (BD centralizada o tienda.ini, por defecto nomic-embed-text).
  */
 QString IndexadorEmbeddings::obtenerModeloEmbeddings()
 {
-    QString iniPath = Configuracion::rutaIniLectura("Ollama/modelo_embedding");
-    QSettings settings(iniPath, QSettings::IniFormat);
-    settings.beginGroup("Ollama");
-    QString modelo = settings.value("modelo_embedding", "").toString().trimmed();
-    settings.endGroup();
+    QString modelo;
+
+    // 1. Consultar en la base de datos local (Offline-first, sincronizada por SyncManager)
+    QString conn = conf ? conf->getConexionLocal() : "DB";
+    if (conn.isEmpty() || !QSqlDatabase::contains(conn)) {
+        conn = "DB";
+    }
+    if (QSqlDatabase::contains(conn)) {
+        QSqlDatabase dbLocal = QSqlDatabase::database(conn);
+        if (dbLocal.isOpen()) {
+            baseDatos::crearTablasIA(dbLocal);
+            QSqlQuery qLocal(dbLocal);
+            if (qLocal.exec("SELECT modelo_embedding FROM ia_config WHERE id = 1 LIMIT 1") && qLocal.next()) {
+                modelo = qLocal.value(0).toString().trimmed();
+            }
+        }
+    }
+
+    // 2. Fallback a tienda.ini
+    if (modelo.isEmpty()) {
+        QString iniPath = Configuracion::rutaIniLectura("Ollama/modelo_embedding");
+        QSettings settings(iniPath, QSettings::IniFormat);
+        settings.beginGroup("Ollama");
+        modelo = settings.value("modelo_embedding", "").toString().trimmed();
+        settings.endGroup();
+    }
 
     if (modelo.isEmpty()) {
         QSettings settingsFallback("Ladis", "tienda");
@@ -151,6 +173,139 @@ QString IndexadorEmbeddings::obtenerModeloEmbeddings()
     }
     if (modelo.isEmpty()) modelo = "nomic-embed-text";
     return modelo;
+}
+
+/**
+ * @brief Guarda el modelo de embeddings centralizado en ia_config (solo Administradores) y en tienda.ini.
+ */
+bool IndexadorEmbeddings::guardarModeloEmbeddings(const QString &nuevoModelo)
+{
+    QString mod = nuevoModelo.trimmed();
+    if (mod.isEmpty()) return false;
+
+    if (!conf || conf->getRol() != 0) {
+        qWarning() << "IndexadorEmbeddings: Intento no autorizado de cambiar el modelo de embeddings. Se requiere Administrador (Rol 0).";
+        return false;
+    }
+
+    QString conn = conf ? conf->getConexionLocal() : "DB";
+    if (conn.isEmpty() || !QSqlDatabase::contains(conn)) {
+        conn = "DB";
+    }
+
+    bool guardadoLocal = false;
+    if (QSqlDatabase::contains(conn)) {
+        QSqlDatabase dbLocal = QSqlDatabase::database(conn);
+        if (dbLocal.isOpen()) {
+            baseDatos::crearTablasIA(dbLocal);
+            QSqlQuery q(dbLocal);
+            if (dbLocal.driverName().contains("SQLITE", Qt::CaseInsensitive)) {
+                q.prepare("INSERT INTO ia_config (id, modelo, modelo_embedding, updated_at) "
+                          "VALUES (1, COALESCE((SELECT modelo FROM ia_config WHERE id = 1), 'qwen3:14b-64k'), :emb, datetime('now', 'localtime')) "
+                          "ON CONFLICT(id) DO UPDATE SET modelo_embedding = excluded.modelo_embedding, updated_at = datetime('now', 'localtime')");
+            } else {
+                q.prepare("INSERT INTO ia_config (id, modelo, modelo_embedding) "
+                          "VALUES (1, 'qwen3:14b-64k', :emb) "
+                          "ON DUPLICATE KEY UPDATE modelo_embedding = VALUES(modelo_embedding)");
+            }
+            q.bindValue(":emb", mod);
+            guardadoLocal = q.exec();
+            if (!guardadoLocal) {
+                qWarning() << "IndexadorEmbeddings::guardarModeloEmbeddings: Error SQL:" << q.lastError().text();
+            }
+        }
+    }
+
+    QString iniPath = Configuracion::rutaIniEscritura();
+    QSettings settings(iniPath, QSettings::IniFormat);
+    settings.beginGroup("Ollama");
+    settings.setValue("modelo_embedding", mod);
+    settings.endGroup();
+    settings.sync();
+
+    return guardadoLocal || (settings.status() == QSettings::NoError);
+}
+
+/**
+ * @brief Determina si el nombre de un modelo Ollama pertenece a una familia dedicada a embeddings.
+ */
+bool IndexadorEmbeddings::esModeloEmbedding(const QString &nombreModelo)
+{
+    const QString m = nombreModelo.toLower();
+    static const QStringList palabrasClave = {
+        "embed", "bge", "nomic", "mxbai", "snowflake", "arctic", "e5-", "minilm", "gte-"
+    };
+    for (const QString &clave : palabrasClave) {
+        if (m.contains(clave)) return true;
+    }
+    return false;
+}
+
+/**
+ * @brief Aplica los prefijos recomendados según la familia del modelo de embeddings configurado.
+ */
+QString IndexadorEmbeddings::formatearTextoParaModelo(const QString &texto, const QString &modelo, bool esQuery)
+{
+    const QString limpio = texto.trimmed();
+    if (limpio.isEmpty()) return QString();
+
+    const QString m = modelo.toLower();
+    if (m.contains("nomic")) {
+        return (esQuery ? QStringLiteral("search_query: ") : QStringLiteral("search_document: ")) + limpio;
+    }
+    if (m.contains("mxbai") || m.contains("snowflake-arctic-embed") || m.contains("arctic-embed")) {
+        if (esQuery) {
+            return QStringLiteral("Represent this sentence for searching relevant passages: ") + limpio;
+        }
+        return limpio;
+    }
+    // bge-m3, embeddinggemma, qwen3-embedding y otros modelos multilingües rinden mejor sin prefijo fijo
+    return limpio;
+}
+
+/**
+ * @brief Obtiene el umbral mínimo configurable en tienda.ini para activar áreas semánticas.
+ */
+float IndexadorEmbeddings::obtenerUmbralAreas()
+{
+    QString iniPath = Configuracion::rutaIniLectura("Ollama/umbral_areas");
+    QSettings settings(iniPath, QSettings::IniFormat);
+    settings.beginGroup("Ollama");
+    bool ok = false;
+    float val = settings.value("umbral_areas", 0.40f).toFloat(&ok);
+    settings.endGroup();
+    if (!ok) return 0.40f;
+    return qBound(0.05f, val, 0.99f);
+}
+
+/**
+ * @brief Obtiene el umbral mínimo configurable en tienda.ini para artículos semánticos.
+ */
+float IndexadorEmbeddings::obtenerUmbralArticulos()
+{
+    QString iniPath = Configuracion::rutaIniLectura("Ollama/umbral_articulos");
+    QSettings settings(iniPath, QSettings::IniFormat);
+    settings.beginGroup("Ollama");
+    bool ok = false;
+    float val = settings.value("umbral_articulos", 0.35f).toFloat(&ok);
+    settings.endGroup();
+    if (!ok) return 0.35f;
+    return qBound(0.05f, val, 0.99f);
+}
+
+/**
+ * @brief Obtiene el número máximo de artículos devueltos por búsqueda vectorial.
+ */
+int IndexadorEmbeddings::obtenerTopKArticulos()
+{
+    QString iniPath = Configuracion::rutaIniLectura("Ollama/topk_articulos");
+    QSettings settings(iniPath, QSettings::IniFormat);
+    settings.beginGroup("Ollama");
+    bool ok = false;
+    int val = settings.value("topk_articulos", 50).toInt(&ok);
+    settings.endGroup();
+    if (!ok) return 50;
+    return qBound(1, val, 500);
 }
 
 /**
@@ -217,12 +372,14 @@ bool IndexadorEmbeddings::cargarCache(bool forzarRecarga)
                 qint32 version;
                 stream >> version;
                 if (version == CACHE_VERSION) {
+                    QString modeloCache;
                     qint32 total;
                     qint64 msecsEpoch;
-                    stream >> total >> msecsEpoch;
+                    stream >> modeloCache >> total >> msecsEpoch;
 
-                    // Sólo aceptar la caché en disco si contiene al menos un elemento
-                    if (total > 0) {
+                    const QString modeloActual = obtenerModeloEmbeddings();
+                    // Solo aceptar la caché si coincide el modelo de embeddings y tiene datos
+                    if (total > 0 && (modeloActual.isEmpty() || modeloCache == modeloActual)) {
                         m_fechaMaxActualizacion = QDateTime::fromMSecsSinceEpoch(msecsEpoch);
                         m_cacheMemoria.clear();
                         m_cacheMemoria.reserve(total);
@@ -249,6 +406,7 @@ bool IndexadorEmbeddings::cargarCache(bool forzarRecarga)
 
                         if (!errorLectura && m_cacheMemoria.size() == total) {
                             file.close();
+                            locker.unlock();
                             emit cacheActualizada();
                             return true;
                         }
@@ -294,10 +452,12 @@ bool IndexadorEmbeddings::cargarCache(bool forzarRecarga)
         item.tipo = q.value("tipo").toString();
         QByteArray blob = q.value("embedding").toByteArray();
 
-        if (blob.size() >= static_cast<int>(sizeof(float))) {
-            int numFloats = blob.size() / sizeof(float);
+        if (blob.size() >= static_cast<int>(sizeof(float)) &&
+            (blob.size() % static_cast<int>(sizeof(float)) == 0)) {
+            const int numFloats = blob.size() / static_cast<int>(sizeof(float));
             item.vector.resize(numFloats);
-            memcpy(item.vector.data(), blob.constData(), blob.size());
+            memcpy(item.vector.data(), blob.constData(),
+                   static_cast<size_t>(numFloats) * sizeof(float));
             normalizarL2(item.vector);
             m_cacheMemoria.append(item);
         }
@@ -344,6 +504,7 @@ bool IndexadorEmbeddings::guardarCacheEnDisco()
     QDataStream stream(&file);
     stream.writeRawData(CACHE_MAGIC, 7);
     stream << CACHE_VERSION;
+    stream << obtenerModeloEmbeddings();
     stream << static_cast<qint32>(m_cacheMemoria.size());
     stream << static_cast<qint64>(m_fechaMaxActualizacion.isValid() ? m_fechaMaxActualizacion.toMSecsSinceEpoch() : 0);
 
@@ -372,6 +533,12 @@ int IndexadorEmbeddings::totalEnCache() const
     return m_cacheMemoria.size();
 }
 
+int IndexadorEmbeddings::dimensionesEnCache() const
+{
+    QMutexLocker locker(&m_mutexCache);
+    return m_cacheMemoria.isEmpty() ? 0 : m_cacheMemoria.first().vector.size();
+}
+
 QDateTime IndexadorEmbeddings::fechaUltimaActualizacion() const
 {
     QMutexLocker locker(&m_mutexCache);
@@ -389,9 +556,9 @@ QVector<float> IndexadorEmbeddings::obtenerEmbedding(const QString &texto, bool 
 {
     if (texto.trimmed().isEmpty()) return QVector<float>();
 
-    QString textoConPrefijo = (esQuery ? "search_query: " : "search_document: ") + texto.trimmed();
     QString urlOllama = obtenerUrlOllama();
     QString modelo = obtenerModeloEmbeddings();
+    QString textoConPrefijo = formatearTextoParaModelo(texto, modelo, esQuery);
 
     QNetworkAccessManager nam;
     QNetworkRequest request(QUrl(urlOllama + "/api/embed"));
@@ -504,9 +671,32 @@ QList<ResultadoSimilitud> IndexadorEmbeddings::buscarArticulosSimilares(const QS
         return resultados;
     }
 
+    return buscarArticulosSimilaresVector(queryVec, topK, umbralMinimo);
+}
+
+QList<ResultadoSimilitud> IndexadorEmbeddings::buscarArticulosSimilaresVector(const QVector<float> &queryVec, int topK, float umbralMinimo)
+{
+    QList<ResultadoSimilitud> resultados;
+    if (queryVec.isEmpty()) return resultados;
+
+    if (totalEnCache() == 0) {
+        cargarCache();
+    }
+    if (totalEnCache() == 0) return resultados;
+
     QMutexLocker locker(&m_mutexCache);
+    bool avisoDimensiones = false;
     for (const ItemEmbedding &item : m_cacheMemoria) {
         if (item.tipo != "articulo") continue;
+        if (item.vector.size() != queryVec.size()) {
+            if (!avisoDimensiones) {
+                qWarning() << "IndexadorEmbeddings::buscarArticulosSimilares: Desajuste de dimensiones (índice:"
+                           << item.vector.size() << ", modelo actual:" << queryVec.size()
+                           << "). Regenera el índice semántico en Conocimiento IA.";
+                avisoDimensiones = true;
+            }
+            continue;
+        }
 
         float score = productoEscalar(queryVec, item.vector);
         if (score >= umbralMinimo) {
@@ -553,9 +743,32 @@ QList<ResultadoSimilitud> IndexadorEmbeddings::buscarAreasSimilares(const QStrin
         return resultados;
     }
 
+    return buscarAreasSimilaresVector(queryVec, umbralMinimo);
+}
+
+QList<ResultadoSimilitud> IndexadorEmbeddings::buscarAreasSimilaresVector(const QVector<float> &queryVec, float umbralMinimo)
+{
+    QList<ResultadoSimilitud> resultados;
+    if (queryVec.isEmpty()) return resultados;
+
+    if (totalEnCache() == 0) {
+        cargarCache();
+    }
+    if (totalEnCache() == 0) return resultados;
+
     QMutexLocker locker(&m_mutexCache);
+    bool avisoDimensiones = false;
     for (const ItemEmbedding &item : m_cacheMemoria) {
         if (item.tipo != "area") continue;
+        if (item.vector.size() != queryVec.size()) {
+            if (!avisoDimensiones) {
+                qWarning() << "IndexadorEmbeddings::buscarAreasSimilares: Desajuste de dimensiones (índice:"
+                           << item.vector.size() << ", modelo actual:" << queryVec.size()
+                           << "). Regenera el índice semántico en Conocimiento IA.";
+                avisoDimensiones = true;
+            }
+            continue;
+        }
 
         float score = productoEscalar(queryVec, item.vector);
         if (score >= umbralMinimo) {
@@ -581,6 +794,7 @@ QList<ResultadoSimilitud> IndexadorEmbeddings::buscarAreasSimilares(const QStrin
 WorkerIndexador::WorkerIndexador(QObject *parent)
     : QThread(parent),
       m_cancelar(false),
+      m_forzarReindexacion(false),
       m_port(0)
 {
 }
@@ -589,6 +803,11 @@ void WorkerIndexador::solicitarCancelacion()
 {
     QMutexLocker locker(&m_mutexCancel);
     m_cancelar = true;
+}
+
+void WorkerIndexador::setForzarReindexacion(bool forzar)
+{
+    m_forzarReindexacion = forzar;
 }
 
 void WorkerIndexador::configurarConexion(const QString &driver,
@@ -644,11 +863,27 @@ void WorkerIndexador::run()
 
         IndexadorEmbeddings::asegurarTabla(dbWorker);
 
+        const QString modeloActivo = m_modeloEmbeddings.isEmpty()
+                                         ? QStringLiteral("nomic-embed-text")
+                                         : m_modeloEmbeddings;
+
+        if (m_forzarReindexacion) {
+            emit progreso(0, 100, "Limpiando embeddings previos para regeneración completa...");
+            QSqlQuery qLimpiar(dbWorker);
+            if (!qLimpiar.exec("DELETE FROM ia_embeddings")) {
+                qWarning() << "WorkerIndexador: No se pudo vaciar ia_embeddings:" << qLimpiar.lastError().text();
+            }
+            QString rutaCache = IndexadorEmbeddings::rutaFicheroCache();
+            if (QFile::exists(rutaCache)) {
+                QFile::remove(rutaCache);
+            }
+        }
+
         emit progreso(0, 100, "Comprobando catálogo e índice existente...");
 
         // 1. Cargar hashes existentes para saltar elementos sin cambios (Indexación Incremental)
         QHash<QString, QString> hashesExistentes; // clave: "cod_tipo" -> hash
-        {
+        if (!m_forzarReindexacion) {
             QSqlQuery qHash(dbWorker);
             if (qHash.exec("SELECT cod, tipo, texto_hash FROM ia_embeddings")) {
                 while (qHash.next()) {
@@ -668,6 +903,7 @@ void WorkerIndexador::run()
             QString hash;
         };
         QList<TareaItem> itemsParaIndexar;
+        QSet<QString> clavesActivas;
         int totalArticulosLeidos = 0;
 
         {
@@ -686,9 +922,13 @@ void WorkerIndexador::run()
                            << ". Intentando consulta básica...";
                 sqlArt = "SELECT cod, descripcion, notas, formato FROM articulos WHERE descripcion IS NOT NULL AND TRIM(descripcion) != ''";
                 if (!qArt.exec(sqlArt)) {
-                    qCritical() << "WorkerIndexador: Error crítico al consultar articulos:" << qArt.lastError().text();
+                    const QString errTxt = qArt.lastError().text();
+                    qCritical() << "WorkerIndexador: Error crítico al consultar articulos:" << errTxt;
+                    qArt.finish();
                     dbWorker.close();
-                    emit finalizado(false, "Error al consultar la tabla articulos: " + qArt.lastError().text());
+                    dbWorker = QSqlDatabase();
+                    QSqlDatabase::removeDatabase(nombreConexion);
+                    emit finalizado(false, "Error al consultar la tabla articulos: " + errTxt);
                     return;
                 }
             }
@@ -715,8 +955,11 @@ void WorkerIndexador::run()
                 QString textoLimpio = IndexadorEmbeddings::limpiarTextoParaEmbedding(textoCompleto, 4000);
                 if (textoLimpio.isEmpty()) continue;
 
-                QString hash = QString::fromLatin1(QCryptographicHash::hash(textoLimpio.toUtf8(), QCryptographicHash::Sha256).toHex());
+                // Incluir el modelo activo en el hash para detectar cambios de modelo automáticamente
+                QByteArray payloadHash = (modeloActivo + "|" + textoLimpio).toUtf8();
+                QString hash = QString::fromLatin1(QCryptographicHash::hash(payloadHash, QCryptographicHash::Sha256).toHex());
                 QString k = cod + "_articulo";
+                clavesActivas.insert(k);
 
                 if (!hashesExistentes.contains(k) || hashesExistentes.value(k) != hash) {
                     TareaItem it;
@@ -752,8 +995,11 @@ void WorkerIndexador::run()
                     texto = IndexadorEmbeddings::limpiarTextoParaEmbedding(texto, 6000);
                     if (texto.isEmpty()) continue;
 
-                    QString hash = QString::fromLatin1(QCryptographicHash::hash(texto.toUtf8(), QCryptographicHash::Sha256).toHex());
+                    // Incluir el modelo activo en el hash para detectar cambios de modelo automáticamente
+                    QByteArray payloadHash = (modeloActivo + "|" + texto).toUtf8();
+                    QString hash = QString::fromLatin1(QCryptographicHash::hash(payloadHash, QCryptographicHash::Sha256).toHex());
                     QString k = cod + "_area";
+                    clavesActivas.insert(k);
 
                     if (!hashesExistentes.contains(k) || hashesExistentes.value(k) != hash) {
                         TareaItem it;
@@ -767,6 +1013,33 @@ void WorkerIndexador::run()
             }
         }
 
+        // 3b. Limpiar vectores huérfanos (artículos borrados o áreas desactivadas)
+        int huerfanosEliminados = 0;
+        if (!m_forzarReindexacion && !hashesExistentes.isEmpty()) {
+            QList<QPair<QString, QString>> paraBorrar;
+            for (auto it = hashesExistentes.constBegin(); it != hashesExistentes.constEnd(); ++it) {
+                if (!clavesActivas.contains(it.key())) {
+                    int pos = it.key().lastIndexOf('_');
+                    if (pos > 0) {
+                        paraBorrar.append(qMakePair(it.key().left(pos), it.key().mid(pos + 1)));
+                    }
+                }
+            }
+            if (!paraBorrar.isEmpty()) {
+                dbWorker.transaction();
+                QSqlQuery qDel(dbWorker);
+                qDel.prepare("DELETE FROM ia_embeddings WHERE cod = :cod AND tipo = :tipo");
+                for (const auto &par : paraBorrar) {
+                    qDel.bindValue(":cod", par.first);
+                    qDel.bindValue(":tipo", par.second);
+                    if (qDel.exec()) {
+                        huerfanosEliminados++;
+                    }
+                }
+                dbWorker.commit();
+            }
+        }
+
         int totalPendientes = itemsParaIndexar.size();
         if (totalPendientes == 0) {
             dbWorker.close();
@@ -775,18 +1048,21 @@ void WorkerIndexador::run()
                 mensajeFinal = "No se encontraron artículos ni áreas de conocimiento en la base de datos para indexar.";
                 emit progreso(0, 0, mensajeFinal);
             } else {
-                mensajeFinal = QString("Índice al día. Todos los elementos (%1) ya estaban indexados y sin cambios.")
-                                   .arg(hashesExistentes.size());
+                mensajeFinal = QString("Índice al día (%1). Todos los elementos (%2) ya estaban indexados y sin cambios.")
+                                   .arg(modeloActivo).arg(clavesActivas.size());
+                if (huerfanosEliminados > 0) {
+                    mensajeFinal += QString(" Se limpiaron %1 registros obsoletos.").arg(huerfanosEliminados);
+                }
                 emit progreso(100, 100, "El índice semántico ya está completamente actualizado.");
             }
         } else {
-            emit progreso(0, totalPendientes, QString("Indexando %1 elementos modificados o nuevos...").arg(totalPendientes));
+            emit progreso(0, totalPendientes, QString("Indexando %1 elementos con %2...").arg(totalPendientes).arg(modeloActivo));
 
             QString urlOllama = IndexadorEmbeddings::obtenerUrlOllama();
-            QString modelo = IndexadorEmbeddings::obtenerModeloEmbeddings();
+            QString modelo = modeloActivo;
             bool esSqlite = dbWorker.driverName().contains("SQLITE", Qt::CaseInsensitive);
 
-            const int TAMANO_LOTE = 64;
+            const int TAMANO_LOTE = 32;
             int procesados = 0;
             bool cancelado = false;
 
@@ -804,7 +1080,7 @@ void WorkerIndexador::run()
                 int fin = qMin(i + TAMANO_LOTE, totalPendientes);
                 QJsonArray inputLote;
                 for (int k = i; k < fin; ++k) {
-                    inputLote.append("search_document: " + itemsParaIndexar[k].textoIndexable);
+                    inputLote.append(IndexadorEmbeddings::formatearTextoParaModelo(itemsParaIndexar[k].textoIndexable, modelo, false));
                 }
 
                 // Petición a /api/embed
@@ -822,7 +1098,7 @@ void WorkerIndexador::run()
 
                 connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
                 connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
-                timer.start(45000); // 45 segundos para el lote de 64 en GPU/CPU
+                timer.start(90000); // 90 segundos por lote de 32 para modelos pesados en CPU/GPU
 
                 loop.exec();
 
@@ -973,7 +1249,7 @@ void WorkerIndexador::run()
 /*                         GESTIÓN DEL HILO WORKER                           */
 /* ========================================================================= */
 
-void IndexadorEmbeddings::iniciarReindexacionAsync()
+void IndexadorEmbeddings::iniciarReindexacionAsync(bool forzarCompleta)
 {
     if (estaIndexando()) return;
 
@@ -1008,6 +1284,8 @@ void IndexadorEmbeddings::iniciarReindexacionAsync()
         });
     }
 
+    m_worker->setForzarReindexacion(forzarCompleta);
+    m_worker->setModeloEmbeddings(IndexadorEmbeddings::obtenerModeloEmbeddings());
     m_worker->configurarConexion(dbGui.driverName(),
                                  dbGui.hostName(),
                                  dbGui.port(),

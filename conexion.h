@@ -53,8 +53,14 @@
         return false;
     }
 
-    QSqlDatabase db = QSqlDatabase::addDatabase("QMYSQL", "DB");
-    db.setConnectOptions("MYSQL_OPT_CONNECT_TIMEOUT=3");
+    QSqlDatabase db = QSqlDatabase::contains("DB")
+                          ? QSqlDatabase::database("DB")
+                          : QSqlDatabase::addDatabase("QMYSQL", "DB");
+    if (db.isOpen()) {
+        db.close();
+    }
+    db.setConnectOptions(
+        "MYSQL_OPT_CONNECT_TIMEOUT=3;MYSQL_OPT_READ_TIMEOUT=10;MYSQL_OPT_WRITE_TIMEOUT=10");
     db.setHostName(host);
     db.setDatabaseName(baseDatos);
     db.setUserName(usuario);
@@ -150,6 +156,8 @@
         if (qIp.exec() && qIp.next()) {
             QString ipTabla = qIp.value(0).toString().trimmed();
             if (!ipTabla.isEmpty() && ipTabla != host) {
+                // Abortar el intento anterior antes de conectar al host alternativo
+                sockTest.abort();
                 sockTest.connectToHost(ipTabla, portInt);
                 if (sockTest.waitForConnected(1500)) {
                     host = ipTabla;
@@ -165,18 +173,24 @@
         return false;
     }
 
-    QSqlDatabase db = QSqlDatabase::addDatabase("QMYSQL", nombreConexion);
-    db.setConnectOptions("MYSQL_OPT_CONNECT_TIMEOUT=3");
+    QSqlDatabase db = QSqlDatabase::contains(nombreConexion)
+                          ? QSqlDatabase::database(nombreConexion)
+                          : QSqlDatabase::addDatabase("QMYSQL", nombreConexion);
+    if (db.isOpen()) {
+        db.close();
+    }
+    QString opts =
+        "MYSQL_OPT_CONNECT_TIMEOUT=3;MYSQL_OPT_READ_TIMEOUT=10;MYSQL_OPT_WRITE_TIMEOUT=10";
+    // Si se indica un fichero CA, activar SSL para MySQL/MariaDB
+    if (!sslCa.isEmpty()) {
+        opts += ";SSL_CA=" + sslCa;
+    }
+    db.setConnectOptions(opts);
     db.setHostName(host);
     db.setDatabaseName(baseDatos);
     db.setUserName(usuario);
     db.setPassword(clave);
     db.setPort(portInt);
-
-    // Si se indica un fichero CA, activar SSL para MySQL/MariaDB
-    if (!sslCa.isEmpty()) {
-        db.setConnectOptions("MYSQL_OPT_CONNECT_TIMEOUT=3;SSL_CA=" + sslCa);
-    }
 
     if (!db.open()) {
         qWarning() << "[Conexión Remota] No se pudo abrir la BD para" << nombreConexion << ":" << db.lastError().text();

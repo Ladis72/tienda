@@ -41,12 +41,21 @@ EncargosDialog::EncargosDialog(QString codCliente, QString nombreCliente, QStrin
     // Si se especificó un artículo inicial (desde TPV), añadirlo a la lista
     if (!codArticulo.isEmpty()) {
         baseDatos base;
-        QSqlRecord rec = base.consulta_producto(conf->getConexionLocal(), codArticulo);
+        QString codResuelto = codArticulo.trimmed();
+        QSqlRecord rec = base.consulta_producto(conf->getConexionLocal(), codResuelto);
+        if (rec.isEmpty()) {
+            // Resolver código auxiliar al código principal del artículo
+            const QString codPrincipal = base.codigoDesdeAux(conf->getConexionLocal(), codResuelto);
+            if (!codPrincipal.isEmpty()) {
+                codResuelto = codPrincipal;
+                rec = base.consulta_producto(conf->getConexionLocal(), codResuelto);
+            }
+        }
         double pvp = rec.value("pvp").toDouble();
         if (descArticulo.isEmpty()) descArticulo = rec.value("descripcion").toString();
         
         LineaEncargo linea;
-        linea.codArticulo = codArticulo;
+        linea.codArticulo = codResuelto;
         linea.descripcion = descArticulo;
         linea.cantidad = 1;
         linea.pvp = pvp;

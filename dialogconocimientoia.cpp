@@ -26,38 +26,38 @@ struct ReglaDefault {
 static const ReglaDefault REGLAS_POR_DEFECTO[] = {
     {
         "Articulaciones / Huesos / Dolor / Cartílagos",
-        "articul, hueso, dolor, rodilla, espalda, lumbar, artrosis, artritis, cartilag, reuma, tendon, bursitis, tendinitis, fascitis, ciatica, esguince",
-        "colamag, curcurina, artripol, cannalges, colagen, curcuma, harpagofit, harpagofito, glucosamin, msm, condroitina, membrana, silici, magnesi"
+        "articul, hueso, dolor, rodilla, espalda, lumbar, artrosis, artritis, cartilag, reuma, tendon, bursitis, tendinitis, fascitis, ciatica, esguince, osteoporosis, menisco, contractura, inflamacion",
+        "colamag, curcurina, artripol, cannalges, colagen, curcuma, harpagofit, harpagofito, glucosamin, msm, condroitina, membrana, silici, magnesi, arnica, boswellia, acido hialuronico, vitamina d3, k2, calcio"
     },
     {
         "Colesterol / Salud Cardiovascular / Tensión",
-        "colesterol, triglicerid, lipido, cardio, corazon, arterial, tension",
-        "colestia, lecidol, ometrix, nivelcol, cardiepa, monacolina, levadura, arroz rojo, bergamota, omega, fitosterol, ajo negro, berberina"
+        "colesterol, triglicerid, lipido, cardio, corazon, arterial, tension, hipertension, presion alta",
+        "colestia, lecidol, ometrix, nivelcol, cardiepa, monacolina, levadura, arroz rojo, bergamota, omega, fitosterol, ajo negro, berberina, olivo, espino blanco, coenzima q10, policosanol, hibisco"
     },
     {
         "Digestión / Gases / Hígado / Tránsito / Detox",
-        "digest, pesadez, gas, vientre, hinchazon, higado, hepatic, vesicula, reflujo, ardor, acidez, estomago, transito, estrenimient",
-        "carbomag, despatic, drenadiet, alivia tus gases, como un reloj, vientre plano, alcachofa, cardo mariano, silimarina, desmodium, boldo, hinojo, probiotico, carbon vegetal, plantago"
+        "digest, pesadez, gas, vientre, hinchazon, higado, hepatic, vesicula, reflujo, ardor, acidez, estomago, transito, estrenimient, diarrea, gastritis, colon irritable, helicobacter, intolerancia, gluten, lactosa",
+        "carbomag, despatic, drenadiet, alivia tus gases, como un reloj, vientre plano, alcachofa, cardo mariano, desmodium, boldo, hinojo, probiotico, carbon vegetal, plantago, psyllium, sen, roha max, laxlino, cascara sagrada, enzimas digestivas, jengibre, rabano negro, bilixir, aloe vera, melena de leon, glutamina"
     },
     {
         "Sistema Inmune / Defensas / Garganta / Tos / Resfriados",
-        "resfriad, gripe, tos, garganta, mucus, mucosidad, congestion, defensa, inmune, inmunidad, catarro, afon",
-        "propol, echinacea, equinacea, tomillo, drosera, malvavisco, eucalipt, llanten, vitamina c, reishi, inmuno, bronpul"
+        "resfriad, gripe, tos, garganta, mucus, mucosidad, congestion, defensa, inmune, inmunidad, catarro, afon, bronquitis, anginas, faringitis, fiebre, constipado",
+        "propol, echinacea, equinacea, tomillo, drosera, malvavisco, eucalipt, llanten, vitamina c, reishi, inmuno, bronpul, shiitake, maitake, cordyceps, uña de gato, astragalo, sauco, zinc, vitamina d, aprolis, lactoferrina, calostro"
     },
     {
         "Sueño / Insomnio / Nervios / Ansiedad / Estrés / Ánimo",
-        "dormir, insomni, sueno, nervio, ansiedad, estres, relaj, depres, animo",
-        "sedaner, nervaplant, melatonina, valeriana, pasiflora, amapola, ashwagandha, triptofano, gaba, melisa, hiperico"
+        "dormir, insomni, sueno, nervio, ansiedad, estres, relaj, depres, animo, despertar nocturno, bruxismo, tristeza, apatia, agobio",
+        "sedaner, nervaplant, melatonina, valeriana, pasiflora, amapola, ashwagandha, triptofano, gaba, melisa, hiperico, rhodiola, azafran, l-teanina, magnesio, bisglicinato, lavanda, grifonia, 5-htp, flores de bach, tranquilin"
     },
     {
         "Circulación / Piernas cansadas / Varices / Retención",
-        "circulac, piernas cansadas, pesadez piernas, varices, hemorroid, retencion, celulit",
-        "circular, flebodiet, ginkgo, castaño de indias, vid roja, rusco, hamamelis, centella, cola caballo, drenadiet"
+        "circulac, piernas cansadas, pesadez piernas, varices, hemorroid, retencion, celulit, hinchazon piernas, hormigueo",
+        "circular, flebodiet, ginkgo, castaño de indias, vid roja, rusco, hamamelis, centella, cola caballo, drenadiet, venox, diosmina, hesperidina, mirtilo, meliloto"
     },
     {
-        "Vías Urinarias / Cistitis / Próstata",
-        "cistitis, orina, urinari, prostata, infeccion orina, arandano",
-        "arandano rojo, cranberry, d-manosa, gayuba, sabal, epilobio, calabaza"
+        "Vías Urinarias / Cistitis / Próstata / Riñón",
+        "cistitis, orina, urinari, prostata, infeccion orina, arandano, rinon, piedra, calculo renal, arenilla, colico nefritico",
+        "arandano rojo, cranberry, d-manosa, gayuba, sabal, epilobio, calabaza, resolutivo regium, herbensurina, rompepiedras, chancapiedra, ortosifon, cola de caballo, vara de oro"
     },
     {
         "Control de Peso / Saciedad / Quemagrasas",
@@ -71,8 +71,58 @@ static const ReglaDefault REGLAS_POR_DEFECTO[] = {
     },
     {
         "Menopausia / Salud Femenina / Sofocos",
-        "menopaus, sofocos, regla, menstrua, ciclo, hormon",
-        "isoflavonas, cimicifuga, onagra, salvia, sauzgatillo, probidiet intimo"
+        "menopaus, sofocos, regla, menstrua, ciclo, hormon, perimenopausia, sequedad vaginal, sindrome premenstrual, dolor menstrual, libido",
+        "isoflavonas, cimicifuga, onagra, salvia, sauzgatillo, probidiet intimo, trebol rojo, dong quai, maca, vitawoman, ciclopausa, lupulo, borraja"
+    },
+    {
+        "Piel / Dermatitis / Acné / Protección Solar",
+        "piel, dermatitis, atopica, eczema, psoriasis, acne, grano, mancha, cicatriz, quemadura, picor, rojez, sequedad, solar, fotoprotector, arruga",
+        "aloe vera, calendula, rosa mosqueta, arbol de te, onagra, borraja, colageno, acido hialuronico, bardana, centella, spf, fotoprotector, zinc"
+    },
+    {
+        "Cabello / Caída / Uñas / Caspa",
+        "cabello, pelo, caida, alopecia, caspa, unas, fragil, quebradiz, champu, tinte",
+        "biotina, levadura de cerveza, queratina, silicio, cola de caballo, cistina, mijo, sabal, zinc, champu anticaida, capilare, rhatma, corpore sano"
+    },
+    {
+        "Glucosa / Diabetes / Control de Azúcar",
+        "glucosa, azucar, diabetes, diabetico, glucemia, insulina, sin azucar, edulcorante, dulce",
+        "berberina, cromo, picolinato, canela, gymnema, acido alfa lipoico, inulina, stevia, eritritol, xilitol, fenogreco, morera"
+    },
+    {
+        "Alergias / Rinitis / Histamina / Polen",
+        "alergia, alergico, polen, rinitis, estornudo, picor ojos, histamina, primavera, sinusitis, asma, acaros",
+        "perilla, quercetina, sol de oro, helicriso, grosellero negro, reishi, bromelina, eufrasia, talergol, siniral, vitamina c"
+    },
+    {
+        "Deporte / Musculatura / Recuperación",
+        "deporte, gimnasio, entrenar, musculo, masa muscular, recuperacion, calambre, agujetas, resistencia, proteina",
+        "proteina, creatina, bcaa, glutamina, arginina, carnitina, magnesio, potasio, electrolito, isotonico, barrita, aminoacido, cañamo"
+    },
+    {
+        "Anemia / Hierro / Vitamina B12",
+        "anemia, hierro bajo, ferritina, palidez, debilidad, falta hierro, vegano, vegetariano, b12, acido folico, embarazo",
+        "hierro, ferro, floradix, floravital, espirulina, vitamina b12, metilcobalamina, acido folico, folato, polen"
+    },
+    {
+        "Salud Ocular / Vista / Ojos Cansados",
+        "vista, ojos, ocular, vision, pantalla, vista cansada, sequedad ocular, macula, conjuntivitis",
+        "luteina, zeaxantina, arandano, mirtilo, astaxantina, eufrasia, omega 3, dha, betacaroteno, colirio"
+    },
+    {
+        "Infantil / Niños / Crecimiento / Apetito",
+        "nino, nina, infantil, bebe, colegio, crecimiento, apetito, no come, piojos, defensas ninos",
+        "pediakid, junior, kids, infantil, jalea real infantil, vitamina d, omega 3 infantil, arbol de te, propolis infantil"
+    },
+    {
+        "Parásitos / Candidiasis / Hongos / Flora Íntima",
+        "parasito, lombriz, oxiuros, candida, candidiasis, hongo, micosis, infeccion vaginal, flujo, picor intimo",
+        "oregano, semilla de pomelo, acido caprilico, lapacho, nogal, ajenjo, ajo, arbol de te, probidiet intimo, ergyphilus intima, lactibiane"
+    },
+    {
+        "Cuidado Bucal / Encías / Aftas",
+        "boca, encias, sangrado encias, afta, llaga, mal aliento, halitosis, caries, sensibilidad dental, dientes",
+        "dentifrico, pasta dental, colutorio, xilitol, aloe vera, propolis, arbol de te, mirra, carbon activo, cepillo"
     }
 };
 
@@ -419,22 +469,28 @@ void DialogConocimientoIA::actualizarEstadoIndiceUI()
 {
     IndexadorEmbeddings *idx = IndexadorEmbeddings::instancia();
     int total = idx->totalEnCache();
+    int dims = idx->dimensionesEnCache();
+    QString modeloEmb = IndexadorEmbeddings::obtenerModeloEmbeddings();
     QDateTime f = idx->fechaUltimaActualizacion();
 
     if (total > 0) {
         QString fechaStr = f.isValid() ? f.toString("yyyy-MM-dd HH:mm") : "Recién cargado";
-        ui->labelEstadoIndice->setText(QString("🟢 Índice activo en RAM: <b>%1</b> elementos (Última actualización: %2)")
-                                           .arg(total).arg(fechaStr));
+        QString dimStr = dims > 0 ? QString(" (%1d)").arg(dims) : QString();
+        ui->labelEstadoIndice->setText(QString("🟢 Índice activo en RAM: <b>%1</b> elementos · Modelo: <b>%2</b>%3 · Última actualización: %4")
+                                           .arg(total).arg(modeloEmb, dimStr, fechaStr));
     } else {
-        ui->labelEstadoIndice->setText("⚪ Índice en RAM no inicializado. Pulsa 'Regenerar Índice Semántico'.");
+        ui->labelEstadoIndice->setText(QString("⚪ Índice en RAM no inicializado (Modelo: <b>%1</b>). Pulsa 'Regenerar Índice Semántico'.")
+                                           .arg(modeloEmb));
     }
 
     if (idx->estaIndexando()) {
         ui->pushButtonRegenerarIndice->setText("⏹️ Cancelar Indexación");
+        ui->pushButtonForzarIndice->setEnabled(false);
         ui->progressBarIndice->setVisible(true);
     } else {
         ui->pushButtonRegenerarIndice->setText("⚡ Regenerar Índice Semántico");
         ui->pushButtonRegenerarIndice->setEnabled(true);
+        ui->pushButtonForzarIndice->setEnabled(true);
     }
 }
 
@@ -458,9 +514,37 @@ void DialogConocimientoIA::on_pushButtonRegenerarIndice_clicked()
     ui->progressBarIndice->setValue(0);
     ui->progressBarIndice->setVisible(true);
     ui->pushButtonRegenerarIndice->setText("⏹️ Cancelar Indexación");
+    ui->pushButtonForzarIndice->setEnabled(false);
     ui->labelEstadoIndice->setText("Iniciando indexación vectorial con Ollama...");
 
-    idx->iniciarReindexacionAsync();
+    idx->iniciarReindexacionAsync(false);
+}
+
+/**
+ * @brief Vacía todos los embeddings previos y lanza una regeneración completa desde cero.
+ */
+void DialogConocimientoIA::on_pushButtonForzarIndice_clicked()
+{
+    IndexadorEmbeddings *idx = IndexadorEmbeddings::instancia();
+    if (idx->estaIndexando()) return;
+
+    QString modeloEmb = IndexadorEmbeddings::obtenerModeloEmbeddings();
+    if (QMessageBox::question(
+            this,
+            "Forzar Regeneración Completa",
+            QString("Se eliminarán todos los vectores actuales y se recalculará el catálogo completo y las áreas de conocimiento desde cero usando '%1'.\n\n¿Deseas continuar?")
+                .arg(modeloEmb),
+            QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
+        return;
+    }
+
+    ui->progressBarIndice->setValue(0);
+    ui->progressBarIndice->setVisible(true);
+    ui->pushButtonRegenerarIndice->setText("⏹️ Cancelar Indexación");
+    ui->pushButtonForzarIndice->setEnabled(false);
+    ui->labelEstadoIndice->setText(QString("Regenerando índice completo desde cero con %1...").arg(modeloEmb));
+
+    idx->iniciarReindexacionAsync(true);
 }
 
 /**
@@ -484,6 +568,7 @@ void DialogConocimientoIA::onIndexacionFinalizada(bool exito, const QString &res
     ui->progressBarIndice->setVisible(false);
     ui->pushButtonRegenerarIndice->setText("⚡ Regenerar Índice Semántico");
     ui->pushButtonRegenerarIndice->setEnabled(true);
+    ui->pushButtonForzarIndice->setEnabled(true);
 
     actualizarEstadoIndiceUI();
 

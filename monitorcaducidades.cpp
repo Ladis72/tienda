@@ -47,6 +47,7 @@ void MonitorCaducidades::ejecutarAnalisis()
         dbLocal = QSqlDatabase();
         QSqlDatabase::removeDatabase(connectionName);
         emit errorOcurrido("MonitorCaducidades: No se pudo abrir la BD local.");
+        emit finished();
         return;
     }
 
@@ -114,6 +115,9 @@ void MonitorCaducidades::ejecutarAnalisis()
                         nombresTiendasNube[qTN.value(0).toInt()] = qTN.value(1).toString();
                     }
                 }
+            } else {
+                dbNube = QSqlDatabase();
+                QSqlDatabase::removeDatabase(connNube);
             }
         }
     }
@@ -138,17 +142,43 @@ void MonitorCaducidades::ejecutarAnalisis()
             if (dbRemote.open()) {
                 conexionesRemotasActivas.append(connRemote);
                 nombresTiendasRemotas[connRemote] = qTiendas.value("nombre").toString();
+            } else {
+                dbRemote = QSqlDatabase();
+                QSqlDatabase::removeDatabase(connRemote);
             }
         }
     }
 
-    // Buscar lotes próximos a caducar (en menos de 1 año) con stock > 0
+    // Buscar lotes próximos a caducar (en menos de 1 año) con stock > 0,
+    // excluyendo el lote comodín '2000-01-01'.
     QSqlQuery qLotes(dbLocal);
     qLotes.prepare("SELECT ean, lote, DATE_FORMAT(fecha, '%Y-%m-%d') as fecha_str, cantidad FROM lotes "
-                   "WHERE fecha <= DATE_ADD(CURDATE(), INTERVAL 1 YEAR) AND cantidad > 0");
+                   "WHERE fecha <= DATE_ADD(CURDATE(), INTERVAL 1 YEAR) "
+                   "AND fecha != '2000-01-01' AND cantidad > 0");
     if (!qLotes.exec()) {
-        qDebug() << "MonitorCaducidades Error SQL:" << qLotes.lastError().text();
+        const QString errTxt = qLotes.lastError().text();
+        qDebug() << "MonitorCaducidades Error SQL:" << errTxt;
+        qLock.exec("SELECT RELEASE_LOCK('monitor_caducidades_lock')");
+        qLock.finish();
+        qIdTienda.finish();
+        qLotes.finish();
         dbLocal.close();
+        dbLocal = QSqlDatabase();
+        if (usarNube && QSqlDatabase::contains(connNube)) {
+            QSqlDatabase::database(connNube).close();
+            QSqlDatabase::removeDatabase(connNube);
+        }
+        for (const QString &connRemote : conexionesRemotasActivas) {
+            if (QSqlDatabase::contains(connRemote)) {
+                QSqlDatabase::database(connRemote).close();
+                QSqlDatabase::removeDatabase(connRemote);
+            }
+        }
+        if (QSqlDatabase::contains(connectionName)) {
+            QSqlDatabase::removeDatabase(connectionName);
+        }
+        emit errorOcurrido("MonitorCaducidades: Error consultando lotes: " + errTxt);
+        emit finished();
         return;
     }
 
