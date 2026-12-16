@@ -18,6 +18,7 @@
 #include "dialogcambiarproveedor.h"
 #include "syncmanager.h"
 #include <QAction>
+#include <QApplication>
 #include <QBrush>
 #include <QColor>
 #include <QDate>
@@ -2054,6 +2055,15 @@ void Articulos::on_tableViewCompras_clicked(const QModelIndex &index) {
 }
 
 void Articulos::mostrarFoto() {
+  // Si hay un diálogo modal activo (p. ej. Articulos abierto con exec()),
+  // abrir VisorImagenes también en modal para evitar que quede bloqueado.
+  if (QApplication::activeModalWidget() != nullptr) {
+    VisorImagenes visor(ui->lineEditFoto->text(), this);
+    visor.setWindowState(Qt::WindowMaximized);
+    visor.exec();
+    return;
+  }
+
   VisorImagenes *visor = new VisorImagenes(ui->lineEditFoto->text(), this);
   visor->setAttribute(Qt::WA_DeleteOnClose);
   visor->showMaximized();
@@ -2132,8 +2142,17 @@ void Articulos::on_treeWidgetStockTiendas_itemDoubleClicked(
                               ? QSqlDatabase::database(baseDatosRemota, false)
                               : QSqlDatabase();
 
+  // Si hay un diálogo modal activo (p. ej. Articulos abierto desde un listado
+  // con exec()), apilar el histórico remoto como modal para evitar bloqueos de eventos.
+  if (QApplication::activeModalWidget() != nullptr) {
+    comprasVentasRemoto cvrDialog(dbRemota, ui->lineEditCod->text(), idTienda,
+                                  baseDatosRemota, this);
+    cvrDialog.exec();
+    return;
+  }
+
   comprasVentasRemoto *cvrWidget = new comprasVentasRemoto(
-      dbRemota, ui->lineEditCod->text(), idTienda, baseDatosRemota);
+      dbRemota, ui->lineEditCod->text(), idTienda, baseDatosRemota, this);
   cvrWidget->setAttribute(Qt::WA_DeleteOnClose);
   cvrWidget->show();
 }

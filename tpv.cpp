@@ -1,5 +1,6 @@
 #include "tpv.h"
 #include "verifactuclass.h"
+#include <QApplication>
 #include <QDate>
 #include <QDebug>
 #include <QDir>
@@ -493,6 +494,15 @@ bool Tpv::grabarLineasTicket(const QString serie,
 void Tpv::mostrarFoto()
 {
     if (!currentFotoPath.isEmpty()) {
+        // Si hay un diálogo modal activo (p. ej. Totalizar o BuscarCliente),
+        // abrir el visor en modo modal para evitar que quede bloqueado.
+        if (QApplication::activeModalWidget() != nullptr) {
+            VisorImagenes visorModal(currentFotoPath, this);
+            visorModal.setWindowState(Qt::WindowMaximized);
+            visorModal.exec();
+            return;
+        }
+
         visor = new VisorImagenes(currentFotoPath, this);
         visor->setAttribute(Qt::WA_DeleteOnClose);
         visor->showMaximized();

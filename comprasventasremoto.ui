@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ui version="4.0">
  <class>comprasVentasRemoto</class>
- <widget class="QWidget" name="comprasVentasRemoto">
+ <widget class="QDialog" name="comprasVentasRemoto">
   <property name="geometry">
    <rect>
     <x>0</x>
@@ -11,7 +11,7 @@
    </rect>
   </property>
   <property name="windowTitle">
-   <string>Form</string>
+   <string>Compras y Ventas Remotas</string>
   </property>
   <layout class="QGridLayout" name="gridLayout">
    <item row="0" column="0">

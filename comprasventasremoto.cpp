@@ -4,7 +4,7 @@
 
 // Constructor de la ventana de histórico de compras y ventas de un artículo en tienda remota
 comprasVentasRemoto::comprasVentasRemoto(QSqlDatabase base, QString ean, int idTienda, QString nombreTienda, QWidget *parent)
-    : QWidget(parent)
+    : QDialog(parent)
     , ui(new Ui::comprasVentasRemoto)
     , codigo(ean)
     , db(base)
@@ -36,7 +36,13 @@ comprasVentasRemoto::comprasVentasRemoto(QSqlDatabase base, QString ean, int idT
         }
     }
 
-    setAttribute(Qt::WA_DeleteOnClose);
+    // Título descriptivo indicando la tienda remota consultada
+    setWindowTitle(m_nombreTienda.isEmpty()
+                       ? tr("Compras y Ventas Remotas")
+                       : tr("Compras y Ventas Remotas - %1").arg(m_nombreTienda));
+
+    // No se fija Qt::WA_DeleteOnClose aquí para permitir tanto uso en pila (exec)
+    // como uso en heap (show + WA_DeleteOnClose asignado por quien lo invoca) sin double-free.
     modeloVentas = new QSqlQueryModel(this);
     modeloCompras = new QSqlQueryModel(this);
 

@@ -1437,7 +1437,8 @@ void Tienda::onRecomendacionesListas(QList<RecomendacionCaducidad> recomendacion
         btnMonitorCaducidades->setText(QString("⚠ %1 Avisos (Re-Analizar)").arg(m_recomendacionesActivas.size()));
         DialogRecomendaciones *dialog = new DialogRecomendaciones(nullptr);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setWindowModality(Qt::NonModal);
+        // Si el análisis en 2º plano termina mientras hay un modal abierto, usar ApplicationModal para evitar bloqueo
+        dialog->setWindowModality(QApplication::activeModalWidget() ? Qt::ApplicationModal : Qt::NonModal);
         dialog->cargarRecomendaciones(m_recomendacionesActivas);
         dialog->show();
     } else {
@@ -1534,6 +1535,8 @@ void Tienda::onToggleNotasGlobal() {
             m_dialogNotasFlotante->hide();
         } else {
             m_notasWidgetFlotante->refrescar();
+            // Si se abre sobre una ventana modal activa, fijar ApplicationModal para permitir interacción y cierre
+            m_dialogNotasFlotante->setWindowModality(activeModal ? Qt::ApplicationModal : Qt::NonModal);
             m_dialogNotasFlotante->show();
             m_dialogNotasFlotante->raise();
             m_dialogNotasFlotante->activateWindow();

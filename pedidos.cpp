@@ -427,16 +427,17 @@ void pedidos::on_pushButtonAnadir_clicked() {
 
     double uds = ui->leUds->text().toDouble();
     double bonif = ui->leBon->text().toDouble();
-    if (uds <= 0 && bonif <= 0) {
+    // Permitir unidades negativas para abonos de producto; solo impedir líneas a 0
+    if (uds == 0.0 && bonif == 0.0) {
       QMessageBox::warning(
           this, "Cantidad no válida",
-          "Debe introducir al menos 1 unidad o bonificación antes de añadir la línea.");
+          "Debe introducir unidades (positivas o negativas para abono) o bonificación antes de añadir la línea.");
       ui->leUds->setFocus();
       ui->leUds->selectAll();
       return;
     }
 
-    double baseProducto = (uds > 0) ? (baseTotal / uds) : 0.0;
+    double baseProducto = (uds != 0.0) ? (baseTotal / uds) : 0.0;
 
     // Sanitizar valores numéricos para evitar errores SQL (cadena vacía -> "0")
     auto sanitizeNum = [](QString val) {

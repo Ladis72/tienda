@@ -1,14 +1,14 @@
 #ifndef COMPRASVENTASREMOTO_H
 #define COMPRASVENTASREMOTO_H
 
-#include <QWidget>
+#include <QDialog>
 #include "base_datos.h"
 
 namespace Ui {
 class comprasVentasRemoto;
 }
 
-class comprasVentasRemoto : public QWidget
+class comprasVentasRemoto : public QDialog
 {
     Q_OBJECT
 
