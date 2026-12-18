@@ -739,6 +739,16 @@
           </property>
          </widget>
         </item>
+        <item row="1" column="5">
+         <widget class="QPushButton" name="pushButtonConfigWooCommerce">
+          <property name="toolTip">
+           <string>Configurar todas las opciones de la tienda online (WooCommerce)</string>
+          </property>
+          <property name="text">
+           <string>🛒 WooCommerce</string>
+          </property>
+         </widget>
+        </item>
         <item row="2" column="0" colspan="7">
          <spacer name="verticalSpacer_tabConfig">
           <property name="orientation">

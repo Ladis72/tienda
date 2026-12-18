@@ -1,6 +1,7 @@
 #include "unificarmaestros.h"
 #include "ui_unificarmaestros.h"
 #include <QSqlQuery>
+#include <QSqlRecord>
 #include <QSqlError>
 #include <QMessageBox>
 #include <QInputDialog>
@@ -140,6 +141,151 @@ bool UnificarMaestros::ejecutarFusion(int idGanador, const QList<int> &idsPerded
     }
 
     QSqlQuery q(db);
+
+    // 0) En unificación de clientes, conservar y fusionar datos de contacto, origen web,
+    //    wc_customer_id, país y bloque completo de envío alternativo antes de borrar perdedores.
+    if (m_config.tablaMaestra == QLatin1String("clientes")) {
+        auto textoLimpio = [](const QSqlRecord &rec, const char *col) -> QString {
+            const int idx = rec.indexOf(QLatin1String(col));
+            return (idx >= 0 && !rec.value(idx).isNull()) ? rec.value(idx).toString().trimmed() : QString();
+        };
+        auto enteroPos = [](const QSqlRecord &rec, const char *col) -> int {
+            const int idx = rec.indexOf(QLatin1String(col));
+            return (idx >= 0 && !rec.value(idx).isNull()) ? rec.value(idx).toInt() : 0;
+        };
+        auto tieneEnvio = [&textoLimpio](const QSqlRecord &rec) -> bool {
+            return !textoLimpio(rec, "envio_direccion").isEmpty() ||
+                   !textoLimpio(rec, "envio_nombre").isEmpty();
+        };
+        auto nullableTexto = [](const QString &v) -> QVariant {
+            return v.isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : QVariant(v);
+        };
+
+        QSqlQuery qGan(db);
+        qGan.prepare("SELECT * FROM clientes WHERE idCliente = ?");
+        qGan.addBindValue(idGanador);
+        if (!qGan.exec() || !qGan.first()) {
+            db.rollback();
+            QMessageBox::critical(this, tr("Error SQL"),
+                                  tr("No se pudo leer el cliente ganador antes de fusionar:\n") + qGan.lastError().text());
+            return false;
+        }
+        const QSqlRecord recGan = qGan.record();
+
+        QString direccion = textoLimpio(recGan, "direccion");
+        QString cp = textoLimpio(recGan, "cp");
+        QString localidad = textoLimpio(recGan, "localidad");
+        QString provincia = textoLimpio(recGan, "provincia");
+        QString nif = textoLimpio(recGan, "nif");
+        QString telefono = textoLimpio(recGan, "telefono");
+        QString telefono2 = textoLimpio(recGan, "telefono2");
+        QString mail = textoLimpio(recGan, "mail");
+        QString pais = textoLimpio(recGan, "pais").toUpper().left(2);
+        bool origenWeb = (enteroPos(recGan, "origen_web") != 0);
+        int wcCustomerId = enteroPos(recGan, "wc_customer_id");
+
+        bool ganadorTieneEnvio = tieneEnvio(recGan);
+        QString envioNombre = textoLimpio(recGan, "envio_nombre");
+        QString envioDireccion = textoLimpio(recGan, "envio_direccion");
+        QString envioCp = textoLimpio(recGan, "envio_cp");
+        QString envioLocalidad = textoLimpio(recGan, "envio_localidad");
+        QString envioProvincia = textoLimpio(recGan, "envio_provincia");
+        QString envioPais = textoLimpio(recGan, "envio_pais").toUpper().left(2);
+        QString envioTelefono = textoLimpio(recGan, "envio_telefono");
+
+        if (!idsPerdedores.isEmpty()) {
+            QStringList phPerd;
+            for (int i = 0; i < idsPerdedores.size(); ++i) phPerd << "?";
+            QSqlQuery qPerd(db);
+            qPerd.prepare(QString("SELECT * FROM clientes WHERE idCliente IN (%1)").arg(phPerd.join(",")));
+            for (int idP : idsPerdedores) qPerd.addBindValue(idP);
+            if (!qPerd.exec()) {
+                db.rollback();
+                QMessageBox::critical(this, tr("Error SQL"),
+                                      tr("No se pudieron leer los clientes duplicados:\n") + qPerd.lastError().text());
+                return false;
+            }
+            while (qPerd.next()) {
+                const QSqlRecord recP = qPerd.record();
+                if (direccion.isEmpty()) direccion = textoLimpio(recP, "direccion");
+                if (cp.isEmpty()) cp = textoLimpio(recP, "cp");
+                if (localidad.isEmpty()) localidad = textoLimpio(recP, "localidad");
+                if (provincia.isEmpty()) provincia = textoLimpio(recP, "provincia");
+                if (nif.isEmpty()) nif = textoLimpio(recP, "nif");
+                if (telefono.isEmpty()) telefono = textoLimpio(recP, "telefono");
+                if (telefono2.isEmpty()) telefono2 = textoLimpio(recP, "telefono2");
+                if (mail.isEmpty()) mail = textoLimpio(recP, "mail");
+                if (pais.isEmpty()) {
+                    const QString pPerd = textoLimpio(recP, "pais").toUpper().left(2);
+                    if (!pPerd.isEmpty()) pais = pPerd;
+                }
+                if (enteroPos(recP, "origen_web") != 0) origenWeb = true;
+                if (wcCustomerId <= 0) {
+                    const int wcPerd = enteroPos(recP, "wc_customer_id");
+                    if (wcPerd > 0) wcCustomerId = wcPerd;
+                }
+                // Copiar el bloque completo de envío alternativo solo si el ganador carece de él
+                if (!ganadorTieneEnvio && tieneEnvio(recP)) {
+                    envioNombre = textoLimpio(recP, "envio_nombre");
+                    envioDireccion = textoLimpio(recP, "envio_direccion");
+                    envioCp = textoLimpio(recP, "envio_cp");
+                    envioLocalidad = textoLimpio(recP, "envio_localidad");
+                    envioProvincia = textoLimpio(recP, "envio_provincia");
+                    envioPais = textoLimpio(recP, "envio_pais").toUpper().left(2);
+                    envioTelefono = textoLimpio(recP, "envio_telefono");
+                    ganadorTieneEnvio = true;
+                }
+            }
+        }
+        if (pais.isEmpty()) pais = QStringLiteral("ES");
+
+        QSqlQuery qUpdGan(db);
+        qUpdGan.prepare(
+            "UPDATE clientes SET "
+            "direccion = ?, cp = ?, localidad = ?, provincia = ?, nif = ?, "
+            "telefono = ?, telefono2 = ?, mail = ?, pais = ?, origen_web = ?, "
+            "envio_nombre = ?, envio_direccion = ?, envio_cp = ?, envio_localidad = ?, "
+            "envio_provincia = ?, envio_pais = ?, envio_telefono = ?, wc_customer_id = ? "
+            "WHERE idCliente = ?");
+        qUpdGan.addBindValue(nullableTexto(direccion));
+        qUpdGan.addBindValue(nullableTexto(cp));
+        qUpdGan.addBindValue(nullableTexto(localidad));
+        qUpdGan.addBindValue(nullableTexto(provincia));
+        qUpdGan.addBindValue(nullableTexto(nif));
+        qUpdGan.addBindValue(telefono);
+        qUpdGan.addBindValue(telefono2);
+        qUpdGan.addBindValue(nullableTexto(mail));
+        qUpdGan.addBindValue(pais);
+        qUpdGan.addBindValue(origenWeb ? 1 : 0);
+        qUpdGan.addBindValue(nullableTexto(envioNombre));
+        qUpdGan.addBindValue(nullableTexto(envioDireccion));
+        qUpdGan.addBindValue(nullableTexto(envioCp));
+        qUpdGan.addBindValue(nullableTexto(envioLocalidad));
+        qUpdGan.addBindValue(nullableTexto(envioProvincia));
+        qUpdGan.addBindValue(nullableTexto(envioPais));
+        qUpdGan.addBindValue(nullableTexto(envioTelefono));
+        qUpdGan.addBindValue(wcCustomerId > 0 ? QVariant(wcCustomerId)
+                                              : QVariant(QMetaType(QMetaType::Int)));
+        qUpdGan.addBindValue(idGanador);
+        if (!qUpdGan.exec()) {
+            db.rollback();
+            QMessageBox::critical(this, tr("Error SQL"),
+                                  tr("Error fusionando los datos en el cliente ganador:\n") + qUpdGan.lastError().text());
+            return false;
+        }
+
+        // SkipSyncGuard desactiva los triggers; encolar explícitamente el UPDATE del ganador
+        // para que los campos fusionados se propaguen a nubeCervantes y al resto de tiendas.
+        QSqlQuery qColaGan(db);
+        qColaGan.prepare("INSERT INTO sync_cola (tabla, id_registro, accion) VALUES ('clientes', ?, 'UPDATE')");
+        qColaGan.addBindValue(QString::number(idGanador));
+        if (!qColaGan.exec()) {
+            db.rollback();
+            QMessageBox::critical(this, tr("Error SQL"),
+                                  tr("No se pudo encolar la actualización del cliente ganador en sync_cola:\n") + qColaGan.lastError().text());
+            return false;
+        }
+    }
 
     // A) Mover dependencias en cascada
     for (const auto &dep : m_config.dependencias) {

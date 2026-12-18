@@ -60,6 +60,7 @@
 #include "dialogrecomendaciones.h"
 #include "verificadorbasedatos.h"
 #include "dialogasistenteia.h"
+#include "dialogconfigwoocommerce.h"
 #include "dialogwoocommerce.h"
 #include "prepararpedidos.h"
 
@@ -115,6 +116,7 @@ private slots:
     void on_pushButtonConfigDB_clicked();
     void on_pushButtonConfigLocal_clicked();
     void on_pushButtonConfiguracion_clicked();
+    void on_pushButtonConfigWooCommerce_clicked();
     void on_pushButtonAlbaranes_clicked();
     void on_pushButtonFacturar_clicked();
     void on_pushButtonListadoMovimientos_clicked();

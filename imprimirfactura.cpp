@@ -122,6 +122,7 @@ void ImprimirFactura::facturaPDF()
     
     table.middle-block {
       width: 100%;
+      table-layout: fixed;
       margin-bottom: 14px;
     }
     .box-emisor {
@@ -134,6 +135,8 @@ void ImprimirFactura::facturaPDF()
       padding: 9px 11px;
       font-size: 8.5pt;
       line-height: 1.4;
+      overflow-wrap: break-word;
+      word-wrap: break-word;
     }
     .box-cliente {
       border-right: 3.5px solid #588157;
@@ -146,6 +149,8 @@ void ImprimirFactura::facturaPDF()
       font-size: 8.5pt;
       line-height: 1.4;
       text-align: right;
+      overflow-wrap: break-word;
+      word-wrap: break-word;
     }
     .box-tag {
       font-size: 7.5pt;

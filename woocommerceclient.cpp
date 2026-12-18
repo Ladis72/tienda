@@ -90,6 +90,7 @@ WooCommerceConfig WooCommerceClient::cargarConfiguracion() {
   const QString iniPath = Configuracion::rutaIniLectura("WooCommerce/url");
   QSettings settings(iniPath, QSettings::IniFormat);
   settings.beginGroup("WooCommerce");
+  // Conexión API
   cfg.habilitado = settings.value("habilitado", false).toBool();
   const QString url = settings.value("url", cfg.urlTienda).toString().trimmed();
   if (!url.isEmpty())
@@ -105,6 +106,38 @@ WooCommerceConfig WooCommerceClient::cargarConfiguracion() {
   }
   cfg.authEnQuery = settings.value("authEnQuery", false).toBool();
   cfg.timeoutSegundos = qBound(5, settings.value("timeoutSegundos", 20).toInt(), 120);
+
+  // Sincronización y Catálogo
+  cfg.soloPuestoPrincipal = settings.value("soloPuestoPrincipal", true).toBool();
+  const QString origenStock =
+      settings.value("origenStock", QStringLiteral("tienda_local")).toString().trimmed();
+  cfg.origenStock = (origenStock == QLatin1String("nube_total"))
+                        ? QStringLiteral("nube_total")
+                        : QStringLiteral("tienda_local");
+  cfg.preciosConIva = settings.value("preciosConIva", true).toBool();
+  cfg.ocultarSiNoDisponible = settings.value("ocultarSiNoDisponible", true).toBool();
+  cfg.intervaloSyncMinutos = qBound(0, settings.value("intervaloSyncMinutos", 0).toInt(), 1440);
+  cfg.wpUsuario = settings.value("wpUsuario", QString()).toString().trimmed();
+  cfg.wpAppPassword = settings.value("wpAppPassword", QString()).toString().trimmed();
+
+  // Clientes y Pedidos
+  cfg.syncClientesBidireccional = settings.value("syncClientesBidireccional", true).toBool();
+  cfg.guardarMetaClientes = settings.value("guardarMetaClientes", true).toBool();
+  cfg.conservarDescuentoLocal = settings.value("conservarDescuentoLocal", true).toBool();
+  const QString pais = settings.value("paisDefecto", QStringLiteral("ES")).toString().trimmed().toUpper().left(2);
+  cfg.paisDefecto = pais.isEmpty() ? QStringLiteral("ES") : pais;
+  cfg.notificarPedidosNuevos = settings.value("notificarPedidosNuevos", true).toBool();
+  cfg.descontarStockAlImportar = settings.value("descontarStockAlImportar", true).toBool();
+  const QString estadoPed =
+      settings.value("estadoPedidoDefecto", QStringLiteral("processing")).toString().trimmed();
+  if (estadoPed == QLatin1String("processing") ||
+      estadoPed == QLatin1String("pending") ||
+      estadoPed == QLatin1String("on-hold") ||
+      estadoPed == QLatin1String("any")) {
+    cfg.estadoPedidoDefecto = estadoPed;
+  } else {
+    cfg.estadoPedidoDefecto = QStringLiteral("processing");
+  }
   settings.endGroup();
   return cfg;
 }
@@ -119,6 +152,7 @@ void WooCommerceClient::guardarConfiguracion(const WooCommerceConfig &cfg) {
   const QString iniPath = Configuracion::rutaIniEscritura();
   QSettings settings(iniPath, QSettings::IniFormat);
   settings.beginGroup("WooCommerce");
+  // Conexión API
   settings.setValue("habilitado", cfg.habilitado);
   settings.setValue("url", normalizarUrlBase(cfg.urlTienda));
   settings.setValue("consumerKey", cfg.consumerKey.trimmed());
@@ -131,6 +165,34 @@ void WooCommerceClient::guardarConfiguracion(const WooCommerceConfig &cfg) {
   settings.setValue("modoApi", modo);
   settings.setValue("authEnQuery", cfg.authEnQuery);
   settings.setValue("timeoutSegundos", qBound(5, cfg.timeoutSegundos, 120));
+
+  // Sincronización y Catálogo
+  settings.setValue("soloPuestoPrincipal", cfg.soloPuestoPrincipal);
+  settings.setValue("origenStock",
+                    (cfg.origenStock == QLatin1String("nube_total"))
+                        ? QStringLiteral("nube_total")
+                        : QStringLiteral("tienda_local"));
+  settings.setValue("preciosConIva", cfg.preciosConIva);
+  settings.setValue("ocultarSiNoDisponible", cfg.ocultarSiNoDisponible);
+  settings.setValue("intervaloSyncMinutos", qBound(0, cfg.intervaloSyncMinutos, 1440));
+  settings.setValue("wpUsuario", cfg.wpUsuario.trimmed());
+  settings.setValue("wpAppPassword", cfg.wpAppPassword.trimmed());
+
+  // Clientes y Pedidos
+  settings.setValue("syncClientesBidireccional", cfg.syncClientesBidireccional);
+  settings.setValue("guardarMetaClientes", cfg.guardarMetaClientes);
+  settings.setValue("conservarDescuentoLocal", cfg.conservarDescuentoLocal);
+  const QString pais = cfg.paisDefecto.trimmed().toUpper().left(2);
+  settings.setValue("paisDefecto", pais.isEmpty() ? QStringLiteral("ES") : pais);
+  settings.setValue("notificarPedidosNuevos", cfg.notificarPedidosNuevos);
+  settings.setValue("descontarStockAlImportar", cfg.descontarStockAlImportar);
+  const QString estadoPed =
+      (cfg.estadoPedidoDefecto == QLatin1String("pending") ||
+       cfg.estadoPedidoDefecto == QLatin1String("on-hold") ||
+       cfg.estadoPedidoDefecto == QLatin1String("any"))
+          ? cfg.estadoPedidoDefecto
+          : QStringLiteral("processing");
+  settings.setValue("estadoPedidoDefecto", estadoPed);
   settings.endGroup();
   settings.sync();
 }
@@ -467,4 +529,81 @@ void WooCommerceClient::actualizarEstadoPedido(int orderId,
   enviarPeticion(QStringLiteral("PUT"),
                  QStringLiteral("orders/%1").arg(orderId), QueryParams(), body,
                  std::move(cb));
+}
+
+// ── Clientes ──
+
+void WooCommerceClient::listarClientes(int pagina, int porPagina,
+                                       const QString &busqueda,
+                                       const QString &email, Callback cb) {
+  QueryParams params;
+  params.append({QStringLiteral("role"), QStringLiteral("customer")});
+  params.append({QStringLiteral("page"), QString::number(qMax(1, pagina))});
+  params.append(
+      {QStringLiteral("per_page"), QString::number(qBound(1, porPagina, 100))});
+  if (!busqueda.trimmed().isEmpty())
+    params.append({QStringLiteral("search"), busqueda.trimmed()});
+  if (!email.trimmed().isEmpty())
+    params.append({QStringLiteral("email"), email.trimmed()});
+  enviarPeticion(QStringLiteral("GET"), QStringLiteral("customers"), params,
+                 QJsonObject(), std::move(cb));
+}
+
+void WooCommerceClient::listarTodosLosClientes(
+    std::function<void(bool ok, const QJsonArray &clientes,
+                       const QString &error)> cb) {
+  auto acumulado = std::make_shared<QJsonArray>();
+  descargarPaginaClientes(1, acumulado, std::move(cb));
+}
+
+void WooCommerceClient::descargarPaginaClientes(
+    int pagina, std::shared_ptr<QJsonArray> acumulado,
+    std::function<void(bool ok, const QJsonArray &clientes,
+                       const QString &error)> cb) {
+  constexpr int kMaxPaginasClientes = 50; // Límite de seguridad: 5.000 clientes
+  constexpr int kPorPagina = 100;
+
+  QPointer<WooCommerceClient> self(this);
+  listarClientes(
+      pagina, kPorPagina, QString(), QString(),
+      [self, pagina, acumulado, cb](const WooCommerceRespuesta &resp) {
+        if (!self)
+          return;
+        if (!resp.ok) {
+          if (cb)
+            cb(false, QJsonArray(), resp.error);
+          return;
+        }
+        const QJsonArray lote = resp.json.array();
+        for (const QJsonValue &v : lote) {
+          acumulado->append(v);
+        }
+
+        const bool hayMasPorHeader =
+            (resp.totalPaginas > 0 && pagina < resp.totalPaginas);
+        const bool hayMasPorTamano =
+            (resp.totalPaginas <= 0 && lote.size() == kPorPagina);
+        if ((hayMasPorHeader || hayMasPorTamano) &&
+            pagina < kMaxPaginasClientes) {
+          self->descargarPaginaClientes(pagina + 1, acumulado, cb);
+          return;
+        }
+
+        if (cb)
+          cb(true, *acumulado, QString());
+      });
+}
+
+void WooCommerceClient::crearCliente(const QJsonObject &datosCliente,
+                                     Callback cb) {
+  enviarPeticion(QStringLiteral("POST"), QStringLiteral("customers"),
+                 QueryParams(), datosCliente, std::move(cb));
+}
+
+void WooCommerceClient::actualizarCliente(int customerId,
+                                          const QJsonObject &datosCliente,
+                                          Callback cb) {
+  enviarPeticion(QStringLiteral("PUT"),
+                 QStringLiteral("customers/%1").arg(customerId), QueryParams(),
+                 datosCliente, std::move(cb));
 }

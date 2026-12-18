@@ -115,22 +115,12 @@ void Clientes::inicializarComponentes() {
     }
   }
 
-  recargarTabla();
+  // Mostrar/ocultar el bloque de dirección de envío alternativa según el checkbox
+  ui->groupBoxEnvioAlternativo->setVisible(false);
+  connect(ui->checkBoxMostrarEnvio, &QCheckBox::toggled,
+          ui->groupBoxEnvioAlternativo, &QGroupBox::setVisible);
 
-  mapper.addMapping(ui->lineEditCod, 0);
-  mapper.addMapping(ui->lineEditNombre, 1);
-  mapper.addMapping(ui->lineEditApellidos, 2);
-  mapper.addMapping(ui->lineEditDireccion, 3);
-  mapper.addMapping(ui->lineEditCP, 4);
-  mapper.addMapping(ui->lineEditLocalidad, 5);
-  mapper.addMapping(ui->lineEditProvincia, 6);
-  mapper.addMapping(ui->lineEditNIF, 7);
-  mapper.addMapping(ui->lineEditTlfn1, 8);
-  mapper.addMapping(ui->lineEditTlfn2, 9);
-  mapper.addMapping(ui->lineEditMail, 10);
-  mapper.addMapping(ui->lineEditDescuento, 11);
-  mapper.addMapping(ui->dateEdit, 12);
-  mapper.addMapping(ui->plainTextEdit, 13);
+  recargarTabla();
 
   ui->lineEditCod->installEventFilter(this);
 
@@ -166,10 +156,38 @@ void Clientes::aplicarPermisos() {
   ui->btn_encargos_cliente->setEnabled(conf->permisos()->tiene("encargos"));
 }
 
+void Clientes::configurarMapeoColumnas() {
+  if (!modeloTabla)
+    return;
+  const QSqlRecord rec = modeloTabla->record();
+  auto mapear = [this, &rec](QWidget *widget, const char *columna) {
+    const int idx = rec.indexOf(QLatin1String(columna));
+    if (idx >= 0) {
+      mapper.addMapping(widget, idx);
+    }
+  };
+  mapper.clearMapping();
+  mapear(ui->lineEditCod, "idCliente");
+  mapear(ui->lineEditNombre, "nombre");
+  mapear(ui->lineEditApellidos, "apellidos");
+  mapear(ui->lineEditDireccion, "direccion");
+  mapear(ui->lineEditCP, "cp");
+  mapear(ui->lineEditLocalidad, "localidad");
+  mapear(ui->lineEditProvincia, "provincia");
+  mapear(ui->lineEditNIF, "nif");
+  mapear(ui->lineEditTlfn1, "telefono");
+  mapear(ui->lineEditTlfn2, "telefono2");
+  mapear(ui->lineEditMail, "mail");
+  mapear(ui->lineEditDescuento, "descuento");
+  mapear(ui->dateEdit, "fechaAlta");
+  mapear(ui->plainTextEdit, "notas");
+}
+
 void Clientes::recargarTabla() {
   modeloTabla->setQuery("SELECT * FROM clientes",
                         QSqlDatabase::database(conf->getConexionCommon()));
   mapper.setModel(modeloTabla);
+  configurarMapeoColumnas();
 }
 
 void Clientes::borrarFormulario() {
@@ -179,6 +197,58 @@ void Clientes::borrarFormulario() {
   ui->dateEdit->setDate(QDate::currentDate());
   ui->plainTextEdit->clear();
   ui->labelNombreCliente->clear();
+  ui->lineEditPais->setText(QStringLiteral("ES"));
+  ui->checkBoxOrigenWeb->setChecked(false);
+  ui->labelWcCustomerId->clear();
+  ui->checkBoxMostrarEnvio->setChecked(false);
+  ui->groupBoxEnvioAlternativo->setVisible(false);
+  m_wcCustomerIdActual = 0;
+}
+
+DatosOnlineCliente Clientes::recogerDatosOnlineFormulario() const {
+  DatosOnlineCliente d;
+  const QString pais = ui->lineEditPais->text().trimmed().toUpper().left(2);
+  d.pais = pais.isEmpty() ? QStringLiteral("ES") : pais;
+  d.origenWeb = ui->checkBoxOrigenWeb->isChecked();
+  d.envioNombre = ui->lineEditEnvioNombre->text().trimmed();
+  d.envioDireccion = ui->lineEditEnvioDireccion->text().trimmed();
+  d.envioCp = ui->lineEditEnvioCP->text().trimmed();
+  d.envioLocalidad = ui->lineEditEnvioLocalidad->text().trimmed();
+  d.envioProvincia = ui->lineEditEnvioProvincia->text().trimmed();
+  d.envioPais = ui->lineEditEnvioPais->text().trimmed().toUpper().left(2);
+  d.envioTelefono = ui->lineEditEnvioTelefono->text().trimmed();
+  d.wcCustomerId = m_wcCustomerIdActual;
+  return d;
+}
+
+void Clientes::cargarDatosOnlineFormulario(const QSqlRecord &rec) {
+  const DatosOnlineCliente d = baseDatos::extraerDatosOnlineCliente(rec);
+  ui->lineEditPais->setText(d.pais.isEmpty() ? QStringLiteral("ES") : d.pais);
+  ui->checkBoxOrigenWeb->setChecked(d.origenWeb);
+  m_wcCustomerIdActual = d.wcCustomerId;
+  if (d.wcCustomerId > 0) {
+    ui->labelWcCustomerId->setText(tr("WC ID: #%1").arg(d.wcCustomerId));
+  } else {
+    ui->labelWcCustomerId->clear();
+  }
+
+  ui->lineEditEnvioNombre->setText(d.envioNombre);
+  ui->lineEditEnvioDireccion->setText(d.envioDireccion);
+  ui->lineEditEnvioCP->setText(d.envioCp);
+  ui->lineEditEnvioLocalidad->setText(d.envioLocalidad);
+  ui->lineEditEnvioProvincia->setText(d.envioProvincia);
+  ui->lineEditEnvioPais->setText(d.envioPais);
+  ui->lineEditEnvioTelefono->setText(d.envioTelefono);
+
+  const bool tieneEnvio = !d.envioNombre.isEmpty() ||
+                          !d.envioDireccion.isEmpty() ||
+                          !d.envioCp.isEmpty() ||
+                          !d.envioLocalidad.isEmpty() ||
+                          !d.envioProvincia.isEmpty() ||
+                          !d.envioPais.isEmpty() ||
+                          !d.envioTelefono.isEmpty();
+  ui->checkBoxMostrarEnvio->setChecked(tieneEnvio);
+  ui->groupBoxEnvioAlternativo->setVisible(tieneEnvio);
 }
 
 QStringList Clientes::recogerDatosFormulario() {
@@ -240,6 +310,9 @@ void Clientes::keyPressEvent(QKeyEvent *e) {
 void Clientes::refrescarBotones(int i) {
   ui->pushButtonAnterior->setEnabled(i > 0);
   ui->pushButtonSiguiente->setEnabled(i < modeloTabla->rowCount() - 1);
+  if (modeloTabla && i >= 0 && i < modeloTabla->rowCount()) {
+    cargarDatosOnlineFormulario(modeloTabla->record(i));
+  }
   ui->labelNombreCliente->setText(ui->lineEditNombre->text() + " " +
                                   ui->lineEditApellidos->text());
   cargarCompras();
@@ -1041,10 +1114,12 @@ void Clientes::on_pushButtonNuevo_clicked() {
   }
 
   QStringList datos = recogerDatosFormulario();
+  DatosOnlineCliente datosOnline = recogerDatosOnlineFormulario();
 
   // Solo escribir en LOCAL: el SyncManager propagará el cambio a la nube
   // mediante la cola de sincronización (sync_cola) de forma automática.
-  if (base.crearCliente(QSqlDatabase::database(nombreConexionLocal), datos)) {
+  if (base.crearCliente(QSqlDatabase::database(nombreConexionLocal), datos,
+                        &datosOnline)) {
     QMessageBox::about(this, "Atención", "Cliente creado con éxito");
   } else {
     QMessageBox::warning(this, "Error",
@@ -1057,6 +1132,7 @@ void Clientes::on_pushButtonNuevo_clicked() {
 
 void Clientes::on_pushButtonModificar_clicked() {
   QStringList datos = recogerDatosFormulario();
+  DatosOnlineCliente datosOnline = recogerDatosOnlineFormulario();
   int i = mapper.currentIndex();
 
   QMessageBox msgBox;
@@ -1069,7 +1145,7 @@ void Clientes::on_pushButtonModificar_clicked() {
     // Solo modificar en LOCAL: el SyncManager propagará a la nube
     // automáticamente según la cola de sincronización (sync_cola).
     if (base.modificarCliente(QSqlDatabase::database(nombreConexionLocal),
-                              datos, ui->lineEditCod->text())) {
+                              datos, ui->lineEditCod->text(), &datosOnline)) {
       msgBox.setText("Guardado con exito");
       msgBox.setInformativeText(
           "El registro se ha modificado correctamente");

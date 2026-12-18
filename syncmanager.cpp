@@ -140,6 +140,8 @@ void SyncManager::crearTablasSyncLocal() {
   baseDatos::crearTablasIA(db);
   // Asegurar columnas de tienda online en articulos (local)
   baseDatos::asegurarColumnasOnlineArticulos(db);
+  // Asegurar esquema ampliado y columnas de tienda online en clientes (local)
+  baseDatos::asegurarColumnasOnlineClientes(db);
 
   q.exec("CREATE TABLE IF NOT EXISTS sync_cola ("
          "  id          BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,"
@@ -1236,8 +1238,16 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
             continue;
           if (campo.toLower() == "id_tienda_origen" &&
               (rec.value(i).isNull() || rec.value(i).toInt() == 0)) {
+            // Preservar id_tienda_origen = 0 en clientes creados desde la tienda online (WooCommerce)
+            const bool esClienteWeb =
+                (tabla == "clientes" &&
+                 rec.indexOf("origen_web") >= 0 &&
+                 rec.value("origen_web").toInt() == 1 &&
+                 !rec.value(i).isNull() &&
+                 rec.value(i).toInt() == 0);
             campos << "`id_tienda_origen`";
-            valores << QString::number(m_idTiendaLocal);
+            valores << (esClienteWeb ? QStringLiteral("0")
+                                     : QString::number(m_idTiendaLocal));
             updates << "`id_tienda_origen` = VALUES(`id_tienda_origen`)";
             continue;
           }
@@ -2509,6 +2519,8 @@ void SyncManager::prepararTablasRemotas() {
 
   // Asegurar columnas de tienda online (WooCommerce) en articulos de la nube
   baseDatos::asegurarColumnasOnlineArticulos(dbNube);
+  // Asegurar esquema ampliado y columnas de tienda online (WooCommerce) en clientes de la nube
+  baseDatos::asegurarColumnasOnlineClientes(dbNube);
 
   // ── Tablas de sincronización en la nube ────────────────────────────────
   // sync_unificaciones: recibe las fusiones de maestros de cualquier tienda.

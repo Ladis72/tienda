@@ -1,6 +1,7 @@
 #ifndef WOOCOMMERCECLIENT_H
 #define WOOCOMMERCECLIENT_H
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
@@ -10,6 +11,7 @@
 #include <QUrl>
 #include <QVector>
 #include <functional>
+#include <memory>
 
 /**
  * @brief Configuración de conexión a la API REST de WooCommerce.
@@ -17,6 +19,7 @@
  * Se persiste en tienda.ini bajo el grupo [WooCommerce].
  */
 struct WooCommerceConfig {
+  // ── Conexión API REST ──
   bool habilitado = false;
   QString urlTienda = QStringLiteral("https://shop.emeicjac.com");
   QString consumerKey;
@@ -24,6 +27,24 @@ struct WooCommerceConfig {
   QString modoApi = QStringLiteral("auto"); // "auto", "wp_json", "rest_route"
   bool authEnQuery = false; // false = cabecera Authorization: Basic, true = query string HTTPS
   int timeoutSegundos = 20; // Acotado entre 5 y 120 segundos
+
+  // ── Sincronización y Catálogo ──
+  bool soloPuestoPrincipal = true;
+  QString origenStock = QStringLiteral("tienda_local"); // "tienda_local" o "nube_total"
+  bool preciosConIva = true;
+  bool ocultarSiNoDisponible = true;
+  int intervaloSyncMinutos = 0; // 0 = manual (desactivado), 0..1440
+  QString wpUsuario;            // Opcional: usuario WP para subida de medios (/wp/v2/media)
+  QString wpAppPassword;        // Opcional: contraseña de aplicación WP
+
+  // ── Clientes y Pedidos ──
+  bool syncClientesBidireccional = true;
+  bool guardarMetaClientes = true;
+  bool conservarDescuentoLocal = true;
+  QString paisDefecto = QStringLiteral("ES"); // ISO 2 letras
+  bool notificarPedidosNuevos = true;
+  bool descontarStockAlImportar = true;
+  QString estadoPedidoDefecto = QStringLiteral("processing"); // "processing", "pending", "on-hold", "any"
 
   /// @brief Indica si hay URL y ambas claves API configuradas (no vacías).
   bool tieneCredenciales() const {
@@ -100,6 +121,17 @@ public:
   void actualizarEstadoPedido(int orderId, const QString &nuevoEstado,
                               Callback cb);
 
+  // ── Clientes ──
+  void listarClientes(int pagina, int porPagina, const QString &busqueda,
+                      const QString &email, Callback cb);
+  /// @brief Recorre paginadamente todos los clientes de WooCommerce (máx. 50 páginas / 5.000 clientes).
+  void listarTodosLosClientes(
+      std::function<void(bool ok, const QJsonArray &clientes,
+                         const QString &error)> cb);
+  void crearCliente(const QJsonObject &datosCliente, Callback cb);
+  void actualizarCliente(int customerId, const QJsonObject &datosCliente,
+                         Callback cb);
+
 private:
   using QueryParams = QVector<QPair<QString, QString>>;
 
@@ -118,6 +150,12 @@ private:
                       const QueryParams &params, const QJsonObject &cuerpo,
                       Callback cb, bool esReintentoAuto = false,
                       bool forzarRestRoute = false);
+
+  /// @brief Helper recursivo para descargar todas las páginas de clientes.
+  void descargarPaginaClientes(
+      int pagina, std::shared_ptr<QJsonArray> acumulado,
+      std::function<void(bool ok, const QJsonArray &clientes,
+                         const QString &error)> cb);
 
   WooCommerceConfig m_config;
   QNetworkAccessManager m_nam;

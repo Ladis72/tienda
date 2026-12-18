@@ -678,6 +678,7 @@ void Tienda::permisos(int rol) {
       {"estadisticas", ui->pushButtonEstadisticasInventario},
       {"config_ticket", ui->pushButtonTicket},
       {"configuracion", ui->pushButtonConfiguracion},
+      {"config_woocommerce", ui->pushButtonConfigWooCommerce},
       {"informes", ui->pushButtonInformes},
       {"impuestos", ui->pushButtonImpuestos},
       {"copia_seguridad", ui->pushButtonCopia},
@@ -945,6 +946,11 @@ void Tienda::on_pushButtonConfigLocal_clicked() {
 
 void Tienda::on_pushButtonConfiguracion_clicked() {
   ConfiguracionOtros dlg(this);
+  dlg.exec();
+}
+
+void Tienda::on_pushButtonConfigWooCommerce_clicked() {
+  DialogConfigWooCommerce dlg(this);
   dlg.exec();
 }
 

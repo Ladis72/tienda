@@ -371,6 +371,7 @@ void GestorPermisos::insertarPermisosPorDefecto(const QString &conexion) {
       // ── Configuración ──
       {"config_ticket", {0}},
       {"configuracion", {0}},
+      {"config_woocommerce", {0}},
       {"informes", {0}},
       {"impuestos", {0, 1}},
       {"copia_seguridad", {0, 1}},

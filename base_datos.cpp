@@ -88,6 +88,8 @@ bool baseDatos::conectar(QString host, QString puerto, QString baseDatos,
 
   // Asegurar las columnas para la tienda online (WooCommerce) en 'articulos'
   asegurarColumnasOnlineArticulos(db);
+  // Asegurar esquema ampliado y columnas de tienda online (WooCommerce) en 'clientes'
+  asegurarColumnasOnlineClientes(db);
 
   return true;
 }
@@ -186,6 +188,285 @@ DatosOnlineArticulo baseDatos::extraerDatosOnline(const QSqlRecord &rec) {
   d.envioFrio = leerBool("envio_frio");
   d.permitirSinStock = leerBool("permitir_sin_stock");
 
+  return d;
+}
+
+namespace {
+
+struct ColInfoCliente {
+  QString dataType;
+  qint64 maxLength = 0;
+  QString columnDefault;
+  QString extra;
+  QString isNullable;
+};
+
+struct ColAmpliarDef {
+  const char *nombre;
+  qint64 maxLen;
+  const char *definicionSql;
+  bool limpiarNullAVacio;
+};
+
+struct ColNuevaClienteDef {
+  const char *nombre;
+  const char *definicionSql;
+};
+
+const ColAmpliarDef kColumnasAmpliarClientes[] = {
+    {"nombre", 60, "VARCHAR(60) NULL DEFAULT NULL", false},
+    {"apellidos", 100, "VARCHAR(100) NULL DEFAULT NULL", false},
+    {"direccion", 150, "VARCHAR(150) NULL DEFAULT NULL", false},
+    {"cp", 10, "VARCHAR(10) NULL DEFAULT NULL", false},
+    {"localidad", 60, "VARCHAR(60) NULL DEFAULT NULL", false},
+    {"provincia", 60, "VARCHAR(60) NULL DEFAULT NULL", false},
+    {"nif", 20, "VARCHAR(20) NULL DEFAULT NULL", false},
+    {"telefono", 25, "VARCHAR(25) NOT NULL DEFAULT ''", true},
+    {"telefono2", 25, "VARCHAR(25) NOT NULL DEFAULT ''", true},
+    {"mail", 100, "VARCHAR(100) NULL DEFAULT NULL", false},
+};
+
+const ColNuevaClienteDef kColumnasNuevasClientes[] = {
+    {"pais", "VARCHAR(2) NOT NULL DEFAULT 'ES'"},
+    {"origen_web", "TINYINT(1) NOT NULL DEFAULT 0"},
+    {"envio_nombre", "VARCHAR(100) NULL DEFAULT NULL"},
+    {"envio_direccion", "VARCHAR(150) NULL DEFAULT NULL"},
+    {"envio_cp", "VARCHAR(10) NULL DEFAULT NULL"},
+    {"envio_localidad", "VARCHAR(60) NULL DEFAULT NULL"},
+    {"envio_provincia", "VARCHAR(60) NULL DEFAULT NULL"},
+    {"envio_pais", "VARCHAR(2) NULL DEFAULT NULL"},
+    {"envio_telefono", "VARCHAR(25) NULL DEFAULT NULL"},
+    {"wc_customer_id", "INT(11) NULL DEFAULT NULL"},
+};
+
+QHash<QString, ColInfoCliente> leerMetadatosClientes(QSqlDatabase db, bool *okOut) {
+  QHash<QString, ColInfoCliente> cols;
+  QSqlQuery q(db);
+  const bool ok = q.exec(
+      "SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, "
+      "COLUMN_DEFAULT, EXTRA, IS_NULLABLE "
+      "FROM information_schema.columns "
+      "WHERE table_schema = DATABASE() AND table_name = 'clientes'");
+  if (okOut)
+    *okOut = ok;
+  if (!ok) {
+    qWarning() << "No se pudieron consultar columnas de clientes:"
+               << q.lastError().text();
+    return cols;
+  }
+  while (q.next()) {
+    ColInfoCliente info;
+    info.dataType = q.value(1).toString().toLower();
+    info.maxLength = q.value(2).isNull() ? 0 : q.value(2).toLongLong();
+    info.columnDefault = q.value(3).isNull() ? QString() : q.value(3).toString().toLower();
+    info.extra = q.value(4).isNull() ? QString() : q.value(4).toString().toLower();
+    info.isNullable = q.value(5).toString().toUpper();
+    cols.insert(q.value(0).toString().toLower(), info);
+  }
+  return cols;
+}
+
+bool existeIndiceClientes(QSqlDatabase db, const QString &nombreIndice) {
+  QSqlQuery q(db);
+  q.prepare("SELECT COUNT(*) FROM information_schema.statistics "
+            "WHERE table_schema = DATABASE() AND table_name = 'clientes' "
+            "AND index_name = ?");
+  q.addBindValue(nombreIndice);
+  return (q.exec() && q.next() && q.value(0).toInt() > 0);
+}
+
+QVariant textoOpcionalNullable(const QString &texto, int maxLen = -1) {
+  QString limpio = texto.trimmed();
+  if (limpio.isEmpty())
+    return QVariant(QMetaType(QMetaType::QString));
+  if (maxLen > 0 && limpio.length() > maxLen)
+    limpio = limpio.left(maxLen);
+  return limpio;
+}
+
+} // namespace
+
+void baseDatos::asegurarColumnasOnlineClientes(QSqlDatabase db) {
+  if (!db.isValid() || !db.isOpen())
+    return;
+
+  bool okMeta = false;
+  const QHash<QString, ColInfoCliente> existentes = leerMetadatosClientes(db, &okMeta);
+  if (!okMeta || existentes.isEmpty())
+    return;
+
+  // Helper para ejecutar un saneo puntual de NULLs sin disparar triggers de sync
+  auto sanearNullsSinSync = [&db](const QString &sqlUpdate) {
+    QSqlQuery q(db);
+    q.exec("SET @prev_skip_sync_cli = @skip_sync");
+    q.exec("SET @skip_sync = 1");
+    if (!q.exec(sqlUpdate)) {
+      qWarning() << "Aviso saneando NULLs en clientes:" << q.lastError().text();
+    }
+    q.exec("SET @skip_sync = @prev_skip_sync_cli");
+  };
+
+  // 1. Ampliar longitudes existentes sin cambiar nombres ni orden de columnas
+  for (const auto &col : kColumnasAmpliarClientes) {
+    const QString nombreCol = QString::fromLatin1(col.nombre);
+    if (!existentes.contains(nombreCol))
+      continue;
+    const ColInfoCliente &info = existentes.value(nombreCol);
+    if (info.dataType == QLatin1String("varchar") && info.maxLength >= col.maxLen)
+      continue;
+
+    if (col.limpiarNullAVacio) {
+      QSqlQuery qNull(db);
+      if (qNull.exec(QString("SELECT COUNT(*) FROM `clientes` WHERE `%1` IS NULL").arg(nombreCol)) &&
+          qNull.next() && qNull.value(0).toInt() > 0) {
+        sanearNullsSinSync(QString("UPDATE `clientes` SET `%1` = '' WHERE `%1` IS NULL").arg(nombreCol));
+      }
+    }
+
+    QSqlQuery qAlter(db);
+    const QString sql = QString("ALTER TABLE `clientes` MODIFY COLUMN `%1` %2")
+                            .arg(nombreCol, QString::fromLatin1(col.definicionSql));
+    if (!qAlter.exec(sql)) {
+      qWarning() << "Error ampliando columna" << nombreCol
+                 << "en clientes:" << qAlter.lastError().text();
+    }
+  }
+
+  // 2. Asegurar updated_at con DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  if (existentes.contains(QStringLiteral("updated_at"))) {
+    const ColInfoCliente &infoUpd = existentes.value(QStringLiteral("updated_at"));
+    const bool tieneDefault = infoUpd.columnDefault.contains(QLatin1String("current_timestamp"));
+    const bool tieneOnUpdate = infoUpd.extra.contains(QLatin1String("on update current_timestamp"));
+    if (!tieneDefault || !tieneOnUpdate) {
+      QSqlQuery qNullUpd(db);
+      if (qNullUpd.exec("SELECT COUNT(*) FROM `clientes` WHERE `updated_at` IS NULL") &&
+          qNullUpd.next() && qNullUpd.value(0).toInt() > 0) {
+        sanearNullsSinSync(
+            "UPDATE `clientes` SET `updated_at` = CURRENT_TIMESTAMP WHERE `updated_at` IS NULL");
+      }
+      QSqlQuery qAlterUpd(db);
+      if (!qAlterUpd.exec("ALTER TABLE `clientes` MODIFY COLUMN `updated_at` "
+                          "TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP "
+                          "ON UPDATE CURRENT_TIMESTAMP")) {
+        qWarning() << "Error actualizando columna updated_at en clientes:"
+                   << qAlterUpd.lastError().text();
+      }
+    }
+  }
+
+  // 3. Añadir SIEMPRE AL FINAL las nuevas columnas de tienda online (WooCommerce)
+  for (const auto &col : kColumnasNuevasClientes) {
+    const QString nombreCol = QString::fromLatin1(col.nombre);
+    if (!existentes.contains(nombreCol)) {
+      QSqlQuery qAlter(db);
+      const QString sql = QString("ALTER TABLE `clientes` ADD COLUMN IF NOT EXISTS `%1` %2")
+                              .arg(nombreCol, QString::fromLatin1(col.definicionSql));
+      if (!qAlter.exec(sql)) {
+        qWarning() << "Error añadiendo columna online" << nombreCol
+                   << "en clientes:" << qAlter.lastError().text();
+      }
+    }
+  }
+
+  // 4. Asegurar índice en wc_customer_id para búsquedas rápidas de enlace WooCommerce
+  const QString nombreIdx = QStringLiteral("idx_clientes_wc_customer_id");
+  if (!existeIndiceClientes(db, nombreIdx)) {
+    QSqlQuery qIdx(db);
+    if (!qIdx.exec("ALTER TABLE `clientes` ADD INDEX `idx_clientes_wc_customer_id` (`wc_customer_id`)")) {
+      qWarning() << "Error creando índice" << nombreIdx
+                 << "en clientes:" << qIdx.lastError().text();
+    }
+  }
+}
+
+QStringList baseDatos::verificarEsquemaClientes(QSqlDatabase db) {
+  QStringList discrepancias;
+  if (!db.isValid() || !db.isOpen()) {
+    discrepancias << QStringLiteral("Conexión de base de datos no disponible.");
+    return discrepancias;
+  }
+
+  bool okMeta = false;
+  const QHash<QString, ColInfoCliente> existentes = leerMetadatosClientes(db, &okMeta);
+  if (!okMeta) {
+    discrepancias << QStringLiteral("No se pudo consultar information_schema.columns para 'clientes'.");
+    return discrepancias;
+  }
+  if (existentes.isEmpty()) {
+    discrepancias << QStringLiteral("La tabla 'clientes' no existe o no devolvió columnas.");
+    return discrepancias;
+  }
+
+  for (const auto &col : kColumnasAmpliarClientes) {
+    const QString nombreCol = QString::fromLatin1(col.nombre);
+    if (!existentes.contains(nombreCol)) {
+      discrepancias << QStringLiteral("Falta columna '%1'").arg(nombreCol);
+      continue;
+    }
+    const ColInfoCliente &info = existentes.value(nombreCol);
+    if (info.dataType != QLatin1String("varchar") || info.maxLength < col.maxLen) {
+      discrepancias << QStringLiteral("Columna '%1' es %2(%3), se esperaba VARCHAR(%4)")
+                           .arg(nombreCol, info.dataType.toUpper())
+                           .arg(info.maxLength)
+                           .arg(col.maxLen);
+    }
+  }
+
+  if (!existentes.contains(QStringLiteral("updated_at"))) {
+    discrepancias << QStringLiteral("Falta columna 'updated_at'");
+  } else {
+    const ColInfoCliente &infoUpd = existentes.value(QStringLiteral("updated_at"));
+    if (!infoUpd.columnDefault.contains(QLatin1String("current_timestamp")) ||
+        !infoUpd.extra.contains(QLatin1String("on update current_timestamp"))) {
+      discrepancias << QStringLiteral(
+          "Columna 'updated_at' sin DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+    }
+  }
+
+  for (const auto &col : kColumnasNuevasClientes) {
+    const QString nombreCol = QString::fromLatin1(col.nombre);
+    if (!existentes.contains(nombreCol)) {
+      discrepancias << QStringLiteral("Falta nueva columna online '%1'").arg(nombreCol);
+    }
+  }
+
+  if (!existeIndiceClientes(db, QStringLiteral("idx_clientes_wc_customer_id"))) {
+    discrepancias << QStringLiteral("Falta índice 'idx_clientes_wc_customer_id' en clientes.wc_customer_id");
+  }
+
+  return discrepancias;
+}
+
+DatosOnlineCliente baseDatos::extraerDatosOnlineCliente(const QSqlRecord &rec) {
+  DatosOnlineCliente d;
+  if (rec.isEmpty())
+    return d;
+
+  auto leerTexto = [&rec](const char *col) -> QString {
+    const int idx = rec.indexOf(col);
+    if (idx < 0 || rec.value(idx).isNull())
+      return QString();
+    return rec.value(idx).toString().trimmed();
+  };
+
+  const QString paisLeido = leerTexto("pais").toUpper();
+  d.pais = paisLeido.isEmpty() ? QStringLiteral("ES") : paisLeido.left(2);
+  const int idxOrigen = rec.indexOf("origen_web");
+  d.origenWeb = (idxOrigen >= 0 && !rec.value(idxOrigen).isNull())
+                    ? (rec.value(idxOrigen).toInt() != 0)
+                    : false;
+  d.envioNombre = leerTexto("envio_nombre");
+  d.envioDireccion = leerTexto("envio_direccion");
+  d.envioCp = leerTexto("envio_cp");
+  d.envioLocalidad = leerTexto("envio_localidad");
+  d.envioProvincia = leerTexto("envio_provincia");
+  d.envioPais = leerTexto("envio_pais").toUpper().left(2);
+  d.envioTelefono = leerTexto("envio_telefono");
+  const int idxWc = rec.indexOf("wc_customer_id");
+  if (idxWc >= 0 && !rec.value(idxWc).isNull()) {
+    const int val = rec.value(idxWc).toInt();
+    d.wcCustomerId = val > 0 ? val : 0;
+  }
   return d;
 }
 
@@ -1481,29 +1762,46 @@ QString baseDatos::nombreUsusario(QString id, QString base) {
 
 QString baseDatos::nombreCliente(QString id) {
   QSqlQuery consulta(QSqlDatabase::database(conf->getConexionLocal()));
-  consulta.prepare("SELECT * FROM clientes WHERE idCliente LIKE ?");
-  consulta.bindValue(0, id);
-  consulta.exec();
-  if (consulta.first() == true) {
-    return consulta.value(1).toString() + " " + consulta.value(2).toString();
+  consulta.prepare("SELECT nombre, apellidos FROM clientes WHERE idCliente = ?");
+  consulta.bindValue(0, id.trimmed().toInt());
+  if (consulta.exec() && consulta.first()) {
+    const QString nombre = consulta.value("nombre").toString().trimmed();
+    const QString apellidos = consulta.value("apellidos").toString().trimmed();
+    const QString completo = (nombre + QLatin1Char(' ') + apellidos).trimmed();
+    return completo.isEmpty() ? QStringLiteral("Sin asignar") : completo;
   }
   return "Sin asignar";
 }
 
 QString baseDatos::etiquetaCliente(QString idCliente) {
   QSqlQuery consulta(QSqlDatabase::database(conf->getConexionLocal()));
-  consulta.prepare("SELECT * FROM clientes WHERE idCliente LIKE ?");
-  consulta.bindValue(0, idCliente);
-  consulta.exec();
-  if (consulta.first() == true) {
-    QString cliente = "";
-    cliente += consulta.value(1).toString() + " " +
-               consulta.value(2).toString() + "<br>";
-    cliente += consulta.value(3).toString() + "<br>";
-    cliente += consulta.value(4).toString() + "  " +
-               consulta.value(5).toString() + "<br>";
-    cliente += consulta.value(6).toString() + "<br>";
-    cliente += "N.I.F: " + consulta.value(7).toString();
+  consulta.prepare("SELECT nombre, apellidos, direccion, cp, localidad, "
+                   "provincia, nif, pais FROM clientes WHERE idCliente = ?");
+  consulta.bindValue(0, idCliente.trimmed().toInt());
+  if (consulta.exec() && consulta.first()) {
+    const QString nombreCompleto =
+        (consulta.value("nombre").toString().trimmed() + QLatin1Char(' ') +
+         consulta.value("apellidos").toString().trimmed())
+            .trimmed();
+    const QString direccion = consulta.value("direccion").toString().trimmed();
+    const QString cp = consulta.value("cp").toString().trimmed();
+    const QString localidad = consulta.value("localidad").toString().trimmed();
+    const QString provincia = consulta.value("provincia").toString().trimmed();
+    const QString nif = consulta.value("nif").toString().trimmed();
+    const QString pais = consulta.value("pais").toString().trimmed().toUpper();
+
+    QString cliente;
+    cliente += nombreCompleto.toHtmlEscaped() + "<br>";
+    cliente += direccion.toHtmlEscaped() + "<br>";
+    cliente += cp.toHtmlEscaped() + "  " + localidad.toHtmlEscaped() + "<br>";
+    QString lineaProv = provincia.toHtmlEscaped();
+    if (!pais.isEmpty() && pais != QLatin1String("ES")) {
+      lineaProv += (lineaProv.isEmpty() ? QString() : QStringLiteral(" (")) +
+                   pais.toHtmlEscaped() +
+                   (lineaProv.isEmpty() ? QString() : QStringLiteral(")"));
+    }
+    cliente += lineaProv + "<br>";
+    cliente += "N.I.F: " + nif.toHtmlEscaped();
     return cliente;
   }
   return "Sin asignar";
@@ -1949,31 +2247,73 @@ bool baseDatos::borrarTicketTmp(int ticket) {
 }
 
 bool baseDatos::modificarCliente(QSqlDatabase db, QStringList datos,
-                                 QString dato) {
+                                 QString dato,
+                                 const DatosOnlineCliente *datosOnline) {
   QSqlQuery consulta(db);
-  consulta.prepare(
-      "UPDATE clientes SET idCliente = ? , nombre = ? , apellidos = ? , "
-      "direccion = ? , cp = ? , "
-      "localidad = ? , provincia = ? , nif = ? , telefono = ? , telefono2 = ? "
-      ", mail = ? , "
-      "descuento = ? , fechaAlta = ? , notas = ? WHERE idCliente = ?");
-  consulta.bindValue(0, datos.at(0).toInt());
-  consulta.bindValue(1, datos.at(1));
-  consulta.bindValue(2, datos.at(2));
-  consulta.bindValue(3, datos.at(3));
-  consulta.bindValue(4, datos.at(4));
-  consulta.bindValue(5, datos.at(5));
-  consulta.bindValue(6, datos.at(6));
-  consulta.bindValue(7, datos.at(7));
-  consulta.bindValue(8, datos.at(8));
-  consulta.bindValue(9, datos.at(9));
-  consulta.bindValue(10, datos.at(10));
-  consulta.bindValue(11, datos.at(11).toFloat());
-  consulta.bindValue(12, datos.at(12));
-  consulta.bindValue(13, datos.at(13));
-  consulta.bindValue(14, dato.toInt());
+  if (datosOnline) {
+    const QString paisNorm = datosOnline->pais.trimmed().toUpper().left(2);
+    consulta.prepare(
+        "UPDATE clientes SET idCliente = ? , nombre = ? , apellidos = ? , "
+        "direccion = ? , cp = ? , "
+        "localidad = ? , provincia = ? , nif = ? , telefono = ? , telefono2 = ? , "
+        "mail = ? , descuento = ? , fechaAlta = ? , notas = ? , "
+        "pais = ? , origen_web = ? , envio_nombre = ? , envio_direccion = ? , "
+        "envio_cp = ? , envio_localidad = ? , envio_provincia = ? , "
+        "envio_pais = ? , envio_telefono = ? , wc_customer_id = ? "
+        "WHERE idCliente = ?");
+    consulta.bindValue(0, datos.at(0).toInt());
+    consulta.bindValue(1, datos.at(1));
+    consulta.bindValue(2, datos.at(2));
+    consulta.bindValue(3, datos.at(3));
+    consulta.bindValue(4, datos.at(4));
+    consulta.bindValue(5, datos.at(5));
+    consulta.bindValue(6, datos.at(6));
+    consulta.bindValue(7, datos.at(7));
+    consulta.bindValue(8, datos.at(8));
+    consulta.bindValue(9, datos.at(9));
+    consulta.bindValue(10, datos.at(10));
+    consulta.bindValue(11, datos.at(11).toFloat());
+    consulta.bindValue(12, datos.at(12));
+    consulta.bindValue(13, datos.at(13));
+    consulta.bindValue(14, paisNorm.isEmpty() ? QStringLiteral("ES") : paisNorm);
+    consulta.bindValue(15, datosOnline->origenWeb ? 1 : 0);
+    consulta.bindValue(16, textoOpcionalNullable(datosOnline->envioNombre, 100));
+    consulta.bindValue(17, textoOpcionalNullable(datosOnline->envioDireccion, 150));
+    consulta.bindValue(18, textoOpcionalNullable(datosOnline->envioCp, 10));
+    consulta.bindValue(19, textoOpcionalNullable(datosOnline->envioLocalidad, 60));
+    consulta.bindValue(20, textoOpcionalNullable(datosOnline->envioProvincia, 60));
+    consulta.bindValue(21, textoOpcionalNullable(datosOnline->envioPais.toUpper(), 2));
+    consulta.bindValue(22, textoOpcionalNullable(datosOnline->envioTelefono, 25));
+    consulta.bindValue(23, datosOnline->wcCustomerId > 0
+                               ? QVariant(datosOnline->wcCustomerId)
+                               : QVariant(QMetaType(QMetaType::Int)));
+    consulta.bindValue(24, dato.toInt());
+  } else {
+    consulta.prepare(
+        "UPDATE clientes SET idCliente = ? , nombre = ? , apellidos = ? , "
+        "direccion = ? , cp = ? , "
+        "localidad = ? , provincia = ? , nif = ? , telefono = ? , telefono2 = ? "
+        ", mail = ? , "
+        "descuento = ? , fechaAlta = ? , notas = ? WHERE idCliente = ?");
+    consulta.bindValue(0, datos.at(0).toInt());
+    consulta.bindValue(1, datos.at(1));
+    consulta.bindValue(2, datos.at(2));
+    consulta.bindValue(3, datos.at(3));
+    consulta.bindValue(4, datos.at(4));
+    consulta.bindValue(5, datos.at(5));
+    consulta.bindValue(6, datos.at(6));
+    consulta.bindValue(7, datos.at(7));
+    consulta.bindValue(8, datos.at(8));
+    consulta.bindValue(9, datos.at(9));
+    consulta.bindValue(10, datos.at(10));
+    consulta.bindValue(11, datos.at(11).toFloat());
+    consulta.bindValue(12, datos.at(12));
+    consulta.bindValue(13, datos.at(13));
+    consulta.bindValue(14, dato.toInt());
+  }
   qDebug() << "Modificando cliente ID:" << dato;
   if (!consulta.exec()) {
+    qWarning() << "Error modificando cliente:" << consulta.lastError().text();
     db.rollback();
     return false;
   } else {
@@ -1994,26 +2334,63 @@ bool baseDatos::borrarCliente(QSqlDatabase db, int idCliente) {
   }
 }
 
-bool baseDatos::crearCliente(QSqlDatabase db, QStringList datos) {
+bool baseDatos::crearCliente(QSqlDatabase db, QStringList datos,
+                             const DatosOnlineCliente *datosOnline) {
   QSqlQuery consulta(db);
-  consulta.prepare(
-      "INSERT INTO clientes (idCliente, nombre, apellidos, direccion, cp, "
-      "localidad, provincia, nif, telefono, telefono2, mail, descuento, "
-      "fechaAlta, notas) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
-  consulta.bindValue(0, datos.at(0).toInt());
-  consulta.bindValue(1, datos.at(1));
-  consulta.bindValue(2, datos.at(2));
-  consulta.bindValue(3, datos.at(3));
-  consulta.bindValue(4, datos.at(4));
-  consulta.bindValue(5, datos.at(5));
-  consulta.bindValue(6, datos.at(6));
-  consulta.bindValue(7, datos.at(7));
-  consulta.bindValue(8, datos.at(8));
-  consulta.bindValue(9, datos.at(9));
-  consulta.bindValue(10, datos.at(10));
-  consulta.bindValue(11, datos.at(11).toFloat());
-  consulta.bindValue(12, datos.at(12));
-  consulta.bindValue(13, datos.at(13));
+  if (datosOnline) {
+    const QString paisNorm = datosOnline->pais.trimmed().toUpper().left(2);
+    consulta.prepare(
+        "INSERT INTO clientes (idCliente, nombre, apellidos, direccion, cp, "
+        "localidad, provincia, nif, telefono, telefono2, mail, descuento, "
+        "fechaAlta, notas, pais, origen_web, envio_nombre, envio_direccion, "
+        "envio_cp, envio_localidad, envio_provincia, envio_pais, envio_telefono, "
+        "wc_customer_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    consulta.bindValue(0, datos.at(0).toInt());
+    consulta.bindValue(1, datos.at(1));
+    consulta.bindValue(2, datos.at(2));
+    consulta.bindValue(3, datos.at(3));
+    consulta.bindValue(4, datos.at(4));
+    consulta.bindValue(5, datos.at(5));
+    consulta.bindValue(6, datos.at(6));
+    consulta.bindValue(7, datos.at(7));
+    consulta.bindValue(8, datos.at(8));
+    consulta.bindValue(9, datos.at(9));
+    consulta.bindValue(10, datos.at(10));
+    consulta.bindValue(11, datos.at(11).toFloat());
+    consulta.bindValue(12, datos.at(12));
+    consulta.bindValue(13, datos.at(13));
+    consulta.bindValue(14, paisNorm.isEmpty() ? QStringLiteral("ES") : paisNorm);
+    consulta.bindValue(15, datosOnline->origenWeb ? 1 : 0);
+    consulta.bindValue(16, textoOpcionalNullable(datosOnline->envioNombre, 100));
+    consulta.bindValue(17, textoOpcionalNullable(datosOnline->envioDireccion, 150));
+    consulta.bindValue(18, textoOpcionalNullable(datosOnline->envioCp, 10));
+    consulta.bindValue(19, textoOpcionalNullable(datosOnline->envioLocalidad, 60));
+    consulta.bindValue(20, textoOpcionalNullable(datosOnline->envioProvincia, 60));
+    consulta.bindValue(21, textoOpcionalNullable(datosOnline->envioPais.toUpper(), 2));
+    consulta.bindValue(22, textoOpcionalNullable(datosOnline->envioTelefono, 25));
+    consulta.bindValue(23, datosOnline->wcCustomerId > 0
+                               ? QVariant(datosOnline->wcCustomerId)
+                               : QVariant(QMetaType(QMetaType::Int)));
+  } else {
+    consulta.prepare(
+        "INSERT INTO clientes (idCliente, nombre, apellidos, direccion, cp, "
+        "localidad, provincia, nif, telefono, telefono2, mail, descuento, "
+        "fechaAlta, notas) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    consulta.bindValue(0, datos.at(0).toInt());
+    consulta.bindValue(1, datos.at(1));
+    consulta.bindValue(2, datos.at(2));
+    consulta.bindValue(3, datos.at(3));
+    consulta.bindValue(4, datos.at(4));
+    consulta.bindValue(5, datos.at(5));
+    consulta.bindValue(6, datos.at(6));
+    consulta.bindValue(7, datos.at(7));
+    consulta.bindValue(8, datos.at(8));
+    consulta.bindValue(9, datos.at(9));
+    consulta.bindValue(10, datos.at(10));
+    consulta.bindValue(11, datos.at(11).toFloat());
+    consulta.bindValue(12, datos.at(12));
+    consulta.bindValue(13, datos.at(13));
+  }
   if (!consulta.exec()) {
     db.rollback();
     qDebug() << consulta.lastError();
@@ -2022,7 +2399,7 @@ bool baseDatos::crearCliente(QSqlDatabase db, QStringList datos) {
     db.commit();
     qDebug() << consulta.executedQuery();
 
-    qDebug() << "Articulo insertado";
+    qDebug() << "Cliente insertado";
     return true;
   }
 }

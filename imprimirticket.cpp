@@ -356,7 +356,34 @@ bool ImprimirTicket::imprimirComprobanteEncargo(int idEncargo,
     } else {
         clienteInfo = "Cliente de Contado";
     }
-    printer.imprimirLinea("Cliente: " + clienteInfo);
+    // Imprimir el nombre del cliente con salto de línea por palabras para ancho térmico
+    const QString textoCliente = "Cliente: " + clienteInfo;
+    const int anchoMaxTicket = 42;
+    QString lineaActual;
+    const QStringList palabras = textoCliente.split(' ', Qt::SkipEmptyParts);
+    for (const QString &palabra : palabras) {
+        if (lineaActual.isEmpty()) {
+            QString resto = palabra;
+            while (resto.length() > anchoMaxTicket) {
+                printer.imprimirLinea(resto.left(anchoMaxTicket));
+                resto = resto.mid(anchoMaxTicket);
+            }
+            lineaActual = resto;
+        } else if (lineaActual.length() + 1 + palabra.length() <= anchoMaxTicket) {
+            lineaActual += QLatin1Char(' ') + palabra;
+        } else {
+            printer.imprimirLinea(lineaActual);
+            QString resto = palabra;
+            while (resto.length() > anchoMaxTicket) {
+                printer.imprimirLinea(resto.left(anchoMaxTicket));
+                resto = resto.mid(anchoMaxTicket);
+            }
+            lineaActual = resto;
+        }
+    }
+    if (!lineaActual.isEmpty()) {
+        printer.imprimirLinea(lineaActual);
+    }
 
     if (!empleado.isEmpty()) {
         printer.imprimirLinea("Atendido por: " + empleado);

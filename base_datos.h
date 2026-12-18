@@ -35,6 +35,23 @@ struct DatosOnlineArticulo
     bool permitirSinStock = false;
 };
 
+/**
+ * @brief Datos ampliados y de tienda online (WooCommerce) para la tabla `clientes`.
+ */
+struct DatosOnlineCliente
+{
+    QString pais = QStringLiteral("ES");
+    bool origenWeb = false;
+    QString envioNombre;
+    QString envioDireccion;
+    QString envioCp;
+    QString envioLocalidad;
+    QString envioProvincia;
+    QString envioPais;
+    QString envioTelefono;
+    int wcCustomerId = 0;               // <= 0 indica NULL en BD
+};
+
 class baseDatos
 {
 public:
@@ -46,6 +63,13 @@ public:
     static void asegurarColumnasOnlineArticulos(QSqlDatabase db);
     /// @brief Extrae de un QSqlRecord los campos de tienda online con valores por defecto seguros.
     static DatosOnlineArticulo extraerDatosOnline(const QSqlRecord &rec);
+    /// @brief Amplía de forma idempotente las columnas existentes y añade los campos de tienda online en `clientes`.
+    static void asegurarColumnasOnlineClientes(QSqlDatabase db);
+    /// @brief Comprueba si el esquema de `clientes` cumple la estructura ampliada para WooCommerce.
+    /// Devuelve lista de discrepancias (vacía si coincide al 100%).
+    static QStringList verificarEsquemaClientes(QSqlDatabase db);
+    /// @brief Extrae de un QSqlRecord los campos ampliados/online de un cliente con valores por defecto seguros.
+    static DatosOnlineCliente extraerDatosOnlineCliente(const QSqlRecord &rec);
     bool guardarDatosConexion(
         QString host, QString puerto, QString baseDatos, QString usuario, QString clave);
     bool guardarDatosConexionMaster(
@@ -151,9 +175,11 @@ public:
     bool grabarTicket(QString base, QString serie, QStringList datos);
     bool grabarLineaTicket(QStringList datos);
     bool borrarTicketTmp(int ticket);
-    bool modificarCliente(QSqlDatabase db, QStringList datos, QString dato);
+    bool modificarCliente(QSqlDatabase db, QStringList datos, QString dato,
+                          const DatosOnlineCliente *datosOnline = nullptr);
     bool borrarCliente(QSqlDatabase db, int idCliente);
-    bool crearCliente(QSqlDatabase db, QStringList datos);
+    bool crearCliente(QSqlDatabase db, QStringList datos,
+                      const DatosOnlineCliente *datosOnline = nullptr);
     double descuentoCliente(QString idCliente);
     bool crearProveedor(QSqlDatabase db, QStringList datos);
     double sumarColumna(QString base,

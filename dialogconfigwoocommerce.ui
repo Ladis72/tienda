@@ -1,0 +1,635 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>DialogConfigWooCommerce</class>
+ <widget class="QDialog" name="DialogConfigWooCommerce">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>680</width>
+    <height>580</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>Configuración de Tienda Online (WooCommerce)</string>
+  </property>
+  <property name="styleSheet">
+   <string notr="true">QDialog { background-color: #f8f9fa; }</string>
+  </property>
+  <layout class="QVBoxLayout" name="mainVerticalLayout">
+   <property name="spacing">
+    <number>14</number>
+   </property>
+   <property name="leftMargin">
+    <number>16</number>
+   </property>
+   <property name="topMargin">
+    <number>16</number>
+   </property>
+   <property name="rightMargin">
+    <number>16</number>
+   </property>
+   <property name="bottomMargin">
+    <number>16</number>
+   </property>
+   <item>
+    <widget class="QFrame" name="headerFrame">
+     <property name="styleSheet">
+      <string notr="true">QFrame#headerFrame {
+    background-color: #e8f5e9;
+    border-radius: 10px;
+    border: 1px solid #c8e6c9;
+}</string>
+     </property>
+     <layout class="QVBoxLayout" name="verticalLayoutHeader">
+      <property name="leftMargin">
+       <number>14</number>
+      </property>
+      <property name="topMargin">
+       <number>10</number>
+      </property>
+      <property name="rightMargin">
+       <number>14</number>
+      </property>
+      <property name="bottomMargin">
+       <number>10</number>
+      </property>
+      <item>
+       <widget class="QLabel" name="labelTitulo">
+        <property name="font">
+         <font>
+          <pointsize>16</pointsize>
+          <bold>true</bold>
+         </font>
+        </property>
+        <property name="styleSheet">
+         <string notr="true">color: #2e7d32;</string>
+        </property>
+        <property name="text">
+         <string>Configuración de Tienda Online (WooCommerce)</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QLabel" name="labelSubtitulo">
+        <property name="styleSheet">
+         <string notr="true">color: #455a64;</string>
+        </property>
+        <property name="text">
+         <string>Ajustes de conexión API REST, sincronización de catálogo, clientes y pedidos online.</string>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QTabWidget" name="tabWidget">
+     <property name="currentIndex">
+      <number>0</number>
+     </property>
+     <widget class="QWidget" name="tabConexion">
+      <attribute name="title">
+       <string>Conexión API</string>
+      </attribute>
+      <layout class="QVBoxLayout" name="verticalLayoutTabConexion">
+       <item>
+        <widget class="QGroupBox" name="groupBoxConexionApi">
+         <property name="title">
+          <string>Credenciales y Endpoint REST</string>
+         </property>
+         <layout class="QVBoxLayout" name="verticalLayoutConexionApi">
+          <item>
+           <widget class="QCheckBox" name="checkBoxHabilitado">
+            <property name="text">
+             <string>Habilitar integración con tienda online (WooCommerce)</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <layout class="QFormLayout" name="formLayoutConexionApi">
+            <item row="0" column="0">
+             <widget class="QLabel" name="labelUrlTienda">
+              <property name="text">
+               <string>URL de la tienda:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="0" column="1">
+             <widget class="QLineEdit" name="lineEditUrlTienda">
+              <property name="placeholderText">
+               <string>https://shop.emeicjac.com</string>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="0">
+             <widget class="QLabel" name="labelModoApi">
+              <property name="text">
+               <string>Modo de API:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="1">
+             <widget class="QComboBox" name="comboBoxModoApi">
+              <property name="toolTip">
+               <string>En modo Automático se prueba /wp-json/wc/v3 y, si devuelve 404 HTML, cambia automáticamente a /?rest_route=/wc/v3.</string>
+              </property>
+              <item>
+               <property name="text">
+                <string>Automático (recomendado)</string>
+               </property>
+              </item>
+              <item>
+               <property name="text">
+                <string>Enlaces permanentes (/wp-json/wc/v3)</string>
+               </property>
+              </item>
+              <item>
+               <property name="text">
+                <string>Enlaces simples (/?rest_route=/wc/v3)</string>
+               </property>
+              </item>
+             </widget>
+            </item>
+            <item row="2" column="0">
+             <widget class="QLabel" name="labelConsumerKey">
+              <property name="text">
+               <string>Consumer Key:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="2" column="1">
+             <widget class="QLineEdit" name="lineEditConsumerKey">
+              <property name="echoMode">
+               <enum>QLineEdit::EchoMode::PasswordEchoOnEdit</enum>
+              </property>
+              <property name="placeholderText">
+               <string>ck_...</string>
+              </property>
+             </widget>
+            </item>
+            <item row="3" column="0">
+             <widget class="QLabel" name="labelConsumerSecret">
+              <property name="text">
+               <string>Consumer Secret:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="3" column="1">
+             <widget class="QLineEdit" name="lineEditConsumerSecret">
+              <property name="echoMode">
+               <enum>QLineEdit::EchoMode::PasswordEchoOnEdit</enum>
+              </property>
+              <property name="placeholderText">
+               <string>cs_...</string>
+              </property>
+             </widget>
+            </item>
+            <item row="4" column="0">
+             <widget class="QLabel" name="labelTimeout">
+              <property name="text">
+               <string>Tiempo máximo espera:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="4" column="1">
+             <widget class="QSpinBox" name="spinBoxTimeout">
+              <property name="suffix">
+               <string> s</string>
+              </property>
+              <property name="minimum">
+               <number>5</number>
+              </property>
+              <property name="maximum">
+               <number>120</number>
+              </property>
+              <property name="value">
+               <number>20</number>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="checkBoxMostrarClaves">
+            <property name="text">
+             <string>Mostrar claves y contraseñas</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="checkBoxAuthEnQuery">
+            <property name="toolTip">
+             <string>Alternativa por HTTPS si el hosting o servidor web filtra la cabecera HTTP Authorization.</string>
+            </property>
+            <property name="text">
+             <string>Enviar claves en parámetros URL (si el servidor filtra Authorization)</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <layout class="QHBoxLayout" name="horizontalLayoutProbar">
+            <item>
+             <widget class="QPushButton" name="pushButtonProbarConexion">
+              <property name="text">
+               <string>Probar Conexión</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <spacer name="horizontalSpacerProbar">
+              <property name="orientation">
+               <enum>Qt::Orientation::Horizontal</enum>
+              </property>
+             </spacer>
+            </item>
+           </layout>
+          </item>
+          <item>
+           <widget class="QLabel" name="labelEstadoConexion">
+            <property name="text">
+             <string>Estado: Sin comprobar</string>
+            </property>
+            <property name="wordWrap">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="labelAyudaApi">
+            <property name="styleSheet">
+             <string notr="true">color: #666666; font-size: 11px;</string>
+            </property>
+            <property name="text">
+             <string>Genera las claves en WordPress: WooCommerce → Ajustes → Avanzado → REST API (permisos de Lectura/Escritura). No es necesario cambiar los enlaces permanentes si usas el modo Automático.</string>
+            </property>
+            <property name="wordWrap">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <spacer name="verticalSpacerConexion">
+         <property name="orientation">
+          <enum>Qt::Orientation::Vertical</enum>
+         </property>
+        </spacer>
+       </item>
+      </layout>
+     </widget>
+     <widget class="QWidget" name="tabCatalogoSync">
+      <attribute name="title">
+       <string>Sincronización y Catálogo</string>
+      </attribute>
+      <layout class="QVBoxLayout" name="verticalLayoutTabCatalogo">
+       <item>
+        <widget class="QGroupBox" name="groupBoxReglasCatalogo">
+         <property name="title">
+          <string>Reglas de Sincronización de Stock y Precios</string>
+         </property>
+         <layout class="QVBoxLayout" name="verticalLayoutReglasCatalogo">
+          <item>
+           <widget class="QCheckBox" name="checkBoxSoloPuestoPrincipal">
+            <property name="text">
+             <string>Permitir sincronización automática solo desde el puesto principal</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <layout class="QFormLayout" name="formLayoutReglasCatalogo">
+            <item row="0" column="0">
+             <widget class="QLabel" name="labelOrigenStock">
+              <property name="text">
+               <string>Origen del stock web:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="0" column="1">
+             <widget class="QComboBox" name="comboBoxOrigenStock">
+              <item>
+               <property name="text">
+                <string>Solo stock de esta tienda</string>
+               </property>
+              </item>
+              <item>
+               <property name="text">
+                <string>Suma de stock de todas las tiendas (Nube)</string>
+               </property>
+              </item>
+             </widget>
+            </item>
+            <item row="1" column="0">
+             <widget class="QLabel" name="labelIntervaloSync">
+              <property name="text">
+               <string>Intervalo automático:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="1">
+             <widget class="QSpinBox" name="spinBoxIntervaloSync">
+              <property name="specialValueText">
+               <string>Manual (desactivado)</string>
+              </property>
+              <property name="suffix">
+               <string> min</string>
+              </property>
+              <property name="minimum">
+               <number>0</number>
+              </property>
+              <property name="maximum">
+               <number>1440</number>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="checkBoxPreciosConIva">
+            <property name="text">
+             <string>Los precios en WooCommerce incluyen IVA (igual que el PVP del TPV)</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="checkBoxOcultarSiNoDisponible">
+            <property name="text">
+             <string>Pasar a borrador en web si el artículo deja de estar disponible online</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="groupBoxWpMedia">
+         <property name="title">
+          <string>Medios WordPress (opcional, para subida de imágenes)</string>
+         </property>
+         <layout class="QVBoxLayout" name="verticalLayoutWpMedia">
+          <item>
+           <layout class="QFormLayout" name="formLayoutWpMedia">
+            <item row="0" column="0">
+             <widget class="QLabel" name="labelWpUsuario">
+              <property name="text">
+               <string>Usuario WordPress:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="0" column="1">
+             <widget class="QLineEdit" name="lineEditWpUsuario">
+              <property name="placeholderText">
+               <string>Usuario con permiso de subir medios</string>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="0">
+             <widget class="QLabel" name="labelWpAppPassword">
+              <property name="text">
+               <string>Contraseña de aplicación:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="1">
+             <widget class="QLineEdit" name="lineEditWpAppPassword">
+              <property name="echoMode">
+               <enum>QLineEdit::EchoMode::PasswordEchoOnEdit</enum>
+              </property>
+              <property name="placeholderText">
+               <string>xxxx xxxx xxxx xxxx xxxx xxxx</string>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
+          <item>
+           <widget class="QLabel" name="labelAyudaWpMedia">
+            <property name="styleSheet">
+             <string notr="true">color: #666666; font-size: 11px;</string>
+            </property>
+            <property name="text">
+             <string>Solo necesario cuando se suban imágenes directamente a /wp/v2/media desde el TPV. Se genera en WordPress → Usuarios → Perfil → Contraseñas de aplicación.</string>
+            </property>
+            <property name="wordWrap">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <spacer name="verticalSpacerCatalogo">
+         <property name="orientation">
+          <enum>Qt::Orientation::Vertical</enum>
+         </property>
+        </spacer>
+       </item>
+      </layout>
+     </widget>
+     <widget class="QWidget" name="tabClientesPedidos">
+      <attribute name="title">
+       <string>Clientes y Pedidos</string>
+      </attribute>
+      <layout class="QVBoxLayout" name="verticalLayoutTabClientesPedidos">
+       <item>
+        <widget class="QGroupBox" name="groupBoxClientes">
+         <property name="title">
+          <string>Opciones de Sincronización de Clientes</string>
+         </property>
+         <layout class="QVBoxLayout" name="verticalLayoutClientes">
+          <item>
+           <widget class="QCheckBox" name="checkBoxSyncClientesBidireccional">
+            <property name="text">
+             <string>Sincronización bidireccional de clientes (Web ↔ TPV)</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="checkBoxGuardarMetaClientes">
+            <property name="text">
+             <string>Guardar idCliente, NIF y % descuento en meta_data de WooCommerce</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="checkBoxConservarDescuentoLocal">
+            <property name="text">
+             <string>Conservar siempre el % de descuento y las notas locales al actualizar desde la web</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <layout class="QFormLayout" name="formLayoutClientes">
+            <item row="0" column="0">
+             <widget class="QLabel" name="labelPaisDefecto">
+              <property name="text">
+               <string>País por defecto (ISO):</string>
+              </property>
+             </widget>
+            </item>
+            <item row="0" column="1">
+             <widget class="QLineEdit" name="lineEditPaisDefecto">
+              <property name="maximumSize">
+               <size>
+                <width>70</width>
+                <height>16777215</height>
+               </size>
+              </property>
+              <property name="maxLength">
+               <number>2</number>
+              </property>
+              <property name="placeholderText">
+               <string>ES</string>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="groupBoxPedidos">
+         <property name="title">
+          <string>Opciones de Pedidos Online</string>
+         </property>
+         <layout class="QVBoxLayout" name="verticalLayoutPedidos">
+          <item>
+           <widget class="QCheckBox" name="checkBoxNotificarPedidosNuevos">
+            <property name="text">
+             <string>Notificar nuevos pedidos online en estado Procesando</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="checkBoxDescontarStockAlImportar">
+            <property name="text">
+             <string>Descontar stock local al importar un pedido online</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <layout class="QFormLayout" name="formLayoutPedidos">
+            <item row="0" column="0">
+             <widget class="QLabel" name="labelEstadoPedidoDefecto">
+              <property name="text">
+               <string>Estado de pedidos por defecto:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="0" column="1">
+             <widget class="QComboBox" name="comboBoxEstadoPedidoDefecto">
+              <item>
+               <property name="text">
+                <string>Procesando</string>
+               </property>
+              </item>
+              <item>
+               <property name="text">
+                <string>Pendiente</string>
+               </property>
+              </item>
+              <item>
+               <property name="text">
+                <string>En espera</string>
+               </property>
+              </item>
+              <item>
+               <property name="text">
+                <string>Todos</string>
+               </property>
+              </item>
+             </widget>
+            </item>
+           </layout>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <spacer name="verticalSpacerClientesPedidos">
+         <property name="orientation">
+          <enum>Qt::Orientation::Vertical</enum>
+         </property>
+        </spacer>
+       </item>
+      </layout>
+     </widget>
+    </widget>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="horizontalLayoutButtons">
+     <item>
+      <widget class="QPushButton" name="pushButtonAbrirPanelTienda">
+       <property name="text">
+        <string>🌐 Abrir Panel Tienda Online</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <spacer name="horizontalSpacerButtons">
+       <property name="orientation">
+        <enum>Qt::Orientation::Horizontal</enum>
+       </property>
+      </spacer>
+     </item>
+     <item>
+      <widget class="QPushButton" name="pushButtonCancelar">
+       <property name="minimumSize">
+        <size>
+         <width>120</width>
+         <height>38</height>
+        </size>
+       </property>
+       <property name="text">
+        <string>Cancelar</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="pushButtonGuardar">
+       <property name="minimumSize">
+        <size>
+         <width>120</width>
+         <height>38</height>
+        </size>
+       </property>
+       <property name="text">
+        <string>Guardar</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

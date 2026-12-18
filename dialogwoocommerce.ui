@@ -382,6 +382,142 @@
        </item>
       </layout>
      </widget>
+     <widget class="QWidget" name="tabClientesSync">
+      <attribute name="title">
+       <string>Clientes (Web ↔ TPV)</string>
+      </attribute>
+      <layout class="QVBoxLayout" name="verticalLayoutClientesSync">
+       <item>
+        <layout class="QHBoxLayout" name="horizontalLayoutFiltroClientesSync">
+         <item>
+          <widget class="QLineEdit" name="lineEditBuscarClientesSync">
+           <property name="placeholderText">
+            <string>Filtrar por nombre, email, teléfono o ID...</string>
+           </property>
+           <property name="clearButtonEnabled">
+            <bool>true</bool>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QComboBox" name="comboBoxFiltroClientesSync">
+           <item>
+            <property name="text">
+             <string>Todos</string>
+            </property>
+           </item>
+           <item>
+            <property name="text">
+             <string>Pendientes / Con cambios</string>
+            </property>
+           </item>
+           <item>
+            <property name="text">
+             <string>Nuevos en Web</string>
+            </property>
+           </item>
+           <item>
+            <property name="text">
+             <string>Solo en TPV (con email)</string>
+            </property>
+           </item>
+           <item>
+            <property name="text">
+             <string>Con diferencias</string>
+            </property>
+           </item>
+           <item>
+            <property name="text">
+             <string>Enlazados al día</string>
+            </property>
+           </item>
+           <item>
+            <property name="text">
+             <string>Sin email</string>
+            </property>
+           </item>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="pushButtonCompararClientes">
+           <property name="text">
+            <string>Comparar (Web ↔ TPV)</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLabel" name="labelResumenClientesSync">
+           <property name="text">
+            <string>Sin comparar</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <widget class="QTableWidget" name="tableWidgetClientesSync">
+         <property name="editTriggers">
+          <set>QAbstractItemView::EditTrigger::NoEditTriggers</set>
+         </property>
+         <property name="alternatingRowColors">
+          <bool>true</bool>
+         </property>
+         <property name="selectionBehavior">
+          <enum>QAbstractItemView::SelectionBehavior::SelectRows</enum>
+         </property>
+         <property name="sortingEnabled">
+          <bool>false</bool>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="horizontalLayoutAccionesClientesSync">
+         <item>
+          <widget class="QPushButton" name="pushButtonMarcarWebATpv">
+           <property name="text">
+            <string>Marcar Web → TPV</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="pushButtonMarcarTpvAWeb">
+           <property name="text">
+            <string>Marcar TPV → Web</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="pushButtonDesmarcarClientes">
+           <property name="text">
+            <string>Desmarcar</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <spacer name="horizontalSpacerAccionesClientes">
+           <property name="orientation">
+            <enum>Qt::Orientation::Horizontal</enum>
+           </property>
+          </spacer>
+         </item>
+         <item>
+          <widget class="QPushButton" name="pushButtonImportarClientes">
+           <property name="text">
+            <string>⬇ Importar / Enlazar (Web → TPV)</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="pushButtonSubirClientes">
+           <property name="text">
+            <string>⬆ Subir / Actualizar (TPV → Web)</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+      </layout>
+     </widget>
     </widget>
    </item>
    <item>

@@ -205,170 +205,290 @@
       <attribute name="title">
        <string>👤 Datos Generales</string>
       </attribute>
-      <widget class="QWidget" name="Principal" native="true">
-       <property name="geometry">
-        <rect>
-         <x>0</x>
-         <y>10</y>
-         <width>1037</width>
-         <height>449</height>
-        </rect>
-       </property>
-       <layout class="QGridLayout" name="General">
-        <item row="1" column="0">
-         <widget class="QLabel" name="label">
-          <property name="text"><string>Código:</string></property>
+      <layout class="QVBoxLayout" name="verticalLayoutTabDatos">
+       <property name="leftMargin"><number>0</number></property>
+       <property name="topMargin"><number>0</number></property>
+       <property name="rightMargin"><number>0</number></property>
+       <property name="bottomMargin"><number>0</number></property>
+       <item>
+        <widget class="QScrollArea" name="scrollAreaClientes">
+         <property name="frameShape"><enum>QFrame::Shape::NoFrame</enum></property>
+         <property name="widgetResizable"><bool>true</bool></property>
+         <widget class="QWidget" name="scrollAreaWidgetContentsClientes">
+          <layout class="QVBoxLayout" name="verticalLayoutScrollClientes">
+           <property name="leftMargin"><number>8</number></property>
+           <property name="topMargin"><number>8</number></property>
+           <property name="rightMargin"><number>8</number></property>
+           <property name="bottomMargin"><number>8</number></property>
+           <item>
+            <widget class="QWidget" name="Principal" native="true">
+             <layout class="QGridLayout" name="General">
+              <property name="horizontalSpacing"><number>10</number></property>
+              <property name="verticalSpacing"><number>8</number></property>
+              <item row="0" column="0">
+               <widget class="QLabel" name="label">
+                <property name="text"><string>Código:</string></property>
+               </widget>
+              </item>
+              <item row="0" column="1">
+               <widget class="QLineEdit" name="lineEditCod">
+                <property name="enabled"><bool>true</bool></property>
+               </widget>
+              </item>
+              <item row="0" column="2">
+               <widget class="QLabel" name="label_2">
+                <property name="text"><string>N.I.F.:</string></property>
+               </widget>
+              </item>
+              <item row="0" column="3">
+               <widget class="QLineEdit" name="lineEditNIF">
+                <property name="maxLength"><number>20</number></property>
+               </widget>
+              </item>
+              <item row="1" column="0">
+               <widget class="QLabel" name="label_3">
+                <property name="text"><string>Nombre:</string></property>
+               </widget>
+              </item>
+              <item row="1" column="1">
+               <widget class="QLineEdit" name="lineEditNombre">
+                <property name="maxLength"><number>60</number></property>
+               </widget>
+              </item>
+              <item row="1" column="2">
+               <widget class="QLabel" name="label_4">
+                <property name="text"><string>Apellidos:</string></property>
+               </widget>
+              </item>
+              <item row="1" column="3">
+               <widget class="QLineEdit" name="lineEditApellidos">
+                <property name="maxLength"><number>100</number></property>
+               </widget>
+              </item>
+              <item row="2" column="0">
+               <widget class="QLabel" name="label_5">
+                <property name="text"><string>Dirección:</string></property>
+               </widget>
+              </item>
+              <item row="2" column="1">
+               <widget class="QLineEdit" name="lineEditDireccion">
+                <property name="maxLength"><number>150</number></property>
+               </widget>
+              </item>
+              <item row="2" column="2">
+               <widget class="QLabel" name="label_6">
+                <property name="text"><string>C.P.:</string></property>
+               </widget>
+              </item>
+              <item row="2" column="3">
+               <widget class="QLineEdit" name="lineEditCP">
+                <property name="maxLength"><number>10</number></property>
+               </widget>
+              </item>
+              <item row="3" column="0">
+               <widget class="QLabel" name="label_7">
+                <property name="text"><string>Localidad:</string></property>
+               </widget>
+              </item>
+              <item row="3" column="1">
+               <widget class="QLineEdit" name="lineEditLocalidad">
+                <property name="maxLength"><number>60</number></property>
+               </widget>
+              </item>
+              <item row="3" column="2">
+               <widget class="QLabel" name="label_8">
+                <property name="text"><string>Provincia:</string></property>
+               </widget>
+              </item>
+              <item row="3" column="3">
+               <widget class="QLineEdit" name="lineEditProvincia">
+                <property name="maxLength"><number>60</number></property>
+               </widget>
+              </item>
+              <item row="4" column="0">
+               <widget class="QLabel" name="label_9">
+                <property name="text"><string>Teléfono 1:</string></property>
+               </widget>
+              </item>
+              <item row="4" column="1">
+               <widget class="QLineEdit" name="lineEditTlfn1">
+                <property name="maxLength"><number>25</number></property>
+               </widget>
+              </item>
+              <item row="4" column="2">
+               <widget class="QLabel" name="label_10">
+                <property name="text"><string>Teléfono 2:</string></property>
+               </widget>
+              </item>
+              <item row="4" column="3">
+               <widget class="QLineEdit" name="lineEditTlfn2">
+                <property name="maxLength"><number>25</number></property>
+               </widget>
+              </item>
+              <item row="5" column="0">
+               <widget class="QLabel" name="label_11">
+                <property name="text"><string>E-mail:</string></property>
+               </widget>
+              </item>
+              <item row="5" column="1">
+               <widget class="QLineEdit" name="lineEditMail">
+                <property name="maxLength"><number>100</number></property>
+               </widget>
+              </item>
+              <item row="5" column="2">
+               <widget class="QLabel" name="labelPais">
+                <property name="text"><string>País (ISO):</string></property>
+               </widget>
+              </item>
+              <item row="5" column="3">
+               <layout class="QHBoxLayout" name="horizontalLayoutPaisOrigen">
+                <item>
+                 <widget class="QLineEdit" name="lineEditPais">
+                  <property name="maximumSize"><size><width>70</width><height>16777215</height></size></property>
+                  <property name="maxLength"><number>2</number></property>
+                  <property name="placeholderText"><string>ES</string></property>
+                  <property name="toolTip"><string>Código ISO-3166-1 alpha-2 del país (ej. ES, PT, FR)</string></property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QCheckBox" name="checkBoxOrigenWeb">
+                  <property name="text"><string>Origen web (WooCommerce)</string></property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QLabel" name="labelWcCustomerId">
+                  <property name="styleSheet"><string notr="true">color: #546e7a; font-size: 11px;</string></property>
+                  <property name="text"><string/></property>
+                 </widget>
+                </item>
+                <item>
+                 <spacer name="horizontalSpacerPais">
+                  <property name="orientation"><enum>Qt::Orientation::Horizontal</enum></property>
+                 </spacer>
+                </item>
+               </layout>
+              </item>
+              <item row="6" column="0">
+               <widget class="QLabel" name="label_12">
+                <property name="text"><string>Descuento:</string></property>
+               </widget>
+              </item>
+              <item row="6" column="1">
+               <widget class="QLineEdit" name="lineEditDescuento"/>
+              </item>
+              <item row="6" column="2">
+               <widget class="QLabel" name="label_13">
+                <property name="text"><string>Fecha alta:</string></property>
+               </widget>
+              </item>
+              <item row="6" column="3">
+               <widget class="QDateEdit" name="dateEdit">
+                <property name="displayFormat"><string>yyyy-MM-dd</string></property>
+               </widget>
+              </item>
+              <item row="7" column="0" colspan="4">
+               <widget class="QCheckBox" name="checkBoxMostrarEnvio">
+                <property name="text"><string>Dirección de envío alternativa (tienda online)</string></property>
+               </widget>
+              </item>
+              <item row="8" column="0" colspan="4">
+               <widget class="QGroupBox" name="groupBoxEnvioAlternativo">
+                <property name="title"><string>Datos de Envío Alternativo</string></property>
+                <layout class="QGridLayout" name="gridLayoutEnvioAlternativo">
+                 <property name="horizontalSpacing"><number>10</number></property>
+                 <property name="verticalSpacing"><number>6</number></property>
+                 <item row="0" column="0">
+                  <widget class="QLabel" name="labelEnvioNombre">
+                   <property name="text"><string>Destinatario:</string></property>
+                  </widget>
+                 </item>
+                 <item row="0" column="1">
+                  <widget class="QLineEdit" name="lineEditEnvioNombre">
+                   <property name="maxLength"><number>100</number></property>
+                  </widget>
+                 </item>
+                 <item row="0" column="2">
+                  <widget class="QLabel" name="labelEnvioTelefono">
+                   <property name="text"><string>Teléfono envío:</string></property>
+                  </widget>
+                 </item>
+                 <item row="0" column="3">
+                  <widget class="QLineEdit" name="lineEditEnvioTelefono">
+                   <property name="maxLength"><number>25</number></property>
+                  </widget>
+                 </item>
+                 <item row="1" column="0">
+                  <widget class="QLabel" name="labelEnvioDireccion">
+                   <property name="text"><string>Dirección envío:</string></property>
+                  </widget>
+                 </item>
+                 <item row="1" column="1">
+                  <widget class="QLineEdit" name="lineEditEnvioDireccion">
+                   <property name="maxLength"><number>150</number></property>
+                  </widget>
+                 </item>
+                 <item row="1" column="2">
+                  <widget class="QLabel" name="labelEnvioCP">
+                   <property name="text"><string>C.P. envío:</string></property>
+                  </widget>
+                 </item>
+                 <item row="1" column="3">
+                  <widget class="QLineEdit" name="lineEditEnvioCP">
+                   <property name="maxLength"><number>10</number></property>
+                  </widget>
+                 </item>
+                 <item row="2" column="0">
+                  <widget class="QLabel" name="labelEnvioLocalidad">
+                   <property name="text"><string>Localidad envío:</string></property>
+                  </widget>
+                 </item>
+                 <item row="2" column="1">
+                  <widget class="QLineEdit" name="lineEditEnvioLocalidad">
+                   <property name="maxLength"><number>60</number></property>
+                  </widget>
+                 </item>
+                 <item row="2" column="2">
+                  <widget class="QLabel" name="labelEnvioProvincia">
+                   <property name="text"><string>Provincia / País:</string></property>
+                  </widget>
+                 </item>
+                 <item row="2" column="3">
+                  <layout class="QHBoxLayout" name="horizontalLayoutEnvioProvPais">
+                   <item>
+                    <widget class="QLineEdit" name="lineEditEnvioProvincia">
+                     <property name="maxLength"><number>60</number></property>
+                    </widget>
+                   </item>
+                   <item>
+                    <widget class="QLineEdit" name="lineEditEnvioPais">
+                     <property name="maximumSize"><size><width>60</width><height>16777215</height></size></property>
+                     <property name="maxLength"><number>2</number></property>
+                     <property name="placeholderText"><string>ES</string></property>
+                    </widget>
+                   </item>
+                  </layout>
+                 </item>
+                </layout>
+               </widget>
+              </item>
+              <item row="9" column="0">
+               <widget class="QLabel" name="label_14">
+                <property name="text"><string>Notas:</string></property>
+               </widget>
+              </item>
+              <item row="10" column="0" colspan="4">
+               <widget class="QPlainTextEdit" name="plainTextEdit">
+                <property name="minimumSize"><size><width>0</width><height>90</height></size></property>
+               </widget>
+              </item>
+             </layout>
+            </widget>
+           </item>
+          </layout>
          </widget>
-        </item>
-        <item row="1" column="1">
-         <widget class="QLineEdit" name="lineEditCod">
-          <property name="enabled"><bool>true</bool></property>
-         </widget>
-        </item>
-        <item row="1" column="2">
-         <widget class="QLabel" name="label_2">
-          <property name="text"><string>N.I.F.:</string></property>
-         </widget>
-        </item>
-        <item row="1" column="3">
-         <widget class="QLineEdit" name="lineEditNIF"/>
-        </item>
-        <item row="2" column="1">
-         <spacer name="verticalSpacer">
-          <property name="orientation"><enum>Qt::Orientation::Vertical</enum></property>
-          <property name="sizeHint" stdset="0"><size><width>20</width><height>40</height></size></property>
-         </spacer>
-        </item>
-        <item row="3" column="0">
-         <widget class="QLabel" name="label_3">
-          <property name="text"><string>Nombre:</string></property>
-         </widget>
-        </item>
-        <item row="3" column="1">
-         <widget class="QLineEdit" name="lineEditNombre"/>
-        </item>
-        <item row="3" column="2">
-         <widget class="QLabel" name="label_4">
-          <property name="text"><string>Apellidos:</string></property>
-         </widget>
-        </item>
-        <item row="3" column="3">
-         <widget class="QLineEdit" name="lineEditApellidos"/>
-        </item>
-        <item row="4" column="1">
-         <spacer name="verticalSpacer_2">
-          <property name="orientation"><enum>Qt::Orientation::Vertical</enum></property>
-          <property name="sizeHint" stdset="0"><size><width>20</width><height>40</height></size></property>
-         </spacer>
-        </item>
-        <item row="5" column="0">
-         <widget class="QLabel" name="label_5">
-          <property name="text"><string>Dirección:</string></property>
-         </widget>
-        </item>
-        <item row="5" column="1">
-         <widget class="QLineEdit" name="lineEditDireccion"/>
-        </item>
-        <item row="5" column="2">
-         <widget class="QLabel" name="label_6">
-          <property name="text"><string>C.P.:</string></property>
-         </widget>
-        </item>
-        <item row="5" column="3">
-         <widget class="QLineEdit" name="lineEditCP"/>
-        </item>
-        <item row="6" column="1">
-         <spacer name="verticalSpacer_3">
-          <property name="orientation"><enum>Qt::Orientation::Vertical</enum></property>
-          <property name="sizeHint" stdset="0"><size><width>20</width><height>40</height></size></property>
-         </spacer>
-        </item>
-        <item row="7" column="0">
-         <widget class="QLabel" name="label_7">
-          <property name="text"><string>Localidad:</string></property>
-         </widget>
-        </item>
-        <item row="7" column="1">
-         <widget class="QLineEdit" name="lineEditLocalidad"/>
-        </item>
-        <item row="7" column="2">
-         <widget class="QLabel" name="label_8">
-          <property name="text"><string>Provincia:</string></property>
-         </widget>
-        </item>
-        <item row="7" column="3">
-         <widget class="QLineEdit" name="lineEditProvincia"/>
-        </item>
-        <item row="8" column="1">
-         <spacer name="verticalSpacer_4">
-          <property name="orientation"><enum>Qt::Orientation::Vertical</enum></property>
-          <property name="sizeHint" stdset="0"><size><width>20</width><height>40</height></size></property>
-         </spacer>
-        </item>
-        <item row="9" column="0">
-         <widget class="QLabel" name="label_9">
-          <property name="text"><string>Teléfono 1:</string></property>
-         </widget>
-        </item>
-        <item row="9" column="1">
-         <widget class="QLineEdit" name="lineEditTlfn1"/>
-        </item>
-        <item row="9" column="2">
-         <widget class="QLabel" name="label_10">
-          <property name="text"><string>Teléfono 2:</string></property>
-         </widget>
-        </item>
-        <item row="9" column="3">
-         <widget class="QLineEdit" name="lineEditTlfn2"/>
-        </item>
-        <item row="10" column="1">
-         <spacer name="verticalSpacer_5">
-          <property name="orientation"><enum>Qt::Orientation::Vertical</enum></property>
-          <property name="sizeHint" stdset="0"><size><width>20</width><height>40</height></size></property>
-         </spacer>
-        </item>
-        <item row="11" column="0">
-         <widget class="QLabel" name="label_11">
-          <property name="text"><string>E-mail:</string></property>
-         </widget>
-        </item>
-        <item row="11" column="1">
-         <widget class="QLineEdit" name="lineEditMail"/>
-        </item>
-        <item row="12" column="1">
-         <spacer name="verticalSpacer_6">
-          <property name="orientation"><enum>Qt::Orientation::Vertical</enum></property>
-          <property name="sizeHint" stdset="0"><size><width>20</width><height>40</height></size></property>
-         </spacer>
-        </item>
-        <item row="13" column="0">
-         <widget class="QLabel" name="label_12">
-          <property name="text"><string>Descuento:</string></property>
-         </widget>
-        </item>
-        <item row="13" column="1">
-         <widget class="QLineEdit" name="lineEditDescuento"/>
-        </item>
-        <item row="13" column="2">
-         <widget class="QLabel" name="label_13">
-          <property name="text"><string>Fecha alta:</string></property>
-         </widget>
-        </item>
-        <item row="13" column="3">
-         <widget class="QDateEdit" name="dateEdit">
-          <property name="displayFormat"><string>yyyy-MM-dd</string></property>
-         </widget>
-        </item>
-        <item row="14" column="0">
-         <widget class="QLabel" name="label_14">
-          <property name="text"><string>Notas:</string></property>
-         </widget>
-        </item>
-        <item row="15" column="0" colspan="4">
-         <widget class="QPlainTextEdit" name="plainTextEdit"/>
-        </item>
-       </layout>
-      </widget>
+        </widget>
+       </item>
+      </layout>
      </widget>
      <!-- ======= PESTAÑA 2: Historial de Ventas ======= -->
      <widget class="QWidget" name="tab_4">

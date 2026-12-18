@@ -150,7 +150,8 @@ SOURCES += main.cpp\
     dialogsyncimagenes.cpp \
     enlacetabla.cpp \
     woocommerceclient.cpp \
-    dialogwoocommerce.cpp
+    dialogwoocommerce.cpp \
+    dialogconfigwoocommerce.cpp
 
 HEADERS  += tienda.h \
     ClickableLabel.h \
@@ -272,7 +273,8 @@ HEADERS  += tienda.h \
     dialogsyncimagenes.h \
     enlacetabla.h \
     woocommerceclient.h \
-    dialogwoocommerce.h
+    dialogwoocommerce.h \
+    dialogconfigwoocommerce.h
 
 FORMS    += tienda.ui \
     generarvales.ui \
@@ -369,7 +371,8 @@ FORMS    += tienda.ui \
     dialogseleccionartiendas.ui \
     dialognotasflotante.ui \
     dialogrevisionfichaia.ui \
-    dialogwoocommerce.ui
+    dialogwoocommerce.ui \
+    dialogconfigwoocommerce.ui
 
 #include($$PWD/QtRptProject/QtRPT/QtRPT.pri)
 

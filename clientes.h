@@ -103,6 +103,7 @@ private:
   QStringList mapeoCategRango;
 
   void inicializarComponentes();
+  void configurarMapeoColumnas();
   void recargarTabla();
   void borrarFormulario();
   bool eventFilter(QObject *obj, QEvent *event);
@@ -110,8 +111,11 @@ private:
   void refrescarBotones(int i);
   void cargarCompras();
   QStringList recogerDatosFormulario();
+  DatosOnlineCliente recogerDatosOnlineFormulario() const;
+  void cargarDatosOnlineFormulario(const QSqlRecord &rec);
 
   bool mostrarVentasB = false;
+  int m_wcCustomerIdActual = 0; // Conserva wc_customer_id al guardar la ficha
 };
 
 #endif // CLIENTES_H

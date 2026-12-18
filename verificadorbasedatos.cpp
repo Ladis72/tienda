@@ -232,6 +232,19 @@ void VerificadorBaseDatos::inicializarComprobaciones()
         c.totalErrores = 0;
         m_comprobaciones.append(c);
     }
+
+    // 14. Esquema ampliado de clientes para integración con tienda online (WooCommerce)
+    {
+        ComprobacionBD c;
+        c.id = "esquema_clientes_online";
+        c.titulo = tr("Esquema de clientes compatible con tienda online (WooCommerce)");
+        c.consultaCheck = "DYNAMIC_CLIENTES_SCHEMA_CHECK";
+        c.consultaFix = "DYNAMIC_CLIENTES_SCHEMA_FIX";
+        c.consultaDetalle = "";
+        c.esCorregible = true;
+        c.totalErrores = 0;
+        m_comprobaciones.append(c);
+    }
 }
 
 /**
@@ -294,6 +307,15 @@ void VerificadorBaseDatos::ejecutarAnalisis()
         
         c.totalErrores = 0;
         c.detalles.clear();
+
+        if (c.id == "esquema_clientes_online") {
+            const QStringList discrepancias = baseDatos::verificarEsquemaClientes(db);
+            c.totalErrores = discrepancias.size();
+            c.detalles = discrepancias;
+            erroresTotales += c.totalErrores;
+            qDebug() << "Check" << c.id << "completado en" << timerCheck.elapsed() << "ms — Errores:" << c.totalErrores;
+            continue;
+        }
 
         if (q.exec(c.consultaCheck) && q.next()) {
             c.totalErrores = q.value(0).toInt();
@@ -461,6 +483,9 @@ void VerificadorBaseDatos::on_pushButtonCorregir_clicked()
     bool ejecutarCharsetDdl = false;
     QString tituloCharsetDdl;
     int totalCharsetDdl = 0;
+    bool ejecutarClientesDdl = false;
+    QString tituloClientesDdl;
+    int totalClientesDdl = 0;
 
     db.transaction();
     bool todoOk = true;
@@ -543,6 +568,14 @@ void VerificadorBaseDatos::on_pushButtonCorregir_clicked()
                 continue;
             }
 
+            // Caso especial: Migración DDL del esquema ampliado de clientes (fuera de transacción DML)
+            if (c.id == "esquema_clientes_online") {
+                ejecutarClientesDdl = true;
+                tituloClientesDdl = c.titulo;
+                totalClientesDdl = c.totalErrores;
+                continue;
+            }
+
             QSqlQuery q(db);
             // Soporte para múltiples consultas separadas por ';' en una sola corrección
             QStringList consultas = c.consultaFix.split(';', Qt::SkipEmptyParts);
@@ -582,6 +615,12 @@ void VerificadorBaseDatos::on_pushButtonCorregir_clicked()
             }
             q.exec("SET FOREIGN_KEY_CHECKS=1;");
             correccionesRealizadas.append(QString("%1 (%2 tablas)").arg(tituloCharsetDdl).arg(totalCharsetDdl));
+        }
+
+        // Ejecutar migración DDL de esquema de clientes fuera de la transacción DML
+        if (ejecutarClientesDdl) {
+            baseDatos::asegurarColumnasOnlineClientes(db);
+            correccionesRealizadas.append(QString("%1 (%2 ajustes)").arg(tituloClientesDdl).arg(totalClientesDdl));
         }
 
         // Registrar las correcciones en el log de auditoría local tras confirmar la transacción
