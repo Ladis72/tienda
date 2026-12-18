@@ -15,6 +15,26 @@
 
 extern Configuracion *conf;
 
+/**
+ * @brief Datos específicos de publicación, precios, ofertas y logística para la tienda online (WooCommerce).
+ */
+struct DatosOnlineArticulo
+{
+    bool disponibleOnline = false;
+    double descuentoOnline = 0.0;
+    double precioOnline = 0.0;          // <= 0.0 indica NULL en BD (usar PVP de tienda)
+    QString nombreOnline;               // Vacío indica NULL en BD (usar descripción TPV)
+    QString descripcionOnline;          // Vacío indica NULL en BD
+    int pesoGramos = 0;
+    int stockMinimoOnline = 0;
+    QString fechaInicioOferta;          // Formato "yyyy-MM-dd", vacío indica NULL en BD
+    QString fechaFinOferta;             // Formato "yyyy-MM-dd", vacío indica NULL en BD
+    bool destacadoOnline = false;
+    bool soloRecogidaTienda = false;
+    bool envioFrio = false;
+    bool permitirSinStock = false;
+};
+
 class baseDatos
 {
 public:
@@ -22,6 +42,10 @@ public:
     bool base_datos_abierta();
     static bool conectar(
         QString host, QString puerto, QString baseDatos, QString usuario, QString clave);
+    /// @brief Comprueba y añade si faltan las columnas de tienda online en la tabla `articulos`.
+    static void asegurarColumnasOnlineArticulos(QSqlDatabase db);
+    /// @brief Extrae de un QSqlRecord los campos de tienda online con valores por defecto seguros.
+    static DatosOnlineArticulo extraerDatosOnline(const QSqlRecord &rec);
     bool guardarDatosConexion(
         QString host, QString puerto, QString baseDatos, QString usuario, QString clave);
     bool guardarDatosConexionMaster(
@@ -42,8 +66,10 @@ public:
     bool insertarUsuario(QSqlDatabase db, QStringList datos);
     bool modificarUsuaruio(QSqlDatabase db, QStringList datos, QString dato);
     bool modificarFotoUsusario(QString foto, int id);
-    bool modificarArticulo(QSqlDatabase db, QStringList datos, QString dato);
-    bool insertarArticulo(QSqlDatabase db, QStringList datos);
+    bool modificarArticulo(QSqlDatabase db, QStringList datos, QString dato,
+                           const DatosOnlineArticulo *datosOnline = nullptr);
+    bool insertarArticulo(QSqlDatabase db, QStringList datos,
+                          const DatosOnlineArticulo *datosOnline = nullptr);
     bool descontarArticulo(QString db, QString cod, int uds);
     bool actualizarFechaVentaArticulo(QString db, QString cod, QString fecha);
     bool actualizarArticulosDesdeCompras(QString base,QStringList datos);

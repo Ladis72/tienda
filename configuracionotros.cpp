@@ -31,6 +31,14 @@ ConfiguracionOtros::ConfiguracionOtros(QWidget *parent)
         ui->checkBoxNube->setChecked(config.value("precios_locales").toBool());
     }
 
+    // Cargar preferencia de carga automática de stock remoto en Artículos (activada por defecto)
+    if (ui->checkBoxCargarRemotoArticulos) {
+        QSettings settingsArticulos(Configuracion::rutaIniLectura("Articulos/cargarRemotoDefecto"), QSettings::IniFormat);
+        settingsArticulos.beginGroup("Articulos");
+        ui->checkBoxCargarRemotoArticulos->setChecked(settingsArticulos.value("cargarRemotoDefecto", true).toBool());
+        settingsArticulos.endGroup();
+    }
+
     // Poblar combos de vendedores desde la base de datos
     QSqlQuery q = base.usuarios(QSqlDatabase::database(conf->getConexionLocal()));
     ui->comboBoxF1->addItem(tr("Ninguno"), QVariant());
@@ -135,6 +143,11 @@ void ConfiguracionOtros::on_pushButtonAceptar_clicked()
     // Guardar configuración de Google Sheets y Ollama en tienda.ini (con fallback a usuario si global no es escribible)
     QString iniPath = Configuracion::rutaIniEscritura();
     QSettings settings(iniPath, QSettings::IniFormat);
+    settings.beginGroup("Articulos");
+    settings.setValue("cargarRemotoDefecto",
+                      ui->checkBoxCargarRemotoArticulos && ui->checkBoxCargarRemotoArticulos->isChecked());
+    settings.endGroup();
+
     settings.beginGroup("GoogleSheets");
     settings.setValue("enviarGoogleSheets", ui->checkBoxGoogleSheets->isChecked());
     settings.setValue("urlGoogleSheets", ui->lineEditUrlGoogleSheets->text().trimmed());

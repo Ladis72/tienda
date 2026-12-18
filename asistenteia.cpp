@@ -3661,13 +3661,25 @@ void AsistenteIA::onChatReplyFinished(QNetworkReply *reply) {
           md += "| :--- | :--- | :--- | :--- | :---: | :---: |\n";
           for (const QJsonValue &av : arts) {
             QJsonObject a = av.toObject();
+            const double stockVal = a.contains("stock_total")
+                                        ? a.value("stock_total").toDouble()
+                                        : a.value("stock_actual").toDouble();
+            const QString stockNum =
+                (qAbs(stockVal - qRound64(stockVal)) < 0.001)
+                    ? QString::number(qRound64(stockVal))
+                    : QString::number(stockVal, 'f', 1);
+            const QString desglose =
+                a.value("stock_por_tienda").toString().trimmed();
+            const QString stockCelda =
+                desglose.isEmpty()
+                    ? stockNum
+                    : QString("%1 (%2)").arg(stockNum, desglose);
+
             md += QString("| `%1` | %2 | %3 | %4 | %5 | %6 |\n")
                       .arg(a.value("codigo").toString(),
                            a.value("nombre").toString(),
                            a.value("fabricante").toString(),
-                           a.value("familia").toString(),
-                           QString::number(a.value("stock_total").toDouble(),
-                                           'f', 1),
+                           a.value("familia").toString(), stockCelda,
                            a.value("pvp").toString());
           }
           content = md.trimmed();

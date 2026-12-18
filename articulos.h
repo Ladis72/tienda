@@ -16,6 +16,7 @@
 #include "visorfacturas.h"
 #include "visorimagenes.h"
 
+#include <QAction>
 #include <QDialog>
 #include <QKeyEvent>
 #include <QLabel>
@@ -136,11 +137,18 @@ private:
     QStringList listaConexionesRemotas;
     bool remoto = false;
     GraficoVentasWidget *graficoVentas = nullptr;
+    bool m_modoHtmlDescripcionOnline = false;
+    QAction *m_actHtmlDescOnline = nullptr;
+    QList<QAction *> m_accionesFormatoDescOnline;
     //Familias *F;
     void cargarDatosGrafico(DatosGrafico nuevosDatos);
 
     void refrescarBotones(int i);
     QStringList recogerDatosFormulario();
+    DatosOnlineArticulo recogerDatosOnlineFormulario() const;
+    void cargarDatosOnlineEnFormulario(const DatosOnlineArticulo &online);
+    void actualizarPrecioFinalOnline();
+    bool validarFechasOfertaOnline();
     void recargarTabla();
     void cargarVentas();
     bool eventFilter(QObject *obj, QEvent *event);

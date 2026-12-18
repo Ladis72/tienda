@@ -20,6 +20,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QBrush>
+#include <QClipboard>
 #include <QColor>
 #include <QDate>
 #include <QDir>
@@ -32,6 +33,8 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QSet>
+#include <QSettings>
+#include <QSignalBlocker>
 #include <QTextCharFormat>
 #include <QTextCursor>
 #include <QToolBar>
@@ -45,6 +48,103 @@ static QString escSQL(const QString &s) {
   r.replace("\\", "\\\\");
   r.replace("'", "''");
   return r;
+}
+
+// Configura una barra de herramientas de formato enriquecido compartida para
+// QTextEdit (Notas y Descripción web), devolviendo las acciones visuales que
+// deben deshabilitarse cuando se edita código HTML en bruto.
+static QList<QAction *> configurarBarraFormato(QToolBar *tb, QTextEdit *editor,
+                                               const bool *modoHtml = nullptr) {
+  tb->setIconSize(QSize(16, 16));
+  tb->setStyleSheet(
+      "QToolBar { background: #fff9f0; border: 1px solid #ffe0b2; "
+      "           border-radius: 4px; padding: 2px; spacing: 4px; }"
+      "QToolButton { padding: 2px 6px; font-weight: bold; }"
+      "QToolButton:checked { background: #ffe0b2; border-radius: 3px; }");
+
+  // Botón Negrita
+  QAction *actBold = tb->addAction("B");
+  actBold->setCheckable(true);
+  actBold->setToolTip(QObject::tr("Negrita (Ctrl+B)"));
+  QFont fBold = actBold->font();
+  fBold.setBold(true);
+  actBold->setFont(fBold);
+  QObject::connect(actBold, &QAction::triggered, editor, [editor](bool on) {
+    QTextCharFormat fmt;
+    fmt.setFontWeight(on ? QFont::Bold : QFont::Normal);
+    editor->mergeCurrentCharFormat(fmt);
+  });
+
+  // Botón Cursiva
+  QAction *actItalic = tb->addAction("I");
+  actItalic->setCheckable(true);
+  actItalic->setToolTip(QObject::tr("Cursiva (Ctrl+I)"));
+  QFont fItalic = actItalic->font();
+  fItalic.setItalic(true);
+  actItalic->setFont(fItalic);
+  QObject::connect(actItalic, &QAction::triggered, editor, [editor](bool on) {
+    QTextCharFormat fmt;
+    fmt.setFontItalic(on);
+    editor->mergeCurrentCharFormat(fmt);
+  });
+
+  // Botón Subrayado
+  QAction *actUnder = tb->addAction("U");
+  actUnder->setCheckable(true);
+  actUnder->setToolTip(QObject::tr("Subrayado (Ctrl+U)"));
+  QFont fUnder = actUnder->font();
+  fUnder.setUnderline(true);
+  actUnder->setFont(fUnder);
+  QObject::connect(actUnder, &QAction::triggered, editor, [editor](bool on) {
+    QTextCharFormat fmt;
+    fmt.setFontUnderline(on);
+    editor->mergeCurrentCharFormat(fmt);
+  });
+
+  tb->addSeparator();
+
+  // Botón: Pegar como texto plano (sin formato)
+  QAction *actPastePlain = tb->addAction(QObject::tr("Pegar sin formato"));
+  actPastePlain->setToolTip(
+      QObject::tr("Pega el texto del portapapeles eliminando todo el formato"));
+  QObject::connect(actPastePlain, &QAction::triggered, editor, [editor]() {
+    const QMimeData *md = QApplication::clipboard()->mimeData();
+    if (md && md->hasText()) {
+      editor->insertPlainText(md->text());
+    }
+  });
+
+  tb->addSeparator();
+
+  // Botón: Limpiar todo el formato de la selección
+  QAction *actClearFmt = tb->addAction(QObject::tr("Limpiar formato"));
+  actClearFmt->setToolTip(
+      QObject::tr("Elimina el formato del texto seleccionado"));
+  QObject::connect(actClearFmt, &QAction::triggered, editor, [editor]() {
+    QTextCursor cur = editor->textCursor();
+    if (cur.hasSelection()) {
+      QTextCharFormat fmt;
+      fmt.setFontItalic(false);
+      fmt.setFontUnderline(false);
+      fmt.clearProperty(QTextFormat::ForegroundBrush);
+      fmt.clearProperty(QTextFormat::BackgroundBrush);
+      fmt.clearProperty(QTextFormat::FontFamily);
+      fmt.clearProperty(QTextFormat::FontPointSize);
+      cur.mergeCharFormat(fmt);
+    }
+  });
+
+  // Sincronizar estado de los botones de formato con el cursor actual
+  QObject::connect(editor, &QTextEdit::currentCharFormatChanged, tb,
+                   [actBold, actItalic, actUnder, modoHtml](
+                       const QTextCharFormat &fmt) {
+                     if (modoHtml && *modoHtml) return;
+                     if (actBold) actBold->setChecked(fmt.fontWeight() >= QFont::Bold);
+                     if (actItalic) actItalic->setChecked(fmt.fontItalic());
+                     if (actUnder) actUnder->setChecked(fmt.fontUnderline());
+                   });
+
+  return {actBold, actItalic, actUnder, actClearFmt};
 }
 
 Articulos::Articulos(QWidget *parent) : QDialog(parent), ui(new Ui::Articulos) {
@@ -113,111 +213,95 @@ Articulos::Articulos(QWidget *parent) : QDialog(parent), ui(new Ui::Articulos) {
   // «General».
   QToolBar *tbNotas = new QToolBar(ui->General);
   tbNotas->setObjectName("toolBarNotas");
-  tbNotas->setIconSize(QSize(16, 16));
-  tbNotas->setStyleSheet(
-      "QToolBar { background: #fff9f0; border: 1px solid #ffe0b2; "
-      "           border-radius: 4px; padding: 2px; spacing: 4px; }"
-      "QToolButton { padding: 2px 6px; font-weight: bold; }"
-      "QToolButton:checked { background: #ffe0b2; border-radius: 3px; }");
-
-  // Botón Negrita
-  QAction *actBold = tbNotas->addAction("B");
-  actBold->setCheckable(true);
-  actBold->setToolTip(tr("Negrita (Ctrl+B)"));
-  QFont fBold = actBold->font();
-  fBold.setBold(true);
-  actBold->setFont(fBold);
-  connect(actBold, &QAction::triggered, this, [this](bool on) {
-    QTextCharFormat fmt;
-    fmt.setFontWeight(on ? QFont::Bold : QFont::Normal);
-    ui->textEditNotas->mergeCurrentCharFormat(fmt);
-  });
-
-  // Botón Cursiva
-  QAction *actItalic = tbNotas->addAction("I");
-  actItalic->setCheckable(true);
-  actItalic->setToolTip(tr("Cursiva (Ctrl+I)"));
-  QFont fItalic = actItalic->font();
-  fItalic.setItalic(true);
-  actItalic->setFont(fItalic);
-  connect(actItalic, &QAction::triggered, this, [this](bool on) {
-    QTextCharFormat fmt;
-    fmt.setFontItalic(on);
-    ui->textEditNotas->mergeCurrentCharFormat(fmt);
-  });
-
-  // Botón Subrayado
-  QAction *actUnder = tbNotas->addAction("U");
-  actUnder->setCheckable(true);
-  actUnder->setToolTip(tr("Subrayado (Ctrl+U)"));
-  QFont fUnder = actUnder->font();
-  fUnder.setUnderline(true);
-  actUnder->setFont(fUnder);
-  connect(actUnder, &QAction::triggered, this, [this](bool on) {
-    QTextCharFormat fmt;
-    fmt.setFontUnderline(on);
-    ui->textEditNotas->mergeCurrentCharFormat(fmt);
-  });
-
-  tbNotas->addSeparator();
-
-  // Botón: Pegar como texto plano (sin formato)
-  QAction *actPastePlain = tbNotas->addAction(tr("Pegar sin formato"));
-  actPastePlain->setToolTip(
-      tr("Pega el texto del portapapeles eliminando todo el formato"));
-  connect(actPastePlain, &QAction::triggered, this, [this]() {
-    const QMimeData *md = QApplication::clipboard()->mimeData();
-    if (md && md->hasText()) {
-      ui->textEditNotas->insertPlainText(md->text());
-    }
-  });
-
-  tbNotas->addSeparator();
-
-  // Botón: Limpiar todo el formato de la selección
-  QAction *actClearFmt = tbNotas->addAction(tr("Limpiar formato"));
-  actClearFmt->setToolTip(tr("Elimina el formato del texto seleccionado"));
-  connect(actClearFmt, &QAction::triggered, this, [this]() {
-    QTextCursor cur = ui->textEditNotas->textCursor();
-    if (cur.hasSelection()) {
-      QTextCharFormat fmt;
-      // Al no establecer FontWeight, mergeCharFormat mantendrá el estado actual
-      // (negrita o normal)
-      fmt.setFontItalic(false);
-      fmt.setFontUnderline(false);
-      fmt.clearProperty(QTextFormat::ForegroundBrush);
-      fmt.clearProperty(QTextFormat::BackgroundBrush);
-      fmt.clearProperty(QTextFormat::FontFamily);
-      fmt.clearProperty(QTextFormat::FontPointSize);
-
-      // mergeCharFormat mezcla el formato nuevo con el existente en lugar de
-      // reemplazarlo totalmente
-      cur.mergeCharFormat(fmt);
-    }
-  });
-
-  // Sincronizar estado de los botones de formato con el cursor actual
-  connect(ui->textEditNotas, &QTextEdit::currentCharFormatChanged, tbNotas,
-          [actBold, actItalic, actUnder](const QTextCharFormat &fmt) {
-            if (actBold) actBold->setChecked(fmt.fontWeight() >= QFont::Bold);
-            if (actItalic) actItalic->setChecked(fmt.fontItalic());
-            if (actUnder) actUnder->setChecked(fmt.fontUnderline());
-          });
+  configurarBarraFormato(tbNotas, ui->textEditNotas);
 
   // Insertar la toolbar de formato en la cabecera de notas
   if (ui->horizontalLayoutCabeceraNotas) {
     ui->horizontalLayoutCabeceraNotas->insertWidget(1, tbNotas);
   }
 
+  // ── Barra de herramientas de formato y código HTML para Descripción web ──
+  QToolBar *tbDescOnline = new QToolBar(ui->groupBoxOnlineContenido);
+  tbDescOnline->setObjectName("toolBarDescOnline");
+  m_accionesFormatoDescOnline = configurarBarraFormato(
+      tbDescOnline, ui->textEditDescripcionOnline, &m_modoHtmlDescripcionOnline);
+
+  tbDescOnline->addSeparator();
+  m_actHtmlDescOnline = tbDescOnline->addAction("HTML");
+  m_actHtmlDescOnline->setCheckable(true);
+  m_actHtmlDescOnline->setToolTip(
+      tr("Alternar entre vista visual y código fuente HTML"));
+  connect(m_actHtmlDescOnline, &QAction::toggled, this, [this](bool on) {
+    m_modoHtmlDescripcionOnline = on;
+    for (QAction *act : m_accionesFormatoDescOnline) {
+      if (act) act->setEnabled(!on);
+    }
+    if (on) {
+      // Pasar de vista enriquecida a edición de código fuente HTML
+      if (!ui->textEditDescripcionOnline->toPlainText().trimmed().isEmpty()) {
+        const QString html = ui->textEditDescripcionOnline->toHtml();
+        ui->textEditDescripcionOnline->setPlainText(html);
+      }
+    } else {
+      // Volver de código fuente HTML a vista enriquecida renderizada
+      const QString htmlCrudo = ui->textEditDescripcionOnline->toPlainText();
+      if (htmlCrudo.trimmed().isEmpty()) {
+        ui->textEditDescripcionOnline->clear();
+      } else {
+        ui->textEditDescripcionOnline->setHtml(htmlCrudo);
+      }
+    }
+  });
+
+  if (ui->horizontalLayoutCabeceraDescOnline) {
+    ui->horizontalLayoutCabeceraDescOnline->addWidget(tbDescOnline);
+  }
+
+  // Conexiones de la pestaña Tienda Online (WooCommerce)
+  connect(ui->doubleSpinBoxPrecioOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->doubleSpinBoxDescuentoOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
+          [this](const QString &) { actualizarPrecioFinalOnline(); });
+  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
+          [this](bool activo) {
+            ui->dateEditInicioOferta->setEnabled(activo);
+            ui->dateEditFinOferta->setEnabled(activo);
+            if (activo &&
+                ui->dateEditFinOferta->date() <
+                    ui->dateEditInicioOferta->date()) {
+              QDate hoy = QDate::currentDate();
+              ui->dateEditInicioOferta->setDate(hoy);
+              ui->dateEditFinOferta->setDate(hoy.addDays(7));
+            }
+          });
+
   if (mapper) {
     mapper->toFirst();
     refrescarBotones(mapper->currentIndex());
   }
 
-  remoto = false;
-
   ui->lineEditCod->installEventFilter(this);
   borrarFormulario();
+
+  // Aplicar preferencia de carga automática de stock remoto (por defecto activada)
+  QSettings settingsArticulos(
+      Configuracion::rutaIniLectura("Articulos/cargarRemotoDefecto"),
+      QSettings::IniFormat);
+  settingsArticulos.beginGroup("Articulos");
+  const bool cargarRemotoDefecto =
+      settingsArticulos.value("cargarRemotoDefecto", true).toBool();
+  settingsArticulos.endGroup();
+
+  remoto = cargarRemotoDefecto;
+  if (ui->checkBoxRemoto) {
+    QSignalBlocker blocker(ui->checkBoxRemoto);
+    ui->checkBoxRemoto->setChecked(cargarRemotoDefecto);
+  }
+
   ui->lineEditCod->setFocus();
   graficoVentas = new GraficoVentasWidget(this);
   ui->layOutVentas->addWidget(graficoVentas);
@@ -231,9 +315,12 @@ Articulos::~Articulos() {
     ui->lineEditCod->removeEventFilter(this);
   }
 
-  // 2. Desconectar señales de notas para evitar llamadas a lambdas sobre objetos liberados
+  // 2. Desconectar señales de notas y descripción web para evitar llamadas sobre objetos liberados
   if (ui && ui->textEditNotas) {
     ui->textEditNotas->disconnect();
+  }
+  if (ui && ui->textEditDescripcionOnline) {
+    ui->textEditDescripcionOnline->disconnect();
   }
 
   // 3. Desvincular de forma segura los modelos de las vistas antes de que los modelos o la UI sean destruidos
@@ -246,6 +333,28 @@ Articulos::~Articulos() {
   if (ui && ui->tableViewAux) {
     ui->tableViewAux->setModel(nullptr);
   }
+  // Conexiones de la pestaña Tienda Online (WooCommerce)
+  connect(ui->doubleSpinBoxPrecioOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->doubleSpinBoxDescuentoOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
+          [this](const QString &) { actualizarPrecioFinalOnline(); });
+  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
+          [this](bool activo) {
+            ui->dateEditInicioOferta->setEnabled(activo);
+            ui->dateEditFinOferta->setEnabled(activo);
+            if (activo &&
+                ui->dateEditFinOferta->date() <
+                    ui->dateEditInicioOferta->date()) {
+              QDate hoy = QDate::currentDate();
+              ui->dateEditInicioOferta->setDate(hoy);
+              ui->dateEditFinOferta->setDate(hoy.addDays(7));
+            }
+          });
+
   if (mapper) {
     mapper->setModel(nullptr);
     mapper->clearMapping();
@@ -346,7 +455,18 @@ void Articulos::refrescarBotones(int i) {
     } else {
       ui->textEditNotas->setPlainText(notasRaw);
     }
+
+    // Cargar datos específicos de tienda online (WooCommerce)
+    cargarDatosOnlineEnFormulario(
+        baseDatos::extraerDatosOnline(modeloTabla->record(filaActual)));
+
+    // Si la descripción web está vacía, rellenarla automáticamente conservando el formato HTML de Notas
+    if (ui->textEditDescripcionOnline->toPlainText().trimmed().isEmpty() &&
+        !ui->textEditNotas->toPlainText().trimmed().isEmpty()) {
+      ui->textEditDescripcionOnline->setHtml(ui->textEditNotas->toHtml());
+    }
   }
+  actualizarPrecioFinalOnline();
 
   // Buscar excepción de precio local para mostrarla en el formulario
   QSqlRecord registroConOverride = base.consulta_producto(
@@ -524,6 +644,129 @@ QStringList Articulos::recogerDatosFormulario() {
   return listaDatosFormulario;
 }
 
+DatosOnlineArticulo Articulos::recogerDatosOnlineFormulario() const {
+  DatosOnlineArticulo d;
+  d.disponibleOnline = ui->checkBoxDisponibleOnline->isChecked();
+  d.destacadoOnline = ui->checkBoxDestacadoOnline->isChecked();
+  d.permitirSinStock = ui->checkBoxPermitirSinStock->isChecked();
+  d.precioOnline = ui->doubleSpinBoxPrecioOnline->value();
+  d.descuentoOnline = ui->doubleSpinBoxDescuentoOnline->value();
+  d.pesoGramos = ui->spinBoxPesoGramos->value();
+  d.stockMinimoOnline = ui->spinBoxStockMinimoOnline->value();
+  d.soloRecogidaTienda = ui->checkBoxSoloRecogidaTienda->isChecked();
+  d.envioFrio = ui->checkBoxEnvioFrio->isChecked();
+  d.nombreOnline = ui->lineEditNombreOnline->text().trimmed();
+  const bool notasTieneTexto = !ui->textEditNotas->toPlainText().trimmed().isEmpty();
+  if (m_modoHtmlDescripcionOnline) {
+    // En modo código HTML el usuario edita etiquetas directamente en texto plano
+    const QString raw = ui->textEditDescripcionOnline->toPlainText().trimmed();
+    if (!raw.isEmpty()) {
+      d.descripcionOnline = raw;
+    } else if (notasTieneTexto) {
+      d.descripcionOnline = ui->textEditNotas->toHtml();
+    }
+  } else {
+    // En modo visual conservar el HTML generado por QTextEdit
+    if (!ui->textEditDescripcionOnline->toPlainText().trimmed().isEmpty()) {
+      d.descripcionOnline = ui->textEditDescripcionOnline->toHtml();
+    } else if (notasTieneTexto) {
+      d.descripcionOnline = ui->textEditNotas->toHtml();
+    }
+  }
+
+  // Solo guardar fechas de oferta si el usuario activó la programación
+  if (ui->checkBoxProgramarOferta->isChecked()) {
+    d.fechaInicioOferta =
+        ui->dateEditInicioOferta->date().toString("yyyy-MM-dd");
+    d.fechaFinOferta = ui->dateEditFinOferta->date().toString("yyyy-MM-dd");
+  }
+  return d;
+}
+
+void Articulos::cargarDatosOnlineEnFormulario(
+    const DatosOnlineArticulo &online) {
+  ui->checkBoxDisponibleOnline->setChecked(online.disponibleOnline);
+  ui->checkBoxDestacadoOnline->setChecked(online.destacadoOnline);
+  ui->checkBoxPermitirSinStock->setChecked(online.permitirSinStock);
+  ui->doubleSpinBoxPrecioOnline->setValue(online.precioOnline);
+  ui->doubleSpinBoxDescuentoOnline->setValue(online.descuentoOnline);
+  ui->spinBoxPesoGramos->setValue(online.pesoGramos);
+  ui->spinBoxStockMinimoOnline->setValue(online.stockMinimoOnline);
+  ui->checkBoxSoloRecogidaTienda->setChecked(online.soloRecogidaTienda);
+  ui->checkBoxEnvioFrio->setChecked(online.envioFrio);
+  ui->lineEditNombreOnline->setText(online.nombreOnline);
+
+  // Asegurar vuelta a vista visual al cargar o limpiar un artículo
+  if (m_modoHtmlDescripcionOnline) {
+    m_modoHtmlDescripcionOnline = false;
+    if (m_actHtmlDescOnline) {
+      QSignalBlocker blocker(m_actHtmlDescOnline);
+      m_actHtmlDescOnline->setChecked(false);
+    }
+    for (QAction *act : m_accionesFormatoDescOnline) {
+      if (act) act->setEnabled(true);
+    }
+  }
+
+  // Cargar HTML si empieza por etiqueta '<', o texto plano para retrocompatibilidad
+  if (online.descripcionOnline.trimmed().isEmpty()) {
+    ui->textEditDescripcionOnline->clear();
+  } else if (online.descripcionOnline.trimmed().startsWith('<')) {
+    ui->textEditDescripcionOnline->setHtml(online.descripcionOnline);
+  } else {
+    ui->textEditDescripcionOnline->setPlainText(online.descripcionOnline);
+  }
+
+  QDate inicio = QDate::fromString(online.fechaInicioOferta, "yyyy-MM-dd");
+  QDate fin = QDate::fromString(online.fechaFinOferta, "yyyy-MM-dd");
+  bool tieneOfertaProgramada = inicio.isValid() && fin.isValid();
+
+  ui->checkBoxProgramarOferta->setChecked(tieneOfertaProgramada);
+  ui->dateEditInicioOferta->setEnabled(tieneOfertaProgramada);
+  ui->dateEditFinOferta->setEnabled(tieneOfertaProgramada);
+  if (tieneOfertaProgramada) {
+    ui->dateEditInicioOferta->setDate(inicio);
+    ui->dateEditFinOferta->setDate(fin);
+  } else {
+    QDate hoy = QDate::currentDate();
+    ui->dateEditInicioOferta->setDate(hoy);
+    ui->dateEditFinOferta->setDate(hoy.addDays(7));
+  }
+  actualizarPrecioFinalOnline();
+}
+
+void Articulos::actualizarPrecioFinalOnline() {
+  double precioBase = ui->doubleSpinBoxPrecioOnline->value();
+  if (precioBase <= 0.0) {
+    // Aceptar coma o punto decimal en el PVP de tienda
+    QString pvpStr = ui->lineEditPvp->text().trimmed();
+    pvpStr.replace(',', '.');
+    precioBase = pvpStr.toDouble();
+  }
+  double descuento = ui->doubleSpinBoxDescuentoOnline->value();
+  double precioFinal = precioBase * (1.0 - (descuento / 100.0));
+  if (precioFinal < 0.0)
+    precioFinal = 0.0;
+
+  ui->labelPrecioFinalOnline->setText(
+      QString("%1 €").arg(precioFinal, 0, 'f', 2));
+}
+
+bool Articulos::validarFechasOfertaOnline() {
+  if (!ui->checkBoxProgramarOferta->isChecked())
+    return true;
+
+  if (ui->dateEditFinOferta->date() < ui->dateEditInicioOferta->date()) {
+    QMessageBox::warning(
+        this, tr("Fechas de oferta incorrectas"),
+        tr("La fecha de fin de la oferta no puede ser anterior a la fecha de inicio."));
+    ui->tabWidget->setCurrentWidget(ui->tabTiendaOnline);
+    ui->dateEditFinOferta->setFocus();
+    return false;
+  }
+  return true;
+}
+
 void Articulos::recargarTabla() {
   qDebug() << "Cargando artículos desde:" << conf->getConexionCommon();
 
@@ -531,14 +774,19 @@ void Articulos::recargarTabla() {
                          ? "IF(pt.pvp IS NOT NULL, pt.pvp, a.pvp)"
                          : "a.pvp";
 
+  // Mantener los índices 0..17 intactos para QDataWidgetMapper y añadir al final las columnas online
   QString sql =
       QString("SELECT a.cod, a.descripcion, %1 as pvp, a.iva, 0 as stock, "
               "a.min, a.max, "
               "0 as pendientes_pedido, 0 as encargados, a.ultima_venta, "
               "a.ultimo_pedido, "
               "a.familia, a.precio_compra, a.fabricante, a.foto, a.notas, "
-              "a.formato, "
-              "a.cantformato "
+              "a.formato, a.cantformato, "
+              "a.disponible_online, a.descuento_online, a.precio_online, "
+              "a.nombre_online, a.descripcion_online, a.peso_gramos, "
+              "a.stock_minimo_online, a.fecha_inicio_oferta, a.fecha_fin_oferta, "
+              "a.destacado_online, a.solo_recogida_tienda, a.envio_frio, "
+              "a.permitir_sin_stock "
               "FROM articulos a "
               "LEFT JOIN precios_tienda pt ON a.cod = pt.cod_articulo")
           .arg(pvpQuery);
@@ -1103,10 +1351,35 @@ void Articulos::borrarFormulario() {
   ui->comboBoxFormato->setCurrentIndex(0);
   ui->pushButtonCambiarCodigo->setEnabled(false);
   ui->textEditNotas->clear(); // Limpiar el editor de notas enriquecidas
+
+  // Restablecer campos de la pestaña Tienda Online
+  cargarDatosOnlineEnFormulario(DatosOnlineArticulo());
 }
 
 void Articulos::on_pushButtonAnterior_clicked() {
   borrarFormulario();
+  // Conexiones de la pestaña Tienda Online (WooCommerce)
+  connect(ui->doubleSpinBoxPrecioOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->doubleSpinBoxDescuentoOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
+          [this](const QString &) { actualizarPrecioFinalOnline(); });
+  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
+          [this](bool activo) {
+            ui->dateEditInicioOferta->setEnabled(activo);
+            ui->dateEditFinOferta->setEnabled(activo);
+            if (activo &&
+                ui->dateEditFinOferta->date() <
+                    ui->dateEditInicioOferta->date()) {
+              QDate hoy = QDate::currentDate();
+              ui->dateEditInicioOferta->setDate(hoy);
+              ui->dateEditFinOferta->setDate(hoy.addDays(7));
+            }
+          });
+
   if (mapper) {
     mapper->toPrevious();
     refrescarBotones(mapper->currentIndex());
@@ -1115,6 +1388,28 @@ void Articulos::on_pushButtonAnterior_clicked() {
 
 void Articulos::on_pushButtonSiguiente_clicked() {
   borrarFormulario();
+  // Conexiones de la pestaña Tienda Online (WooCommerce)
+  connect(ui->doubleSpinBoxPrecioOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->doubleSpinBoxDescuentoOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
+          [this](const QString &) { actualizarPrecioFinalOnline(); });
+  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
+          [this](bool activo) {
+            ui->dateEditInicioOferta->setEnabled(activo);
+            ui->dateEditFinOferta->setEnabled(activo);
+            if (activo &&
+                ui->dateEditFinOferta->date() <
+                    ui->dateEditInicioOferta->date()) {
+              QDate hoy = QDate::currentDate();
+              ui->dateEditInicioOferta->setDate(hoy);
+              ui->dateEditFinOferta->setDate(hoy.addDays(7));
+            }
+          });
+
   if (mapper) {
     mapper->toNext();
     refrescarBotones(mapper->currentIndex());
@@ -1130,7 +1425,13 @@ void Articulos::on_pushButtonModificar_clicked() {
     return;
   }
 
+  // Validar fechas de oferta online si están activadas
+  if (!validarFechasOfertaOnline()) {
+    return;
+  }
+
   QStringList datos = recogerDatosFormulario();
+  DatosOnlineArticulo datosOnline = recogerDatosOnlineFormulario();
   QString cod = ui->lineEditCod->text().trimmed();
   int idx = mapper ? mapper->currentIndex() : 0;
 
@@ -1169,11 +1470,13 @@ void Articulos::on_pushButtonModificar_clicked() {
         datos.replace(2, queryOri.value(0).toString());
       }
       ok = base.modificarArticulo(
-          QSqlDatabase::database(conf->getConexionLocal()), datos, cod);
+          QSqlDatabase::database(conf->getConexionLocal()), datos, cod,
+          &datosOnline);
     } else {
       // Guardar todo de forma global
       ok = base.modificarArticulo(
-          QSqlDatabase::database(conf->getConexionLocal()), datos, cod);
+          QSqlDatabase::database(conf->getConexionLocal()), datos, cod,
+          &datosOnline);
 
       // Limpiar excepción local si existiera
       QSqlQuery qDel(QSqlDatabase::database(conf->getConexionLocal()));
@@ -1190,7 +1493,29 @@ void Articulos::on_pushButtonModificar_clicked() {
                             "No se pudieron guardar los cambios.");
     }
     recargarTabla();
-    if (mapper) {
+    // Conexiones de la pestaña Tienda Online (WooCommerce)
+  connect(ui->doubleSpinBoxPrecioOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->doubleSpinBoxDescuentoOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
+          [this](const QString &) { actualizarPrecioFinalOnline(); });
+  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
+          [this](bool activo) {
+            ui->dateEditInicioOferta->setEnabled(activo);
+            ui->dateEditFinOferta->setEnabled(activo);
+            if (activo &&
+                ui->dateEditFinOferta->date() <
+                    ui->dateEditInicioOferta->date()) {
+              QDate hoy = QDate::currentDate();
+              ui->dateEditInicioOferta->setDate(hoy);
+              ui->dateEditFinOferta->setDate(hoy.addDays(7));
+            }
+          });
+
+  if (mapper) {
       mapper->setCurrentIndex(idx);
       refrescarBotones(mapper->currentIndex());
     }
@@ -1229,7 +1554,29 @@ void Articulos::on_pushButtonBorrar_clicked() {
       QMessageBox::critical(this, "Error", "No se pudo eliminar el artículo.");
     }
     recargarTabla();
-    if (mapper) {
+    // Conexiones de la pestaña Tienda Online (WooCommerce)
+  connect(ui->doubleSpinBoxPrecioOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->doubleSpinBoxDescuentoOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
+          [this](const QString &) { actualizarPrecioFinalOnline(); });
+  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
+          [this](bool activo) {
+            ui->dateEditInicioOferta->setEnabled(activo);
+            ui->dateEditFinOferta->setEnabled(activo);
+            if (activo &&
+                ui->dateEditFinOferta->date() <
+                    ui->dateEditInicioOferta->date()) {
+              QDate hoy = QDate::currentDate();
+              ui->dateEditInicioOferta->setDate(hoy);
+              ui->dateEditFinOferta->setDate(hoy.addDays(7));
+            }
+          });
+
+  if (mapper) {
       mapper->setCurrentIndex(qMax(0, i - 1));
       refrescarBotones(mapper->currentIndex());
     }
@@ -1333,6 +1680,28 @@ void Articulos::on_pushButtonPonerFoto_clicked() {
                              conf->getConexionLocal());
   recargarTabla();
 
+  // Conexiones de la pestaña Tienda Online (WooCommerce)
+  connect(ui->doubleSpinBoxPrecioOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->doubleSpinBoxDescuentoOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
+          [this](const QString &) { actualizarPrecioFinalOnline(); });
+  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
+          [this](bool activo) {
+            ui->dateEditInicioOferta->setEnabled(activo);
+            ui->dateEditFinOferta->setEnabled(activo);
+            if (activo &&
+                ui->dateEditFinOferta->date() <
+                    ui->dateEditInicioOferta->date()) {
+              QDate hoy = QDate::currentDate();
+              ui->dateEditInicioOferta->setDate(hoy);
+              ui->dateEditFinOferta->setDate(hoy.addDays(7));
+            }
+          });
+
   if (mapper) {
     mapper->setCurrentIndex(curr);
     refrescarBotones(mapper->currentIndex());
@@ -1369,7 +1738,29 @@ void Articulos::on_pushButtonBuscarFotoInternet_clicked() {
                                  conf->getConexionLocal());
       ui->lineEditFoto->setText(relativeFile);
       recargarTabla();
-      if (mapper) {
+      // Conexiones de la pestaña Tienda Online (WooCommerce)
+  connect(ui->doubleSpinBoxPrecioOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->doubleSpinBoxDescuentoOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
+          [this](const QString &) { actualizarPrecioFinalOnline(); });
+  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
+          [this](bool activo) {
+            ui->dateEditInicioOferta->setEnabled(activo);
+            ui->dateEditFinOferta->setEnabled(activo);
+            if (activo &&
+                ui->dateEditFinOferta->date() <
+                    ui->dateEditInicioOferta->date()) {
+              QDate hoy = QDate::currentDate();
+              ui->dateEditInicioOferta->setDate(hoy);
+              ui->dateEditFinOferta->setDate(hoy.addDays(7));
+            }
+          });
+
+  if (mapper) {
         mapper->setCurrentIndex(curr);
         refrescarBotones(mapper->currentIndex());
       }
@@ -1386,6 +1777,28 @@ void Articulos::on_pushButtonBorrarFoto_clicked() {
   limpiarFotoObsoletaEnDisco(base.devolverDirectorio("imagenes"), fotoAnterior,
                              "", conf->getConexionLocal());
   recargarTabla();
+  // Conexiones de la pestaña Tienda Online (WooCommerce)
+  connect(ui->doubleSpinBoxPrecioOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->doubleSpinBoxDescuentoOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
+          [this](const QString &) { actualizarPrecioFinalOnline(); });
+  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
+          [this](bool activo) {
+            ui->dateEditInicioOferta->setEnabled(activo);
+            ui->dateEditFinOferta->setEnabled(activo);
+            if (activo &&
+                ui->dateEditFinOferta->date() <
+                    ui->dateEditInicioOferta->date()) {
+              QDate hoy = QDate::currentDate();
+              ui->dateEditInicioOferta->setDate(hoy);
+              ui->dateEditFinOferta->setDate(hoy.addDays(7));
+            }
+          });
+
   if (mapper) {
     mapper->setCurrentIndex(curr);
     refrescarBotones(mapper->currentIndex());
@@ -1493,7 +1906,29 @@ void Articulos::on_pushButtonFotosLote_clicked() {
   dlg.exec();
   recargarTabla();
   if (curr >= 0 && modeloTabla && curr < modeloTabla->rowCount()) {
-    if (mapper) {
+    // Conexiones de la pestaña Tienda Online (WooCommerce)
+  connect(ui->doubleSpinBoxPrecioOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->doubleSpinBoxDescuentoOnline,
+          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+          [this](double) { actualizarPrecioFinalOnline(); });
+  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
+          [this](const QString &) { actualizarPrecioFinalOnline(); });
+  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
+          [this](bool activo) {
+            ui->dateEditInicioOferta->setEnabled(activo);
+            ui->dateEditFinOferta->setEnabled(activo);
+            if (activo &&
+                ui->dateEditFinOferta->date() <
+                    ui->dateEditInicioOferta->date()) {
+              QDate hoy = QDate::currentDate();
+              ui->dateEditInicioOferta->setDate(hoy);
+              ui->dateEditFinOferta->setDate(hoy.addDays(7));
+            }
+          });
+
+  if (mapper) {
       mapper->setCurrentIndex(curr);
       refrescarBotones(mapper->currentIndex());
     }
@@ -1561,8 +1996,9 @@ void Articulos::on_lineEditCod_returnPressed() {
       msgNube.setButtonText(QMessageBox::Ok, "Importar");
       msgNube.setButtonText(QMessageBox::Cancel, "Cancelar");
       if (msgNube.exec() == QMessageBox::Ok) {
+        DatosOnlineArticulo online = baseDatos::extraerDatosOnline(registroNube);
         base.insertarArticulo(QSqlDatabase::database(conf->getConexionLocal()),
-                              datos);
+                              datos, &online);
         recargarTabla();
         emit on_lineEditCod_returnPressed();
         return;
@@ -1607,8 +2043,9 @@ void Articulos::on_lineEditCod_returnPressed() {
       msgRemota.setButtonText(QMessageBox::Ok, "Importar");
       msgRemota.setButtonText(QMessageBox::Cancel, "Cancelar");
       if (msgRemota.exec() == QMessageBox::Ok) {
+        DatosOnlineArticulo online = baseDatos::extraerDatosOnline(registroRemoto);
         base.insertarArticulo(QSqlDatabase::database(conf->getConexionLocal()),
-                              datos);
+                              datos, &online);
         recargarTabla();
         emit on_lineEditCod_returnPressed();
         return;
@@ -1780,9 +2217,15 @@ void Articulos::on_pushButtonNuevo_clicked() {
     return;
   }
 
+  // Validar fechas de oferta online si están activadas
+  if (!validarFechasOfertaOnline()) {
+    return;
+  }
+
   QStringList datos = recogerDatosFormulario();
+  DatosOnlineArticulo datosOnline = recogerDatosOnlineFormulario();
   if (base.insertarArticulo(QSqlDatabase::database(conf->getConexionLocal()),
-                            datos)) {
+                            datos, &datosOnline)) {
     QMessageBox::information(this, "Éxito", "Artículo creado correctamente.");
   } else {
     QMessageBox::critical(

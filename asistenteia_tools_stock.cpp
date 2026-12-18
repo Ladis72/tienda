@@ -244,14 +244,10 @@ QJsonObject AsistenteIA::toolConsultarStock(const QJsonObject &args) {
       QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen()) {
     QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
 
-    QString whereClauseNube = "WHERE 1=1 ";
-    if (idTiendaFiltro > 0) {
-      whereClauseNube += QString("AND s.id_tienda = %1 ").arg(idTiendaFiltro);
-    }
-
+    QString whereClauseCatalogo = "WHERE 1=1 ";
     for (int i = 0; i < palabras.size(); ++i) {
       int tokenIdx = i + 1;
-      whereClauseNube +=
+      whereClauseCatalogo +=
           QString("AND (a.descripcion LIKE :tok%1 OR a.cod = :tok_exact%1 OR "
                   "b.nombre LIKE :tok%1 OR f.descripcion LIKE :tok%1 OR "
                   "a.notas LIKE :tok%1) ")
@@ -259,25 +255,25 @@ QJsonObject AsistenteIA::toolConsultarStock(const QJsonObject &args) {
     }
 
     if (!familiaFiltro.isEmpty()) {
-      whereClauseNube += "AND f.descripcion LIKE :fam ";
+      whereClauseCatalogo += "AND f.descripcion LIKE :fam ";
     }
     if (!fabricanteFiltro.isEmpty()) {
-      whereClauseNube += "AND (b.nombre LIKE :fab OR a.descripcion LIKE :fab) ";
+      whereClauseCatalogo +=
+          "AND (b.nombre LIKE :fab OR a.descripcion LIKE :fab) ";
     }
     if (!proveedorFiltro.isEmpty()) {
-      whereClauseNube += "AND a.cod IN (SELECT lp.cod FROM lineaspedido_nube "
-                         "lp JOIN proveedores prov ON lp.idProveedor = "
-                         "prov.idProveedor WHERE prov.nombre LIKE :prov) ";
+      whereClauseCatalogo +=
+          "AND a.cod IN (SELECT lp.cod FROM lineaspedido_nube "
+          "lp JOIN proveedores prov ON lp.idProveedor = "
+          "prov.idProveedor WHERE prov.nombre LIKE :prov) ";
     }
 
-    // Conteo total real de artículos coincidentes en catálogo
+    // Conteo total real de artículos coincidentes en el catálogo
     QString sqlCountNube = "SELECT COUNT(DISTINCT a.cod) "
-                           "FROM stock_tiendas_nube s "
-                           "JOIN articulos a ON s.cod = a.cod "
-                           "LEFT JOIN tiendas t ON s.id_tienda = t.id "
+                           "FROM articulos a "
                            "LEFT JOIN fabricantes b ON a.fabricante = b.id "
                            "LEFT JOIN familias f ON a.familia = f.id " +
-                           whereClauseNube;
+                           whereClauseCatalogo;
     QSqlQuery qCountNube(dbNube);
     qCountNube.prepare(sqlCountNube);
     for (int i = 0; i < palabras.size(); ++i) {
@@ -296,38 +292,56 @@ QJsonObject AsistenteIA::toolConsultarStock(const QJsonObject &args) {
       totalCoincidencias = qCountNube.value(0).toInt();
     }
 
-    // stock_tiendas_nube almacena una fila por cada lote/tienda, por lo que
-    // debemos agregar con SUM(s.cantidad) y GROUP BY para obtener el stock
-    // total.
-    QString sql = "SELECT s.id_tienda, COALESCE(t.nombre, CONCAT('Tienda ', "
-                  "s.id_tienda)) as nombre_tienda, "
-                  "a.cod, a.descripcion, a.pvp, a.precio_compra, "
-                  "COALESCE(SUM(s.cantidad), 0) as stock, "
-                  "0 as stock_min, 0 as stock_max, a.notas, "
-                  "COALESCE(b.nombre, '') as fabricante, "
-                  "COALESCE(f.descripcion, '') as familia "
-                  "FROM stock_tiendas_nube s "
-                  "JOIN articulos a ON s.cod = a.cod "
-                  "LEFT JOIN tiendas t ON s.id_tienda = t.id "
-                  "LEFT JOIN fabricantes b ON a.fabricante = b.id "
-                  "LEFT JOIN familias f ON a.familia = f.id " +
-                  whereClauseNube +
-                  "GROUP BY s.id_tienda, t.nombre, a.cod, a.descripcion, "
-                  "a.pvp, a.precio_compra, a.notas, "
-                  "b.nombre, f.descripcion ";
+    // Helper para construir la consulta agregada por artículo en nube:
+    // suma stock_tiendas_nube por tienda antes de agrupar por artículo para
+    // devolver stock_total real y desglose por tienda sin que LIMIT corte tiendas.
+    auto construirSqlStockNube = [&](const QString &whereCat) -> QString {
+      const QString filtroTiendaSub =
+          (idTiendaFiltro > 0)
+              ? QString("WHERE s.id_tienda = %1 ").arg(idTiendaFiltro)
+              : QString();
+      QString sSql =
+          "SELECT a.cod, a.descripcion, a.pvp, a.precio_compra, "
+          "COALESCE(SUM(st.stock_tienda), 0) AS stock_total, "
+          "COALESCE(GROUP_CONCAT("
+          "  CONCAT(st.nombre_tienda, ': ', "
+          "    IF(st.stock_tienda = FLOOR(st.stock_tienda), "
+          "       CAST(CAST(st.stock_tienda AS SIGNED) AS CHAR), "
+          "       CAST(ROUND(st.stock_tienda, 2) AS CHAR))) "
+          "  ORDER BY st.id_tienda SEPARATOR ', '), 'Sin stock') AS stock_por_tienda, "
+          "0 AS stock_min, 0 AS stock_max, a.notas, "
+          "COALESCE(b.nombre, '') AS fabricante, "
+          "COALESCE(f.descripcion, '') AS familia "
+          "FROM articulos a "
+          "LEFT JOIN fabricantes b ON a.fabricante = b.id "
+          "LEFT JOIN familias f ON a.familia = f.id "
+          "LEFT JOIN ("
+          "  SELECT s.cod, s.id_tienda, "
+          "         COALESCE(t.nombre, CONCAT('Tienda ', s.id_tienda)) AS nombre_tienda, "
+          "         SUM(s.cantidad) AS stock_tienda "
+          "  FROM stock_tiendas_nube s "
+          "  LEFT JOIN tiendas t ON s.id_tienda = t.id " +
+          filtroTiendaSub +
+          "  GROUP BY s.cod, s.id_tienda, t.nombre"
+          ") st ON st.cod = a.cod " +
+          whereCat +
+          "GROUP BY a.cod, a.descripcion, a.pvp, a.precio_compra, a.notas, "
+          "b.nombre, f.descripcion ";
 
-    if (orden.contains("precio_desc") || orden.contains("caro")) {
-      sql += "ORDER BY a.pvp DESC, stock DESC ";
-    } else if (orden.contains("precio_asc") || orden.contains("barato")) {
-      sql += "ORDER BY a.pvp ASC, stock DESC ";
-    } else if (orden.contains("stock_desc")) {
-      sql += "ORDER BY stock DESC ";
-    } else if (orden.contains("stock_asc")) {
-      sql += "ORDER BY stock ASC ";
-    } else {
-      sql += "ORDER BY s.id_tienda ASC, stock DESC ";
-    }
-    sql += QString("LIMIT %1").arg(limite);
+      if (orden.contains("precio_desc") || orden.contains("caro")) {
+        sSql += "ORDER BY a.pvp DESC, stock_total DESC ";
+      } else if (orden.contains("precio_asc") || orden.contains("barato")) {
+        sSql += "ORDER BY a.pvp ASC, stock_total DESC ";
+      } else if (orden.contains("stock_asc")) {
+        sSql += "ORDER BY stock_total ASC, a.descripcion ASC ";
+      } else {
+        sSql += "ORDER BY stock_total DESC, a.descripcion ASC ";
+      }
+      sSql += QString("LIMIT %1").arg(limite);
+      return sSql;
+    };
+
+    const QString sql = construirSqlStockNube(whereClauseCatalogo);
 
     QSqlQuery q(dbNube);
     q.prepare(sql);
@@ -349,7 +363,8 @@ QJsonObject AsistenteIA::toolConsultarStock(const QJsonObject &args) {
     if (q.exec()) {
       while (q.next()) {
         QJsonObject art;
-        art["tienda"] = q.value("nombre_tienda").toString();
+        art["tienda"] =
+            (idTiendaFiltro > 0) ? tiendaFiltro : QString("Todas las tiendas");
         art["codigo"] = q.value("cod").toString();
         art["nombre"] = q.value("descripcion").toString();
         art["pvp"] = QString::number(q.value("pvp").toDouble(), 'f', 2) + " €";
@@ -361,7 +376,10 @@ QJsonObject AsistenteIA::toolConsultarStock(const QJsonObject &args) {
               " €";
         }
 
-        art["stock_actual"] = q.value("stock").toDouble();
+        const double stockTotal = q.value("stock_total").toDouble();
+        art["stock_total"] = stockTotal;
+        art["stock_actual"] = stockTotal;
+        art["stock_por_tienda"] = q.value("stock_por_tienda").toString();
         art["stock_minimo"] = q.value("stock_min").toDouble();
         art["stock_maximo"] = q.value("stock_max").toDouble();
         art["notas"] = limpiarTextoHtml(q.value("notas").toString());
@@ -501,7 +519,9 @@ QJsonObject AsistenteIA::toolConsultarStock(const QJsonObject &args) {
                 " €";
           }
 
-          art["stock_actual"] = q.value("stock_real").toDouble();
+          const double stockLocal = q.value("stock_real").toDouble();
+          art["stock_total"] = stockLocal;
+          art["stock_actual"] = stockLocal;
           art["stock_minimo"] = q.value("min").toDouble();
           art["stock_maximo"] = q.value("max").toDouble();
           art["notas"] = limpiarTextoHtml(q.value("notas").toString());
@@ -527,9 +547,11 @@ QJsonObject AsistenteIA::toolConsultarStock(const QJsonObject &args) {
         (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
          QSqlDatabase::database(SyncManager::CONEXION_NUBE).isOpen())) {
       QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+      const QString filtroTiendaNotasSub =
+          (idTiendaFiltro > 0)
+              ? QString("WHERE s.id_tienda = %1 ").arg(idTiendaFiltro)
+              : QString();
       QString whereNotasNube = "WHERE 1=1 ";
-      if (idTiendaFiltro > 0)
-        whereNotasNube += QString("AND s.id_tienda = %1 ").arg(idTiendaFiltro);
       for (int i = 0; i < palabras.size(); ++i) {
         whereNotasNube += QString("AND a.notas LIKE :tok_n%1 ").arg(i + 1);
       }
@@ -539,29 +561,40 @@ QJsonObject AsistenteIA::toolConsultarStock(const QJsonObject &args) {
         whereNotasNube +=
             "AND (b.nombre LIKE :fab OR a.descripcion LIKE :fab) ";
 
-      // Agregamos los lotes por tienda y artículo igual que en la consulta
-      // principal
+      // Agregamos por artículo igual que en la consulta principal de nube
       QString sqlNotasNube =
-          "SELECT s.id_tienda, COALESCE(t.nombre, 'Tienda') as nombre_tienda, "
-          "a.cod, a.descripcion, a.pvp, a.precio_compra, "
-          "COALESCE(SUM(s.cantidad), 0) as stock, 0 as stock_min, "
-          "0 as stock_max, a.notas, COALESCE(f.descripcion, '') as "
-          "familia, "
-          "COALESCE(b.nombre, '') as fabricante "
-          "FROM stock_tiendas_nube s "
-          "JOIN articulos a ON s.cod = a.cod "
-          "LEFT JOIN tiendas t ON s.id_tienda = t.id "
+          "SELECT a.cod, a.descripcion, a.pvp, a.precio_compra, "
+          "COALESCE(SUM(st.stock_tienda), 0) AS stock_total, "
+          "COALESCE(GROUP_CONCAT("
+          "  CONCAT(st.nombre_tienda, ': ', "
+          "    IF(st.stock_tienda = FLOOR(st.stock_tienda), "
+          "       CAST(CAST(st.stock_tienda AS SIGNED) AS CHAR), "
+          "       CAST(ROUND(st.stock_tienda, 2) AS CHAR))) "
+          "  ORDER BY st.id_tienda SEPARATOR ', '), 'Sin stock') AS stock_por_tienda, "
+          "0 AS stock_min, 0 AS stock_max, a.notas, "
+          "COALESCE(f.descripcion, '') AS familia, "
+          "COALESCE(b.nombre, '') AS fabricante "
+          "FROM articulos a "
           "LEFT JOIN fabricantes b ON a.fabricante = b.id "
-          "LEFT JOIN familias f ON a.familia = f.id " +
+          "LEFT JOIN familias f ON a.familia = f.id "
+          "LEFT JOIN ("
+          "  SELECT s.cod, s.id_tienda, "
+          "         COALESCE(t.nombre, CONCAT('Tienda ', s.id_tienda)) AS nombre_tienda, "
+          "         SUM(s.cantidad) AS stock_tienda "
+          "  FROM stock_tiendas_nube s "
+          "  LEFT JOIN tiendas t ON s.id_tienda = t.id " +
+          filtroTiendaNotasSub +
+          "  GROUP BY s.cod, s.id_tienda, t.nombre"
+          ") st ON st.cod = a.cod " +
           whereNotasNube +
-          "GROUP BY s.id_tienda, t.nombre, a.cod, a.descripcion, a.pvp, "
-          "a.precio_compra, a.notas, f.descripcion, b.nombre ";
+          "GROUP BY a.cod, a.descripcion, a.pvp, a.precio_compra, a.notas, "
+          "f.descripcion, b.nombre ";
       if (orden.contains("precio_desc"))
-        sqlNotasNube += "ORDER BY a.pvp DESC ";
+        sqlNotasNube += "ORDER BY a.pvp DESC, stock_total DESC ";
       else if (orden.contains("precio_asc"))
-        sqlNotasNube += "ORDER BY a.pvp ASC ";
+        sqlNotasNube += "ORDER BY a.pvp ASC, stock_total DESC ";
       else
-        sqlNotasNube += "ORDER BY stock DESC, a.descripcion ASC ";
+        sqlNotasNube += "ORDER BY stock_total DESC, a.descripcion ASC ";
       sqlNotasNube += QString("LIMIT %1").arg(limite);
 
       QSqlQuery qNN(dbNube);
@@ -577,7 +610,8 @@ QJsonObject AsistenteIA::toolConsultarStock(const QJsonObject &args) {
       if (qNN.exec()) {
         while (qNN.next()) {
           QJsonObject art;
-          art["tienda"] = qNN.value("nombre_tienda").toString();
+          art["tienda"] = (idTiendaFiltro > 0) ? tiendaFiltro
+                                               : QString("Todas las tiendas");
           art["codigo"] = qNN.value("cod").toString();
           art["nombre"] = qNN.value("descripcion").toString();
           art["pvp"] =
@@ -588,7 +622,10 @@ QJsonObject AsistenteIA::toolConsultarStock(const QJsonObject &args) {
                 QString::number(qNN.value("precio_compra").toDouble(), 'f', 2) +
                 " €";
           }
-          art["stock_actual"] = qNN.value("stock").toDouble();
+          const double stockTotal = qNN.value("stock_total").toDouble();
+          art["stock_total"] = stockTotal;
+          art["stock_actual"] = stockTotal;
+          art["stock_por_tienda"] = qNN.value("stock_por_tienda").toString();
           art["stock_minimo"] = qNN.value("stock_min").toDouble();
           art["stock_maximo"] = qNN.value("stock_max").toDouble();
           art["notas"] = limpiarTextoHtml(qNN.value("notas").toString());
@@ -668,7 +705,9 @@ QJsonObject AsistenteIA::toolConsultarStock(const QJsonObject &args) {
                                   2) +
                   " €";
             }
-            art["stock_actual"] = qNL.value("stock_real").toDouble();
+            const double stockLocal = qNL.value("stock_real").toDouble();
+            art["stock_total"] = stockLocal;
+            art["stock_actual"] = stockLocal;
             art["stock_minimo"] = qNL.value("min").toDouble();
             art["stock_maximo"] = qNL.value("max").toDouble();
             art["notas"] = limpiarTextoHtml(qNL.value("notas").toString());
@@ -882,7 +921,9 @@ QJsonObject AsistenteIA::toolArticulosBajoMinimo(const QJsonObject &args) {
           art["nombre"] = q.value("descripcion").toString();
           art["pvp"] =
               QString::number(q.value("pvp").toDouble(), 'f', 2) + " €";
-          art["stock_actual"] = q.value("stock_real").toDouble();
+          const double stockLocal = q.value("stock_real").toDouble();
+          art["stock_total"] = stockLocal;
+          art["stock_actual"] = stockLocal;
           art["stock_minimo"] = q.value("min").toDouble();
           articulosArray.append(art);
         }

@@ -1037,10 +1037,300 @@ QPushButton#pushButtonFotosLote:pressed {
          </property>
         </widget>
        </item>
-      </layout>
+       </layout>
+      </widget>
+      <widget class="QWidget" name="tabTiendaOnline">
+       <attribute name="title">
+        <string>Tienda Online</string>
+       </attribute>
+       <layout class="QGridLayout" name="gridLayoutTiendaOnline">
+        <property name="spacing">
+         <number>10</number>
+        </property>
+        <item row="0" column="0">
+         <widget class="QGroupBox" name="groupBoxOnlineEstado">
+          <property name="title">
+           <string>Estado y disponibilidad en WooCommerce</string>
+          </property>
+          <layout class="QVBoxLayout" name="verticalLayoutOnlineEstado">
+           <item>
+            <widget class="QCheckBox" name="checkBoxDisponibleOnline">
+             <property name="text">
+              <string>Disponible en tienda online</string>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <widget class="QCheckBox" name="checkBoxDestacadoOnline">
+             <property name="text">
+              <string>Producto destacado / novedad</string>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <widget class="QCheckBox" name="checkBoxPermitirSinStock">
+             <property name="text">
+              <string>Permitir venta sin stock (bajo encargo)</string>
+             </property>
+            </widget>
+           </item>
+          </layout>
+         </widget>
+        </item>
+        <item row="0" column="1" rowspan="2">
+         <widget class="QGroupBox" name="groupBoxOnlinePrecios">
+          <property name="title">
+           <string>Precios y ofertas online</string>
+          </property>
+          <layout class="QFormLayout" name="formLayoutOnlinePrecios">
+           <item row="0" column="0">
+            <widget class="QLabel" name="labelPrecioOnlineTitulo">
+             <property name="text">
+              <string>Precio web específico:</string>
+             </property>
+            </widget>
+           </item>
+           <item row="0" column="1">
+            <widget class="QDoubleSpinBox" name="doubleSpinBoxPrecioOnline">
+             <property name="toolTip">
+              <string>Dejar a 0 para utilizar el PVP habitual de la tienda</string>
+             </property>
+             <property name="specialValueText">
+              <string>Usar PVP tienda</string>
+             </property>
+             <property name="suffix">
+              <string> €</string>
+             </property>
+             <property name="decimals">
+              <number>2</number>
+             </property>
+             <property name="minimum">
+              <double>0.000000000000000</double>
+             </property>
+             <property name="maximum">
+              <double>99999.990000000005239</double>
+             </property>
+            </widget>
+           </item>
+           <item row="1" column="0">
+            <widget class="QLabel" name="labelDescuentoOnlineTitulo">
+             <property name="text">
+              <string>Descuento online:</string>
+             </property>
+            </widget>
+           </item>
+           <item row="1" column="1">
+            <widget class="QDoubleSpinBox" name="doubleSpinBoxDescuentoOnline">
+             <property name="suffix">
+              <string> %</string>
+             </property>
+             <property name="decimals">
+              <number>2</number>
+             </property>
+             <property name="minimum">
+              <double>0.000000000000000</double>
+             </property>
+             <property name="maximum">
+              <double>100.000000000000000</double>
+             </property>
+            </widget>
+           </item>
+           <item row="2" column="0">
+            <widget class="QLabel" name="labelPrecioFinalOnlineTitulo">
+             <property name="text">
+              <string>Precio final online:</string>
+             </property>
+            </widget>
+           </item>
+           <item row="2" column="1">
+            <widget class="QLabel" name="labelPrecioFinalOnline">
+             <property name="font">
+              <font>
+               <pointsize>11</pointsize>
+               <bold>true</bold>
+              </font>
+             </property>
+             <property name="styleSheet">
+              <string notr="true">color: #bf360c;</string>
+             </property>
+             <property name="text">
+              <string>0.00 €</string>
+             </property>
+            </widget>
+           </item>
+           <item row="3" column="0" colspan="2">
+            <widget class="QCheckBox" name="checkBoxProgramarOferta">
+             <property name="text">
+              <string>Programar fechas de oferta</string>
+             </property>
+            </widget>
+           </item>
+           <item row="4" column="0">
+            <widget class="QLabel" name="labelInicioOferta">
+             <property name="text">
+              <string>Inicio oferta:</string>
+             </property>
+            </widget>
+           </item>
+           <item row="4" column="1">
+            <widget class="QDateEdit" name="dateEditInicioOferta">
+             <property name="enabled">
+              <bool>false</bool>
+             </property>
+             <property name="displayFormat">
+              <string>yyyy-MM-dd</string>
+             </property>
+             <property name="calendarPopup">
+              <bool>true</bool>
+             </property>
+            </widget>
+           </item>
+           <item row="5" column="0">
+            <widget class="QLabel" name="labelFinOferta">
+             <property name="text">
+              <string>Fin oferta:</string>
+             </property>
+            </widget>
+           </item>
+           <item row="5" column="1">
+            <widget class="QDateEdit" name="dateEditFinOferta">
+             <property name="enabled">
+              <bool>false</bool>
+             </property>
+             <property name="displayFormat">
+              <string>yyyy-MM-dd</string>
+             </property>
+             <property name="calendarPopup">
+              <bool>true</bool>
+             </property>
+            </widget>
+           </item>
+          </layout>
+         </widget>
+        </item>
+        <item row="1" column="0">
+         <widget class="QGroupBox" name="groupBoxOnlineLogistica">
+          <property name="title">
+           <string>Logística y stock online</string>
+          </property>
+          <layout class="QFormLayout" name="formLayoutOnlineLogistica">
+           <item row="0" column="0">
+            <widget class="QLabel" name="labelPesoGramos">
+             <property name="text">
+              <string>Peso:</string>
+             </property>
+            </widget>
+           </item>
+           <item row="0" column="1">
+            <widget class="QSpinBox" name="spinBoxPesoGramos">
+             <property name="suffix">
+              <string> g</string>
+             </property>
+             <property name="minimum">
+              <number>0</number>
+             </property>
+             <property name="maximum">
+              <number>1000000</number>
+             </property>
+            </widget>
+           </item>
+           <item row="1" column="0">
+            <widget class="QLabel" name="labelStockMinimoOnline">
+             <property name="text">
+              <string>Stock mínimo / reserva:</string>
+             </property>
+            </widget>
+           </item>
+           <item row="1" column="1">
+            <widget class="QSpinBox" name="spinBoxStockMinimoOnline">
+             <property name="toolTip">
+              <string>Unidades reservadas para venta en tienda física. Cuando el stock total sea igual o inferior a este valor, el producto aparecerá como agotado en la tienda online.</string>
+             </property>
+             <property name="suffix">
+              <string> uds.</string>
+             </property>
+             <property name="minimum">
+              <number>0</number>
+             </property>
+             <property name="maximum">
+              <number>99999</number>
+             </property>
+            </widget>
+           </item>
+           <item row="2" column="0" colspan="2">
+            <widget class="QCheckBox" name="checkBoxSoloRecogidaTienda">
+             <property name="text">
+              <string>Solo recogida en tienda</string>
+             </property>
+            </widget>
+           </item>
+           <item row="3" column="0" colspan="2">
+            <widget class="QCheckBox" name="checkBoxEnvioFrio">
+             <property name="text">
+              <string>Requiere envío en frío / refrigerado</string>
+             </property>
+            </widget>
+           </item>
+          </layout>
+         </widget>
+        </item>
+        <item row="2" column="0" colspan="2">
+         <widget class="QGroupBox" name="groupBoxOnlineContenido">
+          <property name="title">
+           <string>Contenido web</string>
+          </property>
+          <layout class="QFormLayout" name="formLayoutOnlineContenido">
+           <item row="0" column="0">
+            <widget class="QLabel" name="labelNombreOnline">
+             <property name="text">
+              <string>Nombre comercial web:</string>
+             </property>
+            </widget>
+           </item>
+           <item row="0" column="1">
+            <widget class="QLineEdit" name="lineEditNombreOnline">
+             <property name="maxLength">
+              <number>255</number>
+             </property>
+             <property name="placeholderText">
+              <string>Si se deja vacío se usará la descripción del TPV</string>
+             </property>
+            </widget>
+           </item>
+           <item row="1" column="0">
+            <widget class="QLabel" name="labelDescripcionOnline">
+             <property name="text">
+              <string>Descripción web:</string>
+             </property>
+            </widget>
+           </item>
+           <item row="1" column="1">
+            <layout class="QVBoxLayout" name="verticalLayoutDescripcionOnline">
+             <property name="spacing">
+              <number>4</number>
+             </property>
+             <item>
+              <layout class="QHBoxLayout" name="horizontalLayoutCabeceraDescOnline"/>
+             </item>
+             <item>
+              <widget class="QTextEdit" name="textEditDescripcionOnline">
+               <property name="acceptRichText">
+                <bool>true</bool>
+               </property>
+               <property name="placeholderText">
+                <string>Si se deja vacío se copiará automáticamente el campo Notas</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </item>
+          </layout>
+         </widget>
+        </item>
+       </layout>
+      </widget>
      </widget>
-    </widget>
-   </item>
+    </item>
    <item>
     <layout class="QHBoxLayout" name="horizontalLayout">
      <item>
@@ -1197,6 +1487,20 @@ QPushButton#pushButtonFotosLote:pressed {
   <tabstop>pushButtonCambiarProveedor</tabstop>
   <tabstop>pushButtonAnadirAPedido</tabstop>
   <tabstop>pushButtonAnadirASalidas</tabstop>
+  <tabstop>checkBoxDisponibleOnline</tabstop>
+  <tabstop>checkBoxDestacadoOnline</tabstop>
+  <tabstop>checkBoxPermitirSinStock</tabstop>
+  <tabstop>doubleSpinBoxPrecioOnline</tabstop>
+  <tabstop>doubleSpinBoxDescuentoOnline</tabstop>
+  <tabstop>checkBoxProgramarOferta</tabstop>
+  <tabstop>dateEditInicioOferta</tabstop>
+  <tabstop>dateEditFinOferta</tabstop>
+  <tabstop>spinBoxPesoGramos</tabstop>
+  <tabstop>spinBoxStockMinimoOnline</tabstop>
+  <tabstop>checkBoxSoloRecogidaTienda</tabstop>
+  <tabstop>checkBoxEnvioFrio</tabstop>
+  <tabstop>lineEditNombreOnline</tabstop>
+  <tabstop>textEditDescripcionOnline</tabstop>
  </tabstops>
  <resources/>
  <connections>

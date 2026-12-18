@@ -121,6 +121,16 @@
            </widget>
           </item>
           <item>
+           <widget class="QCheckBox" name="checkBoxCargarRemotoArticulos">
+            <property name="toolTip">
+             <string>Si está marcado, la casilla 'Cargar remoto' aparecerá activada por defecto al abrir Artículos.</string>
+            </property>
+            <property name="text">
+             <string>Cargar stock remoto automáticamente al abrir la ficha de artículos</string>
+            </property>
+           </widget>
+          </item>
+          <item>
            <spacer name="verticalSpacerBody">
             <property name="orientation">
              <enum>Qt::Orientation::Vertical</enum>

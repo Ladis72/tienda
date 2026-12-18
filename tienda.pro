@@ -15,6 +15,17 @@ LIBS     += -lqrencode
 
 CONFIG -= lto ltcg
 
+# Reducir consumo de memoria en compilación y enlazado:
+# - Usar ld.lld si está instalado (menor RAM y enlazado mucho más rápido)
+# - En modo debug usar -g1 en lugar de -g para conservar trazas con mucho menor uso de RAM/disco
+unix:system(which ld.lld >/dev/null 2>&1) {
+    QMAKE_LFLAGS += -fuse-ld=lld
+}
+QMAKE_CXXFLAGS_DEBUG -= -g
+QMAKE_CXXFLAGS_DEBUG += -g1
+QMAKE_CFLAGS_DEBUG -= -g
+QMAKE_CFLAGS_DEBUG += -g1
+
 TARGET = tienda
 TEMPLATE = app
 

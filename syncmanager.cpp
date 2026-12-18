@@ -138,6 +138,8 @@ void SyncManager::crearTablasSyncLocal() {
 
   // Asegurar existencia y columnas de las tablas del subsistema IA en local
   baseDatos::crearTablasIA(db);
+  // Asegurar columnas de tienda online en articulos (local)
+  baseDatos::asegurarColumnasOnlineArticulos(db);
 
   q.exec("CREATE TABLE IF NOT EXISTS sync_cola ("
          "  id          BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,"
@@ -2504,6 +2506,9 @@ void SyncManager::prepararTablasRemotas() {
   qN.exec("ALTER TABLE `usuarios` ADD COLUMN IF NOT EXISTS `salt` VARCHAR(64) "
           "DEFAULT NULL");
   qN.exec("ALTER TABLE `usuarios` MODIFY COLUMN `clave` VARCHAR(64) NOT NULL");
+
+  // Asegurar columnas de tienda online (WooCommerce) en articulos de la nube
+  baseDatos::asegurarColumnasOnlineArticulos(dbNube);
 
   // ── Tablas de sincronización en la nube ────────────────────────────────
   // sync_unificaciones: recibe las fusiones de maestros de cualquier tienda.

@@ -23,6 +23,7 @@
 #include "base_datos.h"
 
 class NotasColorDelegate;
+class NotasFilterProxyModel;
 
 class NotasWidget : public QWidget
 {
@@ -42,6 +43,7 @@ signals:
 private slots:
     void onNuevaNota();
     void onFiltroChanged(int index);
+    void onBuscarTextChanged(const QString &texto);
     void onContextMenu(const QPoint &pos);
     void onDoubleClicked(const QModelIndex &index);
     void onMarcarCompletada();
@@ -55,19 +57,22 @@ protected:
 private:
     void setupUi();
     void actualizarContador();
+    void actualizarCoincidencias();
     int idNotaSeleccionada();
     bool dialogoNota(QString &titulo, QString &descripcion,
                      QString &fechaLimite, QString &prioridad,
                      int idEdicion = -1);
 
-    QTableView          *tablaView;
-    QSqlQueryModel      *modelo;
-    QSortFilterProxyModel *proxyModel;
-    QPushButton         *btnNueva;
-    QPushButton         *btnEncargos;
-    QComboBox           *cboFiltro;
-    QLabel              *lblContador;
-    NotasColorDelegate  *delegate;
+    QTableView              *tablaView;
+    QSqlQueryModel          *modelo;
+    NotasFilterProxyModel   *proxyModel;
+    QPushButton             *btnNueva;
+    QPushButton             *btnEncargos;
+    QComboBox               *cboFiltro;
+    QLineEdit               *txtBuscar;
+    QLabel                  *lblCoincidencias;
+    QLabel                  *lblContador;
+    NotasColorDelegate      *delegate;
 
     baseDatos            base;
     QString              conexionDB;

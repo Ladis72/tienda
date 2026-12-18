@@ -19,6 +19,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSet>
 #include <QSettings>
 #include <QThread>
 #include <QUrl>
@@ -85,7 +86,107 @@ bool baseDatos::conectar(QString host, QString puerto, QString baseDatos,
       queryAlter.exec("ALTER TABLE pedidos ADD COLUMN notas TEXT NULL");
   }
 
+  // Asegurar las columnas para la tienda online (WooCommerce) en 'articulos'
+  asegurarColumnasOnlineArticulos(db);
+
   return true;
+}
+
+void baseDatos::asegurarColumnasOnlineArticulos(QSqlDatabase db) {
+  if (!db.isValid() || !db.isOpen())
+    return;
+
+  // Consultar de una sola vez las columnas existentes en `articulos`
+  QSet<QString> existentes;
+  QSqlQuery qCols(db);
+  if (qCols.exec("SELECT COLUMN_NAME FROM information_schema.columns "
+                 "WHERE table_schema = DATABASE() AND table_name = 'articulos'")) {
+    while (qCols.next()) {
+      existentes.insert(qCols.value(0).toString().toLower());
+    }
+  } else {
+    qWarning() << "No se pudieron consultar columnas de articulos:"
+               << qCols.lastError().text();
+    return;
+  }
+
+  // Definición ordenada de columnas nuevas para tienda online (WooCommerce)
+  struct ColumnaOnlineDef {
+    const char *nombre;
+    const char *definicionSql;
+  };
+  static const ColumnaOnlineDef columnas[] = {
+      {"disponible_online", "TINYINT(1) NOT NULL DEFAULT 0"},
+      {"descuento_online", "DECIMAL(5,2) NOT NULL DEFAULT 0.00"},
+      {"precio_online", "DECIMAL(10,2) DEFAULT NULL"},
+      {"nombre_online", "VARCHAR(255) DEFAULT NULL"},
+      {"descripcion_online", "TEXT DEFAULT NULL"},
+      {"peso_gramos", "INT(11) NOT NULL DEFAULT 0"},
+      {"stock_minimo_online", "INT(11) NOT NULL DEFAULT 0"},
+      {"fecha_inicio_oferta", "DATE DEFAULT NULL"},
+      {"fecha_fin_oferta", "DATE DEFAULT NULL"},
+      {"destacado_online", "TINYINT(1) NOT NULL DEFAULT 0"},
+      {"solo_recogida_tienda", "TINYINT(1) NOT NULL DEFAULT 0"},
+      {"envio_frio", "TINYINT(1) NOT NULL DEFAULT 0"},
+      {"permitir_sin_stock", "TINYINT(1) NOT NULL DEFAULT 0"},
+  };
+
+  for (const auto &col : columnas) {
+    if (!existentes.contains(QString::fromLatin1(col.nombre))) {
+      QSqlQuery qAlter(db);
+      const QString sql = QString("ALTER TABLE `articulos` ADD COLUMN `%1` %2")
+                              .arg(QString::fromLatin1(col.nombre),
+                                   QString::fromLatin1(col.definicionSql));
+      if (!qAlter.exec(sql)) {
+        qWarning() << "Error añadiendo columna online" << col.nombre
+                   << "en articulos:" << qAlter.lastError().text();
+      }
+    }
+  }
+}
+
+DatosOnlineArticulo baseDatos::extraerDatosOnline(const QSqlRecord &rec) {
+  DatosOnlineArticulo d;
+  if (rec.isEmpty())
+    return d;
+
+  auto leerBool = [&rec](const char *col) -> bool {
+    int idx = rec.indexOf(col);
+    return (idx >= 0 && !rec.value(idx).isNull()) ? rec.value(idx).toInt() != 0 : false;
+  };
+  auto leerFecha = [&rec](const char *col) -> QString {
+    int idx = rec.indexOf(col);
+    if (idx < 0 || rec.value(idx).isNull())
+      return QString();
+    QDate fecha = rec.value(idx).toDate();
+    if (fecha.isValid())
+      return fecha.toString("yyyy-MM-dd");
+    // Fallback por si el driver devolvió cadena directamente
+    QDate desdeTexto = QDate::fromString(rec.value(idx).toString().left(10), "yyyy-MM-dd");
+    return desdeTexto.isValid() ? desdeTexto.toString("yyyy-MM-dd") : QString();
+  };
+
+  d.disponibleOnline = leerBool("disponible_online");
+  if (rec.indexOf("descuento_online") >= 0)
+    d.descuentoOnline = rec.value("descuento_online").toDouble();
+  if (rec.indexOf("precio_online") >= 0 && !rec.value("precio_online").isNull())
+    d.precioOnline = rec.value("precio_online").toDouble();
+  if (rec.indexOf("nombre_online") >= 0 && !rec.value("nombre_online").isNull())
+    d.nombreOnline = rec.value("nombre_online").toString();
+  if (rec.indexOf("descripcion_online") >= 0 && !rec.value("descripcion_online").isNull())
+    d.descripcionOnline = rec.value("descripcion_online").toString();
+  if (rec.indexOf("peso_gramos") >= 0)
+    d.pesoGramos = rec.value("peso_gramos").toInt();
+  if (rec.indexOf("stock_minimo_online") >= 0)
+    d.stockMinimoOnline = rec.value("stock_minimo_online").toInt();
+  d.fechaInicioOferta = leerFecha("fecha_inicio_oferta");
+  d.fechaFinOferta = leerFecha("fecha_fin_oferta");
+  d.destacadoOnline = leerBool("destacado_online");
+  d.soloRecogidaTienda = leerBool("solo_recogida_tienda");
+  d.envioFrio = leerBool("envio_frio");
+  d.permitirSinStock = leerBool("permitir_sin_stock");
+
+  return d;
 }
 
 bool baseDatos::guardarDatosConexion(QString host, QString puerto,
@@ -515,14 +616,30 @@ bool baseDatos::modificarFotoUsusario(QString foto, int id) {
 }
 
 bool baseDatos::modificarArticulo(QSqlDatabase db, QStringList datos,
-                                  QString dato) {
+                                  QString dato,
+                                  const DatosOnlineArticulo *datosOnline) {
   QSqlQuery consulta(db);
-  consulta.prepare("UPDATE articulos SET cod = ? , descripcion = ? , pvp = ? , "
-                   "iva = ? , min = ? , max = ? , "
-                   "ultima_venta = ? , ultimo_pedido = ? , "
-                   "familia = ? , precio_compra = ? , fabricante = ? , foto "
-                   "= ? , notas = ? , formato = ? , "
-                   "cantformato = ? WHERE cod = ?");
+  if (datosOnline != nullptr) {
+    consulta.prepare(
+        "UPDATE articulos SET cod = ? , descripcion = ? , pvp = ? , "
+        "iva = ? , min = ? , max = ? , "
+        "ultima_venta = ? , ultimo_pedido = ? , "
+        "familia = ? , precio_compra = ? , fabricante = ? , foto = ? , "
+        "notas = ? , formato = ? , cantformato = ? , "
+        "disponible_online = ? , descuento_online = ? , precio_online = ? , "
+        "nombre_online = ? , descripcion_online = ? , peso_gramos = ? , "
+        "stock_minimo_online = ? , fecha_inicio_oferta = ? , fecha_fin_oferta = ? , "
+        "destacado_online = ? , solo_recogida_tienda = ? , envio_frio = ? , "
+        "permitir_sin_stock = ? "
+        "WHERE cod = ?");
+  } else {
+    consulta.prepare("UPDATE articulos SET cod = ? , descripcion = ? , pvp = ? , "
+                     "iva = ? , min = ? , max = ? , "
+                     "ultima_venta = ? , ultimo_pedido = ? , "
+                     "familia = ? , precio_compra = ? , fabricante = ? , foto "
+                     "= ? , notas = ? , formato = ? , "
+                     "cantformato = ? WHERE cod = ?");
+  }
   consulta.bindValue(0, datos.at(0));
   consulta.bindValue(1, datos.at(1));
   consulta.bindValue(2, datos.at(2).toDouble());
@@ -538,7 +655,34 @@ bool baseDatos::modificarArticulo(QSqlDatabase db, QStringList datos,
   consulta.bindValue(12, datos.at(15));
   consulta.bindValue(13, datos.at(16));
   consulta.bindValue(14, datos.at(17).toDouble());
-  consulta.bindValue(15, dato);
+  if (datosOnline != nullptr) {
+    consulta.bindValue(15, datosOnline->disponibleOnline ? 1 : 0);
+    consulta.bindValue(16, datosOnline->descuentoOnline);
+    consulta.bindValue(17, datosOnline->precioOnline > 0.0
+                               ? QVariant(datosOnline->precioOnline)
+                               : QVariant());
+    consulta.bindValue(18, datosOnline->nombreOnline.trimmed().isEmpty()
+                               ? QVariant()
+                               : QVariant(datosOnline->nombreOnline.trimmed()));
+    consulta.bindValue(19, datosOnline->descripcionOnline.trimmed().isEmpty()
+                               ? QVariant()
+                               : QVariant(datosOnline->descripcionOnline));
+    consulta.bindValue(20, datosOnline->pesoGramos);
+    consulta.bindValue(21, datosOnline->stockMinimoOnline);
+    consulta.bindValue(22, datosOnline->fechaInicioOferta.trimmed().isEmpty()
+                               ? QVariant()
+                               : QVariant(datosOnline->fechaInicioOferta.trimmed()));
+    consulta.bindValue(23, datosOnline->fechaFinOferta.trimmed().isEmpty()
+                               ? QVariant()
+                               : QVariant(datosOnline->fechaFinOferta.trimmed()));
+    consulta.bindValue(24, datosOnline->destacadoOnline ? 1 : 0);
+    consulta.bindValue(25, datosOnline->soloRecogidaTienda ? 1 : 0);
+    consulta.bindValue(26, datosOnline->envioFrio ? 1 : 0);
+    consulta.bindValue(27, datosOnline->permitirSinStock ? 1 : 0);
+    consulta.bindValue(28, dato);
+  } else {
+    consulta.bindValue(15, dato);
+  }
 
   qDebug() << db.lastError().text();
   qDebug() << consulta.lastError();
@@ -555,7 +699,8 @@ bool baseDatos::modificarArticulo(QSqlDatabase db, QStringList datos,
   }
 }
 
-bool baseDatos::insertarArticulo(QSqlDatabase db, QStringList datos) {
+bool baseDatos::insertarArticulo(QSqlDatabase db, QStringList datos,
+                                 const DatosOnlineArticulo *datosOnline) {
   // Validar que los datos recibidos no estén vacíos y que el código (primer elemento) no sea nulo o vacío
   if (datos.isEmpty() || datos.at(0).trimmed().isEmpty()) {
     qDebug() << "Error: Se intentó insertar un artículo sin código.";
@@ -564,11 +709,23 @@ bool baseDatos::insertarArticulo(QSqlDatabase db, QStringList datos) {
 
   qDebug() << datos;
   QSqlQuery consulta(db);
-  consulta.prepare(
-      "INSERT INTO articulos (cod, descripcion, pvp, iva, min, max, "
-      "ultima_venta, ultimo_pedido, familia, "
-      "precio_compra, fabricante, foto, notas, formato, cantformato) "
-      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+  if (datosOnline != nullptr) {
+    consulta.prepare(
+        "INSERT INTO articulos (cod, descripcion, pvp, iva, min, max, "
+        "ultima_venta, ultimo_pedido, familia, "
+        "precio_compra, fabricante, foto, notas, formato, cantformato, "
+        "disponible_online, descuento_online, precio_online, nombre_online, "
+        "descripcion_online, peso_gramos, stock_minimo_online, "
+        "fecha_inicio_oferta, fecha_fin_oferta, destacado_online, "
+        "solo_recogida_tienda, envio_frio, permitir_sin_stock) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+  } else {
+    consulta.prepare(
+        "INSERT INTO articulos (cod, descripcion, pvp, iva, min, max, "
+        "ultima_venta, ultimo_pedido, familia, "
+        "precio_compra, fabricante, foto, notas, formato, cantformato) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+  }
 
   consulta.bindValue(0, datos.at(0));
   consulta.bindValue(1, datos.at(1));
@@ -585,6 +742,31 @@ bool baseDatos::insertarArticulo(QSqlDatabase db, QStringList datos) {
   consulta.bindValue(12, datos.at(15));
   consulta.bindValue(13, datos.at(16));
   consulta.bindValue(14, datos.at(17));
+  if (datosOnline != nullptr) {
+    consulta.bindValue(15, datosOnline->disponibleOnline ? 1 : 0);
+    consulta.bindValue(16, datosOnline->descuentoOnline);
+    consulta.bindValue(17, datosOnline->precioOnline > 0.0
+                               ? QVariant(datosOnline->precioOnline)
+                               : QVariant());
+    consulta.bindValue(18, datosOnline->nombreOnline.trimmed().isEmpty()
+                               ? QVariant()
+                               : QVariant(datosOnline->nombreOnline.trimmed()));
+    consulta.bindValue(19, datosOnline->descripcionOnline.trimmed().isEmpty()
+                               ? QVariant()
+                               : QVariant(datosOnline->descripcionOnline));
+    consulta.bindValue(20, datosOnline->pesoGramos);
+    consulta.bindValue(21, datosOnline->stockMinimoOnline);
+    consulta.bindValue(22, datosOnline->fechaInicioOferta.trimmed().isEmpty()
+                               ? QVariant()
+                               : QVariant(datosOnline->fechaInicioOferta.trimmed()));
+    consulta.bindValue(23, datosOnline->fechaFinOferta.trimmed().isEmpty()
+                               ? QVariant()
+                               : QVariant(datosOnline->fechaFinOferta.trimmed()));
+    consulta.bindValue(24, datosOnline->destacadoOnline ? 1 : 0);
+    consulta.bindValue(25, datosOnline->soloRecogidaTienda ? 1 : 0);
+    consulta.bindValue(26, datosOnline->envioFrio ? 1 : 0);
+    consulta.bindValue(27, datosOnline->permitirSinStock ? 1 : 0);
+  }
   if (!consulta.exec()) {
     db.rollback();
     qDebug() << consulta.lastError();

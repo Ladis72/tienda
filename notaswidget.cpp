@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QPainter>
+#include <QRegularExpression>
 #include <QStyledItemDelegate>
 
 extern Configuracion *conf;
@@ -69,12 +70,82 @@ public:
 };
 
 // ─────────────────────────────────────────────────────────────
+// Proxy para búsqueda multi-palabra insensible a mayúsculas y tildes
+// ─────────────────────────────────────────────────────────────
+class NotasFilterProxyModel : public QSortFilterProxyModel {
+public:
+  explicit NotasFilterProxyModel(QObject *parent = nullptr)
+      : QSortFilterProxyModel(parent) {}
+
+  void setTextoFiltro(const QString &texto) {
+    const QString normalizado = normalizarTexto(texto);
+    QStringList nuevasPalabras;
+    if (!normalizado.isEmpty()) {
+      nuevasPalabras = normalizado.split(QRegularExpression("\\s+"),
+                                         Qt::SkipEmptyParts);
+    }
+    if (nuevasPalabras == m_palabras) {
+      return;
+    }
+    beginFilterChange();
+    m_palabras = nuevasPalabras;
+    endFilterChange(QSortFilterProxyModel::Direction::Rows);
+  }
+
+protected:
+  bool filterAcceptsRow(int sourceRow,
+                        const QModelIndex &sourceParent) const override {
+    if (m_palabras.isEmpty()) {
+      return true;
+    }
+    const QAbstractItemModel *m = sourceModel();
+    if (!m) {
+      return true;
+    }
+
+    // Combinar prioridad(1), título(2), usuario(3), creada(4), límite(5) y
+    // descripción(7) para buscar aunque la columna descripción esté oculta.
+    static const int colsBusqueda[] = {1, 2, 3, 4, 5, 7};
+    QString combinado;
+    for (int col : colsBusqueda) {
+      combinado += m->data(m->index(sourceRow, col, sourceParent)).toString();
+      combinado += QLatin1Char(' ');
+    }
+    const QString textoFila = normalizarTexto(combinado);
+
+    for (const QString &palabra : m_palabras) {
+      if (!textoFila.contains(palabra)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+private:
+  static QString normalizarTexto(const QString &s) {
+    const QString descompuesta =
+        s.trimmed().toLower().normalized(QString::NormalizationForm_D);
+    QString resultado;
+    resultado.reserve(descompuesta.size());
+    for (const QChar &ch : descompuesta) {
+      if (ch.category() != QChar::Mark_NonSpacing) {
+        resultado.append(ch);
+      }
+    }
+    return resultado;
+  }
+
+  QStringList m_palabras;
+};
+
+// ─────────────────────────────────────────────────────────────
 // NotasWidget
 // ─────────────────────────────────────────────────────────────
 NotasWidget::NotasWidget(QWidget *parent)
     : QWidget(parent), tablaView(nullptr), modelo(nullptr), proxyModel(nullptr),
       btnNueva(nullptr), btnEncargos(nullptr), cboFiltro(nullptr),
-      lblContador(nullptr), delegate(new NotasColorDelegate(this)) {
+      txtBuscar(nullptr), lblCoincidencias(nullptr), lblContador(nullptr),
+      delegate(new NotasColorDelegate(this)) {
   conexionDB = conf->getConexionLocal();
   setupUi();
   refrescar();
@@ -117,9 +188,25 @@ void NotasWidget::setupUi() {
   topBar->addStretch();
   topBar->addWidget(lblContador);
 
+  // ── Barra de búsqueda ───────────────────────────────────
+  txtBuscar = new QLineEdit(this);
+  txtBuscar->setObjectName("txtBuscarNotas");
+  txtBuscar->setPlaceholderText(
+      tr("🔍 Buscar notas por título, descripción o usuario..."));
+  txtBuscar->setClearButtonEnabled(true);
+  txtBuscar->setMinimumHeight(30);
+
+  lblCoincidencias = new QLabel(this);
+  lblCoincidencias->setStyleSheet("color: #616161; font-size: 9pt;");
+  lblCoincidencias->setVisible(false);
+
+  QHBoxLayout *searchBar = new QHBoxLayout;
+  searchBar->addWidget(txtBuscar);
+  searchBar->addWidget(lblCoincidencias);
+
   // ── Tabla ───────────────────────────────────────────────
   modelo = new QSqlQueryModel(this);
-  proxyModel = new QSortFilterProxyModel(this);
+  proxyModel = new NotasFilterProxyModel(this);
   proxyModel->setSourceModel(modelo);
 
   tablaView = new QTableView(this);
@@ -176,6 +263,7 @@ void NotasWidget::setupUi() {
   mainLayout->addLayout(headerTitle);
   mainLayout->addWidget(linea);
   mainLayout->addLayout(topBar);
+  mainLayout->addLayout(searchBar);
   mainLayout->addWidget(tablaView);
 
   this->setObjectName("NotasWidget");
@@ -188,6 +276,8 @@ void NotasWidget::setupUi() {
   connect(btnOcultar, &QPushButton::clicked, this, &NotasWidget::hideRequested);
   connect(cboFiltro, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
           &NotasWidget::onFiltroChanged);
+  connect(txtBuscar, &QLineEdit::textChanged, this,
+          &NotasWidget::onBuscarTextChanged);
   connect(tablaView, &QTableView::customContextMenuRequested, this,
           &NotasWidget::onContextMenu);
   connect(tablaView, &QTableView::doubleClicked, this,
@@ -244,6 +334,28 @@ void NotasWidget::refrescar() {
   tablaView->horizontalHeader()->resizeSection(6, 90);  // Estado
 
   actualizarContador();
+  actualizarCoincidencias();
+}
+
+void NotasWidget::onBuscarTextChanged(const QString &texto) {
+  if (proxyModel) {
+    proxyModel->setTextoFiltro(texto);
+  }
+  actualizarCoincidencias();
+}
+
+void NotasWidget::actualizarCoincidencias() {
+  if (!lblCoincidencias || !txtBuscar || !proxyModel) {
+    return;
+  }
+  const bool hayTexto = !txtBuscar->text().trimmed().isEmpty();
+  if (!hayTexto) {
+    lblCoincidencias->setVisible(false);
+    return;
+  }
+  lblCoincidencias->setText(
+      QString(tr("%1 resultado(s)")).arg(proxyModel->rowCount()));
+  lblCoincidencias->setVisible(true);
 }
 
 void NotasWidget::actualizarContador() {
