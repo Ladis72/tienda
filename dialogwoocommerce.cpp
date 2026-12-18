@@ -7,6 +7,7 @@
 #include <QDate>
 #include <QDateTime>
 #include <QHash>
+#include <QtMath>
 #include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -84,6 +85,17 @@ DialogWooCommerce::DialogWooCommerce(QWidget *parent)
   connect(ui->checkBoxSoloDisponiblesOnline, &QCheckBox::toggled, this,
           &DialogWooCommerce::on_pushButtonRefrescarLocal_clicked);
 
+  connect(ui->tableWidgetArticulosLocales, &QTableWidget::itemChanged, this,
+          [this](QTableWidgetItem *item) {
+            if (m_pintandoTablaArticulos || !item || item->column() != 0)
+              return;
+            const int idx = item->data(Qt::UserRole).toInt();
+            if (idx >= 0 && idx < m_filasArticulos.size()) {
+              m_filasArticulos[idx].seleccionado =
+                  (item->checkState() == Qt::Checked);
+            }
+          });
+
   // Filtros reactivos en pestaña de sincronización de clientes
   connect(ui->lineEditBuscarClientesSync, &QLineEdit::textChanged, this,
           [this]() { pintarTablaClientesSync(); });
@@ -137,14 +149,17 @@ void DialogWooCommerce::configurarTablas() {
       2, QHeaderView::Stretch);
   ui->tableWidgetProductosWeb->verticalHeader()->setVisible(false);
 
-  // Tabla 2: Artículos Locales para Web
-  ui->tableWidgetArticulosLocales->setColumnCount(10);
+  // Tabla 2: Artículos Locales / Comparación Web
+  ui->tableWidgetArticulosLocales->setColumnCount(12);
   ui->tableWidgetArticulosLocales->setHorizontalHeaderLabels(
-      {tr("Código"), tr("Nombre Web / TPV"), tr("Precio Base (€)"),
-       tr("Dto. (%)"), tr("Precio Final (€)"), tr("Stock Local"),
-       tr("Reserva"), tr("Stock Web Est."), tr("Peso (g)"), tr("Opciones")});
+      {tr("Estado"), tr("Código (SKU)"), tr("WC ID"), tr("Nombre Web / TPV"),
+       tr("Precio Base (€)"), tr("Dto. (%)"), tr("Precio Final (€)"),
+       tr("Stock Origen"), tr("Reserva"), tr("Stock Web"), tr("Familia"),
+       tr("Diferencias / Opciones")});
   ui->tableWidgetArticulosLocales->horizontalHeader()->setSectionResizeMode(
-      1, QHeaderView::Stretch);
+      3, QHeaderView::Interactive);
+  ui->tableWidgetArticulosLocales->horizontalHeader()->setSectionResizeMode(
+      11, QHeaderView::Stretch);
   ui->tableWidgetArticulosLocales->verticalHeader()->setVisible(false);
 
   // Tabla 3: Pedidos Online
@@ -387,25 +402,45 @@ void DialogWooCommerce::cargarArticulosLocales() {
     return;
   }
 
+  // Consultar mapa de stock consolidado en nube si origenStock == "nube_total"
+  const WooCommerceConfig cfg = m_wcClient->configuracion();
+  QHash<QString, int> stockNubePorCod;
+  bool usandoStockNube = false;
+  if (cfg.origenStock == QLatin1String("nube_total")) {
+    baseDatos bdHelper;
+    QSqlDatabase dbNube = bdHelper.obtenerConexionNube();
+    if (dbNube.isValid() && dbNube.isOpen()) {
+      QSqlQuery qSt(dbNube);
+      if (qSt.exec("SELECT cod, COALESCE(SUM(cantidad), 0) FROM stock_tiendas_nube GROUP BY cod")) {
+        while (qSt.next()) {
+          stockNubePorCod.insert(qSt.value(0).toString().trimmed(), qSt.value(1).toInt());
+        }
+        usandoStockNube = true;
+      }
+    }
+  }
+
   QString sql = QStringLiteral(
-      "SELECT cod, descripcion, nombre_online, pvp, precio_online, "
-      "descuento_online, stock, stock_minimo_online, peso_gramos, "
-      "disponible_online, destacado_online, permitir_sin_stock, "
-      "solo_recogida_tienda, envio_frio "
-      "FROM articulos WHERE 1=1");
+      "SELECT a.*, f.descripcion AS familia_nombre, f.wc_category_id AS fam_wc_cat_id, "
+      "fab.nombre AS fabricante_nombre "
+      "FROM articulos a "
+      "LEFT JOIN familias f ON a.familia = f.id "
+      "LEFT JOIN fabricantes fab ON a.fabricante = fab.id "
+      "WHERE 1=1");
 
   const bool soloWeb = ui->checkBoxSoloDisponiblesOnline->isChecked();
   if (soloWeb) {
-    sql += QStringLiteral(" AND disponible_online = 1");
+    // Incluir también artículos ya enlazados con WooCommerce para detectar si deben pasar a borrador
+    sql += QStringLiteral(" AND (a.disponible_online = 1 OR (a.wc_product_id IS NOT NULL AND a.wc_product_id > 0))");
   }
 
   const QString filtro = ui->lineEditBuscarLocal->text().trimmed();
   if (!filtro.isEmpty()) {
     sql += QStringLiteral(
-        " AND (cod LIKE :f OR descripcion LIKE :f OR nombre_online LIKE :f)");
+        " AND (a.cod LIKE :f OR a.descripcion LIKE :f OR a.nombre_online LIKE :f)");
   }
   sql += QStringLiteral(
-      " ORDER BY COALESCE(NULLIF(nombre_online, ''), descripcion) ASC");
+      " ORDER BY COALESCE(NULLIF(a.nombre_online, ''), a.descripcion) ASC");
 
   QSqlQuery q(db);
   q.prepare(sql);
@@ -420,80 +455,661 @@ void DialogWooCommerce::cargarArticulosLocales() {
     return;
   }
 
-  ui->tableWidgetArticulosLocales->setSortingEnabled(false);
-  ui->tableWidgetArticulosLocales->setRowCount(0);
+  m_filasArticulos.clear();
+  m_catalogoComparado = false;
 
-  int row = 0;
   while (q.next()) {
-    const QString cod = q.value(0).toString();
-    const QString descTpv = q.value(1).toString().trimmed();
-    const QString nombreOnline = q.value(2).toString().trimmed();
-    const double pvp = q.value(3).toDouble();
-    const bool tienePrecioOnline =
-        !q.value(4).isNull() && q.value(4).toDouble() > 0.0;
-    const double precioBase = tienePrecioOnline ? q.value(4).toDouble() : pvp;
-    const double dto = q.value(5).toDouble();
-    const double precioFinal = precioBase * (1.0 - (dto / 100.0));
-    const int stockLocal = q.value(6).toInt();
-    const int reserva = q.value(7).toInt();
-    const int stockWebEst = qMax(0, stockLocal - reserva);
-    const int pesoG = q.value(8).toInt();
-    const bool dispOnline = q.value(9).toInt() != 0;
-    const bool destacado = q.value(10).toInt() != 0;
-    const bool sinStock = q.value(11).toInt() != 0;
-    const bool soloRecogida = q.value(12).toInt() != 0;
-    const bool frio = q.value(13).toInt() != 0;
+    const QSqlRecord rec = q.record();
+    ArticuloLocalWebRow loc;
+    loc.cod = rec.value("cod").toString().trimmed();
+    loc.descripcionTpv = rec.value("descripcion").toString().trimmed();
+    loc.notas = rec.value("notas").toString();
+    loc.pvp = rec.value("pvp").toDouble();
+    loc.iva = rec.value("iva").toInt();
+    const int stockLocal = rec.value("stock").toInt();
+    loc.stockOrigen = (usandoStockNube && stockNubePorCod.contains(loc.cod))
+                          ? stockNubePorCod.value(loc.cod)
+                          : stockLocal;
+    loc.familiaId = rec.value("familia").toInt();
+    loc.familiaNombre = rec.value("familia_nombre").toString().trimmed();
+    loc.wcCategoryId = rec.value("fam_wc_cat_id").toInt();
+    loc.fabricanteNombre = rec.value("fabricante_nombre").toString().trimmed();
+    const QDateTime dtUpd = rec.value("updated_at").toDateTime();
+    loc.updatedAtStr = dtUpd.isValid()
+                           ? dtUpd.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
+                           : QString();
+    loc.online = baseDatos::extraerDatosOnline(rec);
 
     QStringList opciones;
-    opciones << (dispOnline ? tr("Web") : tr("Local"));
-    if (destacado)
+    opciones << (loc.online.disponibleOnline ? tr("Web") : tr("Local"));
+    if (loc.online.destacadoOnline)
       opciones << tr("Destacado");
-    if (sinStock)
+    if (loc.online.permitirSinStock)
       opciones << tr("Encargo");
-    if (soloRecogida)
+    if (loc.online.soloRecogidaTienda)
       opciones << tr("Recogida");
-    if (frio)
+    if (loc.online.envioFrio)
       opciones << tr("Frío");
+    if (usandoStockNube)
+      opciones << tr("Stock Nube");
 
-    ui->tableWidgetArticulosLocales->insertRow(row);
+    FilaComparacionArticulo fila;
+    fila.estado = EstadoSyncArticulo::SoloLocal;
+    fila.local = loc;
+    fila.detalle = opciones.join(QStringLiteral(", "));
+    m_filasArticulos.append(fila);
+  }
 
+  pintarTablaArticulosSync();
+}
+
+void DialogWooCommerce::pintarTablaArticulosSync() {
+  int nNuevos = 0, nAct = 0, nBorr = 0, nOk = 0;
+  for (const auto &f : m_filasArticulos) {
+    if (f.estado == EstadoSyncArticulo::NuevoParaPublicar) ++nNuevos;
+    else if (f.estado == EstadoSyncArticulo::ActualizarEnWeb) ++nAct;
+    else if (f.estado == EstadoSyncArticulo::PasarABorrador) ++nBorr;
+    else if (f.estado == EstadoSyncArticulo::EnlazadoAlDia) ++nOk;
+  }
+
+  if (m_catalogoComparado) {
+    ui->labelResumenLocal->setText(
+        tr("Nuevos: %1 | Act.: %2 | Borrador: %3 | OK: %4")
+            .arg(nNuevos).arg(nAct).arg(nBorr).arg(nOk));
+  } else {
+    ui->labelResumenLocal->setText(tr("%1 artículo(s)").arg(m_filasArticulos.size()));
+  }
+
+  m_pintandoTablaArticulos = true;
+  ui->tableWidgetArticulosLocales->setRowCount(m_filasArticulos.size());
+
+  for (int i = 0; i < m_filasArticulos.size(); ++i) {
+    const FilaComparacionArticulo &f = m_filasArticulos[i];
+    const ArticuloLocalWebRow &loc = f.local;
+    const double precioBase = (loc.online.precioOnline > 0.0) ? loc.online.precioOnline : loc.pvp;
+    const double precioFinal = precioBase * (1.0 - (loc.online.descuentoOnline / 100.0));
+    const int stockWeb = qMax(0, loc.stockOrigen - loc.online.stockMinimoOnline);
+    const QString wcIdTxt = (f.tieneWeb && f.web.wcId > 0)
+                                ? QString::number(f.web.wcId)
+                                : (loc.online.wcProductId > 0
+                                       ? QString::number(loc.online.wcProductId)
+                                       : QStringLiteral("-"));
+
+    auto *itemEstado = new QTableWidgetItem(textoEstadoSyncArticulo(f.estado));
+    itemEstado->setData(Qt::UserRole, i);
+    if (m_catalogoComparado) {
+      itemEstado->setFlags(itemEstado->flags() | Qt::ItemIsUserCheckable);
+      itemEstado->setCheckState(f.seleccionado ? Qt::Checked : Qt::Unchecked);
+    }
+
+    QColor bg("#ffffff");
+    if (f.estado == EstadoSyncArticulo::NuevoParaPublicar) bg = QColor("#e8f5e9");
+    else if (f.estado == EstadoSyncArticulo::ActualizarEnWeb) bg = QColor("#fff8e1");
+    else if (f.estado == EstadoSyncArticulo::PasarABorrador) bg = QColor("#ffebee");
+    else if (f.estado == EstadoSyncArticulo::SoloLocal) bg = QColor("#f5f5f5");
+    itemEstado->setBackground(bg);
+
+    auto *itemWcId = new QTableWidgetItem(wcIdTxt);
+    itemWcId->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
     auto *itemBase = new QTableWidgetItem(QString::number(precioBase, 'f', 2));
     itemBase->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    auto *itemDto = new QTableWidgetItem(QString::number(dto, 'f', 2));
+    auto *itemDto = new QTableWidgetItem(QString::number(loc.online.descuentoOnline, 'f', 2));
     itemDto->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    auto *itemFinal =
-        new QTableWidgetItem(QString::number(precioFinal, 'f', 2));
+    auto *itemFinal = new QTableWidgetItem(QString::number(precioFinal, 'f', 2));
     itemFinal->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    auto *itemStock = new QTableWidgetItem(QString::number(stockLocal));
-    itemStock->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    auto *itemRes = new QTableWidgetItem(QString::number(reserva));
+    auto *itemStockOr = new QTableWidgetItem(QString::number(loc.stockOrigen));
+    itemStockOr->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    auto *itemRes = new QTableWidgetItem(QString::number(loc.online.stockMinimoOnline));
     itemRes->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    auto *itemStockWeb = new QTableWidgetItem(QString::number(stockWebEst));
+    auto *itemStockWeb = new QTableWidgetItem(QString::number(stockWeb));
     itemStockWeb->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    auto *itemPeso = new QTableWidgetItem(QString::number(pesoG));
-    itemPeso->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
-    ui->tableWidgetArticulosLocales->setItem(row, 0, new QTableWidgetItem(cod));
+    ui->tableWidgetArticulosLocales->setItem(i, 0, itemEstado);
+    ui->tableWidgetArticulosLocales->setItem(i, 1, new QTableWidgetItem(loc.cod));
+    ui->tableWidgetArticulosLocales->setItem(i, 2, itemWcId);
     ui->tableWidgetArticulosLocales->setItem(
-        row, 1,
-        new QTableWidgetItem(nombreOnline.isEmpty() ? descTpv : nombreOnline));
-    ui->tableWidgetArticulosLocales->setItem(row, 2, itemBase);
-    ui->tableWidgetArticulosLocales->setItem(row, 3, itemDto);
-    ui->tableWidgetArticulosLocales->setItem(row, 4, itemFinal);
-    ui->tableWidgetArticulosLocales->setItem(row, 5, itemStock);
-    ui->tableWidgetArticulosLocales->setItem(row, 6, itemRes);
-    ui->tableWidgetArticulosLocales->setItem(row, 7, itemStockWeb);
-    ui->tableWidgetArticulosLocales->setItem(row, 8, itemPeso);
-    ui->tableWidgetArticulosLocales->setItem(
-        row, 9, new QTableWidgetItem(opciones.join(QStringLiteral(", "))));
-    ++row;
+        i, 3,
+        new QTableWidgetItem(loc.online.nombreOnline.isEmpty()
+                                 ? loc.descripcionTpv
+                                 : loc.online.nombreOnline));
+    ui->tableWidgetArticulosLocales->setItem(i, 4, itemBase);
+    ui->tableWidgetArticulosLocales->setItem(i, 5, itemDto);
+    ui->tableWidgetArticulosLocales->setItem(i, 6, itemFinal);
+    ui->tableWidgetArticulosLocales->setItem(i, 7, itemStockOr);
+    ui->tableWidgetArticulosLocales->setItem(i, 8, itemRes);
+    ui->tableWidgetArticulosLocales->setItem(i, 9, itemStockWeb);
+    ui->tableWidgetArticulosLocales->setItem(i, 10, new QTableWidgetItem(loc.familiaNombre));
+    ui->tableWidgetArticulosLocales->setItem(i, 11, new QTableWidgetItem(f.detalle));
   }
 
   ui->tableWidgetArticulosLocales->resizeColumnsToContents();
   ui->tableWidgetArticulosLocales->horizontalHeader()->setSectionResizeMode(
-      1, QHeaderView::Stretch);
-  ui->tableWidgetArticulosLocales->setSortingEnabled(true);
-  ui->labelResumenLocal->setText(tr("%1 artículo(s)").arg(row));
+      11, QHeaderView::Stretch);
+  m_pintandoTablaArticulos = false;
+}
+
+void DialogWooCommerce::on_pushButtonCompararCatalogo_clicked() {
+  if (m_artPublicacionEnCurso || m_catSyncEnCurso)
+    return;
+  compararCatalogoConWeb();
+}
+
+void DialogWooCommerce::compararCatalogoConWeb() {
+  const WooCommerceConfig cfg = m_wcClient->configuracion();
+  if (!cfg.habilitado || !cfg.tieneCredenciales()) {
+    ui->labelMensajeEstado->setText(
+        tr("Activa WooCommerce y configura las claves API antes de comparar el catálogo."));
+    return;
+  }
+
+  cargarArticulosLocales();
+  if (m_filasArticulos.isEmpty()) {
+    ui->labelMensajeEstado->setText(tr("No hay artículos locales que coincidan con el filtro actual."));
+    return;
+  }
+
+  ui->pushButtonCompararCatalogo->setEnabled(false);
+  ui->pushButtonPublicarArticulos->setEnabled(false);
+  ui->pushButtonSyncCategorias->setEnabled(false);
+  ui->labelMensajeEstado->setText(tr("Descargando categorías y productos de WooCommerce..."));
+
+  QPointer<DialogWooCommerce> self(this);
+  m_wcClient->listarTodasLasCategorias(
+      [self](bool okCat, const QJsonArray &catsJson, const QString &errCat) {
+        if (!self)
+          return;
+        if (!okCat) {
+          self->ui->pushButtonCompararCatalogo->setEnabled(true);
+          self->ui->pushButtonPublicarArticulos->setEnabled(true);
+          self->ui->pushButtonSyncCategorias->setEnabled(true);
+          self->ui->labelMensajeEstado->setText(
+              tr("Error descargando categorías web: %1").arg(errCat));
+          return;
+        }
+
+        QHash<QString, int> wcCatPorNombre;
+        for (const QJsonValue &v : catsJson) {
+          const QJsonObject c = v.toObject();
+          const int cid = c.value("id").toInt();
+          const QString cname = c.value("name").toString().trimmed().toLower();
+          if (cid > 0 && !cname.isEmpty()) {
+            wcCatPorNombre.insert(cname, cid);
+          }
+        }
+
+        self->m_wcClient->listarTodosLosProductos(
+            [self, wcCatPorNombre](bool okProd, const QJsonArray &prodsJson,
+                                   const QString &errProd) {
+              if (!self)
+                return;
+              self->ui->pushButtonCompararCatalogo->setEnabled(true);
+              self->ui->pushButtonPublicarArticulos->setEnabled(true);
+              self->ui->pushButtonSyncCategorias->setEnabled(true);
+
+              if (!okProd) {
+                self->ui->labelMensajeEstado->setText(
+                    tr("Error descargando productos web: %1").arg(errProd));
+                return;
+              }
+
+              QHash<int, ProductoWebResumen> webPorId;
+              QHash<QString, ProductoWebResumen> webPorSku;
+              for (const QJsonValue &v : prodsJson) {
+                const QJsonObject p = v.toObject();
+                ProductoWebResumen w;
+                w.wcId = p.value("id").toInt();
+                w.sku = p.value("sku").toString().trimmed();
+                w.name = p.value("name").toString().trimmed();
+                w.status = p.value("status").toString().trimmed();
+                w.regularPrice = p.value("regular_price").toString().toDouble();
+                const QString saleStr = p.value("sale_price").toString().trimmed();
+                w.tieneSalePrice = !saleStr.isEmpty();
+                w.salePrice = w.tieneSalePrice ? saleStr.toDouble() : 0.0;
+                const QJsonValue stVal = p.value("stock_quantity");
+                w.tieneStock = !stVal.isNull() && !stVal.isUndefined();
+                w.stockQty = w.tieneStock ? stVal.toInt() : 0;
+
+                if (w.wcId > 0) webPorId.insert(w.wcId, w);
+                if (!w.sku.isEmpty()) webPorSku.insert(w.sku, w);
+              }
+
+              const WooCommerceConfig cfgActual = self->m_wcClient->configuracion();
+              for (auto &fila : self->m_filasArticulos) {
+                // Auto-enlazar en memoria la categoría de WooCommerce por nombre si aún no estaba guardada
+                if (fila.local.wcCategoryId <= 0 && !fila.local.familiaNombre.isEmpty()) {
+                  const QString keyNom = fila.local.familiaNombre.trimmed().toLower();
+                  if (wcCatPorNombre.contains(keyNom)) {
+                    fila.local.wcCategoryId = wcCatPorNombre.value(keyNom);
+                  }
+                }
+
+                // Cruzar por wc_product_id → sku (= cod)
+                bool encontrado = false;
+                if (fila.local.online.wcProductId > 0 &&
+                    webPorId.contains(fila.local.online.wcProductId)) {
+                  fila.web = webPorId.value(fila.local.online.wcProductId);
+                  encontrado = true;
+                } else if (webPorSku.contains(fila.local.cod)) {
+                  fila.web = webPorSku.value(fila.local.cod);
+                  encontrado = true;
+                }
+
+                fila.tieneWeb = encontrado;
+                fila.seleccionado = false;
+
+                const double precioBase =
+                    (fila.local.online.precioOnline > 0.0)
+                        ? fila.local.online.precioOnline
+                        : fila.local.pvp;
+                const bool tieneDto =
+                    (fila.local.online.descuentoOnline > 0.0 &&
+                     fila.local.online.descuentoOnline < 100.0);
+                const double precioFinal =
+                    tieneDto ? precioBase * (1.0 - fila.local.online.descuentoOnline / 100.0)
+                             : 0.0;
+                const int stockWeb = qMax(0, fila.local.stockOrigen - fila.local.online.stockMinimoOnline);
+
+                if (!encontrado) {
+                  if (fila.local.online.disponibleOnline) {
+                    fila.estado = EstadoSyncArticulo::NuevoParaPublicar;
+                    fila.detalle = tr("No existe en web (listo para publicar)");
+                  } else {
+                    fila.estado = EstadoSyncArticulo::SoloLocal;
+                    fila.detalle = tr("Solo local");
+                  }
+                  continue;
+                }
+
+                // Existe en la web: comprobar si debe pasar a borrador o si hay diferencias
+                if (!fila.local.online.disponibleOnline &&
+                    cfgActual.ocultarSiNoDisponible &&
+                    fila.web.status == QLatin1String("publish")) {
+                  fila.estado = EstadoSyncArticulo::PasarABorrador;
+                  fila.detalle = tr("Desmarcado para web → pasar a borrador");
+                  continue;
+                }
+
+                QStringList diffs;
+                if (fila.local.online.wcProductId != fila.web.wcId)
+                  diffs << tr("Sin enlazar WC ID");
+                if (qFabs(fila.web.regularPrice - precioBase) > 0.01)
+                  diffs << tr("Precio (%1→%2)")
+                               .arg(fila.web.regularPrice, 0, 'f', 2)
+                               .arg(precioBase, 0, 'f', 2);
+                if (tieneDto) {
+                  if (!fila.web.tieneSalePrice || qFabs(fila.web.salePrice - precioFinal) > 0.01)
+                    diffs << tr("Oferta (→%1)").arg(precioFinal, 0, 'f', 2);
+                } else if (fila.web.tieneSalePrice) {
+                  diffs << tr("Quitar oferta");
+                }
+                if (!fila.web.tieneStock || fila.web.stockQty != stockWeb)
+                  diffs << tr("Stock (%1→%2)").arg(fila.web.stockQty).arg(stockWeb);
+                if (fila.local.online.disponibleOnline &&
+                    fila.web.status != QLatin1String("publish"))
+                  diffs << tr("Estado (%1→publish)").arg(fila.web.status);
+
+                if (diffs.isEmpty()) {
+                  fila.estado = EstadoSyncArticulo::EnlazadoAlDia;
+                  fila.detalle = tr("Al día en WooCommerce");
+                } else {
+                  fila.estado = EstadoSyncArticulo::ActualizarEnWeb;
+                  fila.detalle = diffs.join(QStringLiteral(", "));
+                }
+              }
+
+              self->m_catalogoComparado = true;
+              self->pintarTablaArticulosSync();
+              self->ui->labelMensajeEstado->setText(
+                  tr("Comparación de catálogo completada (%1 producto(s) en la web).")
+                      .arg(prodsJson.size()));
+            });
+      });
+}
+
+void DialogWooCommerce::on_pushButtonMarcarArtPendientes_clicked() {
+  for (auto &f : m_filasArticulos) {
+    f.seleccionado = (f.estado == EstadoSyncArticulo::NuevoParaPublicar ||
+                      f.estado == EstadoSyncArticulo::ActualizarEnWeb ||
+                      f.estado == EstadoSyncArticulo::PasarABorrador);
+  }
+  pintarTablaArticulosSync();
+}
+
+void DialogWooCommerce::on_pushButtonDesmarcarArticulos_clicked() {
+  for (auto &f : m_filasArticulos) {
+    f.seleccionado = false;
+  }
+  pintarTablaArticulosSync();
+}
+
+void DialogWooCommerce::on_pushButtonSyncCategorias_clicked() {
+  if (m_catSyncEnCurso || m_artPublicacionEnCurso)
+    return;
+
+  const WooCommerceConfig cfg = m_wcClient->configuracion();
+  if (!cfg.habilitado || !cfg.tieneCredenciales()) {
+    ui->labelMensajeEstado->setText(
+        tr("Activa WooCommerce y configura las claves API antes de sincronizar categorías."));
+    return;
+  }
+  if (!conf)
+    return;
+  QSqlDatabase db = QSqlDatabase::database(conf->getConexionLocal());
+  if (!db.isValid() || !db.isOpen())
+    return;
+
+  ui->pushButtonSyncCategorias->setEnabled(false);
+  ui->labelMensajeEstado->setText(tr("Descargando categorías de WooCommerce..."));
+
+  QPointer<DialogWooCommerce> self(this);
+  m_wcClient->listarTodasLasCategorias(
+      [self](bool ok, const QJsonArray &catsJson, const QString &error) {
+        if (!self)
+          return;
+        if (!ok) {
+          self->ui->pushButtonSyncCategorias->setEnabled(true);
+          self->ui->labelMensajeEstado->setText(
+              tr("Error descargando categorías: %1").arg(error));
+          return;
+        }
+
+        QHash<QString, int> wcCatPorNombre;
+        for (const QJsonValue &v : catsJson) {
+          const QJsonObject c = v.toObject();
+          const int cid = c.value("id").toInt();
+          const QString nom = c.value("name").toString().trimmed().toLower();
+          if (cid > 0 && !nom.isEmpty()) {
+            wcCatPorNombre.insert(nom, cid);
+          }
+        }
+
+        QSqlDatabase dbLoc = QSqlDatabase::database(conf->getConexionLocal());
+        // 1. Enlazar familias locales que ya existen en WooCommerce por nombre
+        QSqlQuery qFam(dbLoc);
+        self->m_catEnlazadas = 0;
+        if (qFam.exec("SELECT id, descripcion, wc_category_id FROM familias")) {
+          while (qFam.next()) {
+            const int idFam = qFam.value(0).toInt();
+            const QString desc = qFam.value(1).toString().trimmed();
+            const int wcActual = qFam.value(2).toInt();
+            const int wcMatch = wcCatPorNombre.value(desc.toLower(), 0);
+            if (wcMatch > 0 && wcActual != wcMatch) {
+              QSqlQuery qUpd(dbLoc);
+              qUpd.prepare("UPDATE familias SET wc_category_id = ? WHERE id = ?");
+              qUpd.addBindValue(wcMatch);
+              qUpd.addBindValue(idFam);
+              if (qUpd.exec())
+                ++self->m_catEnlazadas;
+            }
+          }
+        }
+
+        // 2. Buscar familias con artículos disponible_online = 1 que aún no existen en WooCommerce
+        self->m_colaCategoriasCrear.clear();
+        QSqlQuery qPend(dbLoc);
+        if (qPend.exec(
+                "SELECT DISTINCT f.id, f.descripcion "
+                "FROM familias f "
+                "INNER JOIN articulos a ON a.familia = f.id "
+                "WHERE a.disponible_online = 1 "
+                "AND (f.wc_category_id IS NULL OR f.wc_category_id <= 0) "
+                "AND TRIM(COALESCE(f.descripcion, '')) <> ''")) {
+          while (qPend.next()) {
+            self->m_colaCategoriasCrear.append(
+                {qPend.value(0).toInt(), qPend.value(1).toString().trimmed()});
+          }
+        }
+
+        if (self->m_colaCategoriasCrear.isEmpty()) {
+          self->ui->pushButtonSyncCategorias->setEnabled(true);
+          QMessageBox::information(
+              self, tr("Categorías sincronizadas"),
+              tr("Se enlazaron %1 categoría(s) existente(s) por nombre.\n"
+                 "No hay nuevas categorías pendientes de crear en WooCommerce.")
+                  .arg(self->m_catEnlazadas));
+          self->ui->labelMensajeEstado->setText(
+              tr("Categorías sincronizadas (%1 enlazada(s)).").arg(self->m_catEnlazadas));
+          return;
+        }
+
+        QStringList nombresCrear;
+        for (const auto &par : self->m_colaCategoriasCrear) nombresCrear << par.second;
+
+        if (QMessageBox::question(
+                self, tr("Crear categorías en WooCommerce"),
+                tr("Se enlazaron %1 categoría(s) ya existente(s).\n\n"
+                   "Faltan %2 categoría(s) con artículos online por crear en WooCommerce:\n• %3\n\n"
+                   "¿Deseas crearlas ahora?")
+                    .arg(self->m_catEnlazadas)
+                    .arg(self->m_colaCategoriasCrear.size())
+                    .arg(nombresCrear.join(QStringLiteral("\n• "))),
+                QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
+          self->ui->pushButtonSyncCategorias->setEnabled(true);
+          return;
+        }
+
+        self->m_catCreadas = 0;
+        self->m_catErrores = 0;
+        self->m_catSyncEnCurso = true;
+        self->procesarSiguienteCategoriaCrear(0);
+      });
+}
+
+void DialogWooCommerce::procesarSiguienteCategoriaCrear(int pos) {
+  if (pos >= m_colaCategoriasCrear.size()) {
+    m_catSyncEnCurso = false;
+    ui->pushButtonSyncCategorias->setEnabled(true);
+    QMessageBox::information(
+        this, tr("Categorías sincronizadas"),
+        tr("Enlazadas existentes: %1\nCreadas en WooCommerce: %2\nErrores: %3")
+            .arg(m_catEnlazadas)
+            .arg(m_catCreadas)
+            .arg(m_catErrores));
+    ui->labelMensajeEstado->setText(
+        tr("Categorías sincronizadas (creadas: %1, enlazadas: %2).")
+            .arg(m_catCreadas)
+            .arg(m_catEnlazadas));
+    return;
+  }
+
+  const auto par = m_colaCategoriasCrear.at(pos);
+  ui->labelMensajeEstado->setText(
+      tr("Creando categoría %1/%2: %3...")
+          .arg(pos + 1)
+          .arg(m_colaCategoriasCrear.size())
+          .arg(par.second));
+
+  QPointer<DialogWooCommerce> self(this);
+  m_wcClient->crearCategoria(
+      par.second, 0, [self, pos, par](const WooCommerceRespuesta &resp) {
+        if (!self)
+          return;
+        if (resp.ok) {
+          const int newId = resp.json.object().value("id").toInt();
+          if (newId > 0 && conf) {
+            QSqlDatabase dbLoc = QSqlDatabase::database(conf->getConexionLocal());
+            QSqlQuery qUpd(dbLoc);
+            qUpd.prepare("UPDATE familias SET wc_category_id = ? WHERE id = ?");
+            qUpd.addBindValue(newId);
+            qUpd.addBindValue(par.first);
+            qUpd.exec();
+          }
+          ++self->m_catCreadas;
+        } else {
+          ++self->m_catErrores;
+        }
+        self->procesarSiguienteCategoriaCrear(pos + 1);
+      });
+}
+
+void DialogWooCommerce::on_pushButtonPublicarArticulos_clicked() {
+  if (m_artPublicacionEnCurso || m_catSyncEnCurso)
+    return;
+  if (!m_catalogoComparado) {
+    QMessageBox::information(
+        this, tr("Comparación previa requerida"),
+        tr("Pulsa primero 'Comparar con Web' para detectar qué artículos son nuevos, "
+           "tienen diferencias o deben pasar a borrador."));
+    return;
+  }
+
+  // Recoger checkboxes actuales desde la tabla
+  for (int r = 0; r < ui->tableWidgetArticulosLocales->rowCount(); ++r) {
+    QTableWidgetItem *item = ui->tableWidgetArticulosLocales->item(r, 0);
+    if (!item || !(item->flags() & Qt::ItemIsUserCheckable))
+      continue;
+    const int idx = item->data(Qt::UserRole).toInt();
+    if (idx >= 0 && idx < m_filasArticulos.size()) {
+      m_filasArticulos[idx].seleccionado = (item->checkState() == Qt::Checked);
+    }
+  }
+
+  // Determinar los artículos elegidos (checkboxes marcados o, en su defecto, filas seleccionadas)
+  QVector<int> elegidos;
+  for (int i = 0; i < m_filasArticulos.size(); ++i) {
+    if (m_filasArticulos[i].seleccionado)
+      elegidos.append(i);
+  }
+  if (elegidos.isEmpty() && ui->tableWidgetArticulosLocales->selectionModel()) {
+    const QModelIndexList filasSel =
+        ui->tableWidgetArticulosLocales->selectionModel()->selectedRows();
+    for (const QModelIndex &midx : filasSel) {
+      QTableWidgetItem *item = ui->tableWidgetArticulosLocales->item(midx.row(), 0);
+      if (!item)
+        continue;
+      const int idx = item->data(Qt::UserRole).toInt();
+      if (idx >= 0 && idx < m_filasArticulos.size() && !elegidos.contains(idx)) {
+        elegidos.append(idx);
+      }
+    }
+  }
+
+  int nCrear = 0, nAct = 0, nBorr = 0;
+  m_colaPublicarIndices.clear();
+  for (int idx : elegidos) {
+    const auto &f = m_filasArticulos[idx];
+    if (f.estado == EstadoSyncArticulo::PasarABorrador) {
+      ++nBorr;
+      m_colaPublicarIndices.append(idx);
+    } else if (f.tieneWeb) {
+      // Incluye ActualizarEnWeb y EnlazadoAlDia (permite forzar re-envío de HTML, categoría, peso o metadatos)
+      ++nAct;
+      m_colaPublicarIndices.append(idx);
+    } else {
+      // Incluye NuevoParaPublicar y SoloLocal
+      ++nCrear;
+      m_colaPublicarIndices.append(idx);
+    }
+  }
+
+  if (m_colaPublicarIndices.isEmpty()) {
+    QMessageBox::information(
+        this, tr("Sin selección"),
+        tr("Marca la casilla o selecciona la fila de al menos un artículo para publicar o actualizar."));
+    return;
+  }
+
+  if (QMessageBox::question(
+          this, tr("Confirmar publicación en WooCommerce"),
+          tr("Se enviarán a WooCommerce:\n"
+             "• %1 producto(s) nuevo(s)\n"
+             "• %2 actualización(es) de precio/stock/estado\n"
+             "• %3 producto(s) a borrador\n\n"
+             "No se modificarán las imágenes ni las marcas ya subidas en la web.\n¿Deseas continuar?")
+              .arg(nCrear).arg(nAct).arg(nBorr),
+          QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
+    return;
+  }
+
+  m_artCreados = 0;
+  m_artActualizados = 0;
+  m_artBorrador = 0;
+  m_artErrores = 0;
+  m_artMensajesError.clear();
+  m_artPublicacionEnCurso = true;
+
+  ui->pushButtonCompararCatalogo->setEnabled(false);
+  ui->pushButtonSyncCategorias->setEnabled(false);
+  ui->pushButtonPublicarArticulos->setEnabled(false);
+
+  procesarSiguienteArticuloPublicar(0);
+}
+
+void DialogWooCommerce::procesarSiguienteArticuloPublicar(int pos) {
+  if (pos >= m_colaPublicarIndices.size()) {
+    m_artPublicacionEnCurso = false;
+    ui->pushButtonCompararCatalogo->setEnabled(true);
+    ui->pushButtonSyncCategorias->setEnabled(true);
+    ui->pushButtonPublicarArticulos->setEnabled(true);
+
+    QString resumen = tr("Publicación finalizada.\nCreados: %1\nActualizados: %2\nA borrador: %3\nErrores: %4")
+                          .arg(m_artCreados)
+                          .arg(m_artActualizados)
+                          .arg(m_artBorrador)
+                          .arg(m_artErrores);
+    if (!m_artMensajesError.isEmpty()) {
+      resumen += tr("\n\nDetalles:\n") +
+                 m_artMensajesError.mid(0, 10).join(QLatin1Char('\n'));
+    }
+    QMessageBox::information(this, tr("Publicación en WooCommerce"), resumen);
+    compararCatalogoConWeb();
+    return;
+  }
+
+  const int idx = m_colaPublicarIndices.at(pos);
+  const FilaComparacionArticulo fila = m_filasArticulos.at(idx);
+  const ArticuloLocalWebRow &loc = fila.local;
+  const int stockWeb = qMax(0, loc.stockOrigen - loc.online.stockMinimoOnline);
+  const bool publicar = (fila.estado != EstadoSyncArticulo::PasarABorrador) &&
+                        loc.online.disponibleOnline;
+
+  const QJsonObject payload = WooCommerceClient::construirPayloadProducto(
+      loc.cod, loc.descripcionTpv, loc.notas, loc.pvp, loc.iva, stockWeb,
+      loc.familiaId, loc.wcCategoryId, loc.fabricanteNombre, loc.online,
+      publicar, loc.updatedAtStr);
+
+  ui->labelMensajeEstado->setText(
+      tr("Enviando artículo %1/%2: %3...")
+          .arg(pos + 1)
+          .arg(m_colaPublicarIndices.size())
+          .arg(loc.cod));
+
+  QPointer<DialogWooCommerce> self(this);
+  auto alTerminar = [self, pos, fila](const WooCommerceRespuesta &resp) {
+    if (!self)
+      return;
+    if (!resp.ok) {
+      ++self->m_artErrores;
+      self->m_artMensajesError
+          << tr("%1: %2").arg(fila.local.cod, resp.error);
+    } else {
+      const int wcIdResp = resp.json.object().value("id").toInt();
+      if (fila.estado == EstadoSyncArticulo::NuevoParaPublicar)
+        ++self->m_artCreados;
+      else if (fila.estado == EstadoSyncArticulo::PasarABorrador)
+        ++self->m_artBorrador;
+      else
+        ++self->m_artActualizados;
+
+      if (wcIdResp > 0 && conf) {
+        QSqlDatabase dbLoc = QSqlDatabase::database(conf->getConexionLocal());
+        if (dbLoc.isValid() && dbLoc.isOpen()) {
+          QSqlQuery qLink(dbLoc);
+          qLink.prepare("UPDATE articulos SET wc_product_id = ? WHERE cod = ?");
+          qLink.addBindValue(wcIdResp);
+          qLink.addBindValue(fila.local.cod);
+          qLink.exec();
+        }
+      }
+    }
+    self->procesarSiguienteArticuloPublicar(pos + 1);
+  };
+
+  if (fila.tieneWeb && fila.web.wcId > 0) {
+    m_wcClient->actualizarProducto(fila.web.wcId, payload, alTerminar);
+  } else {
+    m_wcClient->crearProducto(payload, alTerminar);
+  }
 }
 
 // ── Pestaña 3: Pedidos Online ──
@@ -1089,16 +1705,37 @@ void DialogWooCommerce::on_pushButtonImportarClientes_clicked() {
     return;
   sincronizarSeleccionDesdeTabla();
 
+  // Usar checkboxes marcados o, si no hay ninguno, las filas seleccionadas en la tabla
+  QVector<int> elegidos;
+  for (int i = 0; i < m_filasClientes.size(); ++i) {
+    if (m_filasClientes[i].seleccionado)
+      elegidos.append(i);
+  }
+  if (elegidos.isEmpty() && ui->tableWidgetClientesSync->selectionModel()) {
+    const QModelIndexList filasSel =
+        ui->tableWidgetClientesSync->selectionModel()->selectedRows();
+    for (const QModelIndex &midx : filasSel) {
+      QTableWidgetItem *item = ui->tableWidgetClientesSync->item(midx.row(), 0);
+      if (!item)
+        continue;
+      const int idx = item->data(Qt::UserRole).toInt();
+      if (idx >= 0 && idx < m_filasClientes.size() && !elegidos.contains(idx)) {
+        elegidos.append(idx);
+      }
+    }
+  }
+
   int nNuevos = 0, nActualizar = 0;
   QVector<int> indices;
-  for (int i = 0; i < m_filasClientes.size(); ++i) {
+  for (int i : elegidos) {
     const auto &f = m_filasClientes[i];
-    if (!f.seleccionado || !f.tieneWeb)
+    if (!f.tieneWeb)
       continue;
-    if (f.estado == EstadoSyncCliente::NuevoEnWeb) {
+    if (!f.tieneLocal) {
       ++nNuevos;
       indices.append(i);
-    } else if (f.estado == EstadoSyncCliente::CoincideSinEnlazarODiferencias) {
+    } else {
+      // Incluye CoincideSinEnlazarODiferencias y EnlazadoAlDia (permite forzar actualización)
       ++nActualizar;
       indices.append(i);
     }
@@ -1107,7 +1744,7 @@ void DialogWooCommerce::on_pushButtonImportarClientes_clicked() {
   if (indices.isEmpty()) {
     QMessageBox::information(
         this, tr("Sin selección"),
-        tr("Marca al menos un cliente 'Nuevo en Web' o 'Con diferencias' para importar o enlazar."));
+        tr("Marca o selecciona al menos un cliente que exista en WooCommerce para importar o actualizar."));
     return;
   }
 
@@ -1240,80 +1877,10 @@ void DialogWooCommerce::on_pushButtonImportarClientes_clicked() {
 
 QJsonObject DialogWooCommerce::construirPayloadClienteWeb(
     const ClienteLocalRow &loc, const WooCommerceConfig &cfg) const {
-  QJsonObject obj;
-  obj[QStringLiteral("email")] = loc.mail.trimmed();
-  obj[QStringLiteral("first_name")] = loc.nombre.trimmed();
-  obj[QStringLiteral("last_name")] = loc.apellidos.trimmed();
-
-  const QString paisBilling = loc.online.pais.trimmed().isEmpty()
-                                  ? cfg.paisDefecto
-                                  : loc.online.pais.trimmed().toUpper().left(2);
-  QJsonObject billing;
-  billing[QStringLiteral("first_name")] = loc.nombre.trimmed();
-  billing[QStringLiteral("last_name")] = loc.apellidos.trimmed();
-  billing[QStringLiteral("address_1")] = loc.direccion.trimmed();
-  billing[QStringLiteral("city")] = loc.localidad.trimmed();
-  billing[QStringLiteral("state")] = loc.provincia.trimmed();
-  billing[QStringLiteral("postcode")] = loc.cp.trimmed();
-  billing[QStringLiteral("country")] = paisBilling;
-  billing[QStringLiteral("email")] = loc.mail.trimmed();
-  billing[QStringLiteral("phone")] = loc.telefono.trimmed();
-  obj[QStringLiteral("billing")] = billing;
-
-  // Shipping: usar dirección alternativa si existe; si no, copiar billing
-  QJsonObject shipping;
-  if (!loc.online.envioDireccion.trimmed().isEmpty()) {
-    const QStringList partes =
-        loc.online.envioNombre.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
-    const QString shFirst = partes.isEmpty() ? loc.nombre.trimmed() : partes.first();
-    const QString shLast = partes.size() > 1 ? partes.mid(1).join(QLatin1Char(' ')) : QString();
-    shipping[QStringLiteral("first_name")] = shFirst;
-    shipping[QStringLiteral("last_name")] = shLast;
-    shipping[QStringLiteral("address_1")] = loc.online.envioDireccion.trimmed();
-    shipping[QStringLiteral("city")] = loc.online.envioLocalidad.trimmed();
-    shipping[QStringLiteral("state")] = loc.online.envioProvincia.trimmed();
-    shipping[QStringLiteral("postcode")] = loc.online.envioCp.trimmed();
-    shipping[QStringLiteral("country")] =
-        loc.online.envioPais.trimmed().isEmpty()
-            ? paisBilling
-            : loc.online.envioPais.trimmed().toUpper().left(2);
-    shipping[QStringLiteral("phone")] =
-        loc.online.envioTelefono.trimmed().isEmpty()
-            ? loc.telefono.trimmed()
-            : loc.online.envioTelefono.trimmed();
-  } else {
-    shipping[QStringLiteral("first_name")] = loc.nombre.trimmed();
-    shipping[QStringLiteral("last_name")] = loc.apellidos.trimmed();
-    shipping[QStringLiteral("address_1")] = loc.direccion.trimmed();
-    shipping[QStringLiteral("city")] = loc.localidad.trimmed();
-    shipping[QStringLiteral("state")] = loc.provincia.trimmed();
-    shipping[QStringLiteral("postcode")] = loc.cp.trimmed();
-    shipping[QStringLiteral("country")] = paisBilling;
-    shipping[QStringLiteral("phone")] = loc.telefono.trimmed();
-  }
-  obj[QStringLiteral("shipping")] = shipping;
-
-  if (cfg.guardarMetaClientes) {
-    QJsonArray meta;
-    QJsonObject mId;
-    mId[QStringLiteral("key")] = QStringLiteral("tpv_id_cliente");
-    mId[QStringLiteral("value")] = QString::number(loc.idCliente);
-    meta.append(mId);
-
-    QJsonObject mNif;
-    mNif[QStringLiteral("key")] = QStringLiteral("_billing_nif");
-    mNif[QStringLiteral("value")] = loc.nif.trimmed();
-    meta.append(mNif);
-
-    QJsonObject mDto;
-    mDto[QStringLiteral("key")] = QStringLiteral("tpv_descuento");
-    mDto[QStringLiteral("value")] = QString::number(loc.descuento, 'f', 2);
-    meta.append(mDto);
-
-    obj[QStringLiteral("meta_data")] = meta;
-  }
-
-  return obj;
+  return WooCommerceClient::construirPayloadCliente(
+      loc.idCliente, loc.nombre, loc.apellidos, loc.direccion, loc.cp,
+      loc.localidad, loc.provincia, loc.nif, loc.telefono, loc.mail,
+      loc.descuento, loc.online, cfg);
 }
 
 void DialogWooCommerce::on_pushButtonSubirClientes_clicked() {
@@ -1330,16 +1897,37 @@ void DialogWooCommerce::on_pushButtonSubirClientes_clicked() {
 
   sincronizarSeleccionDesdeTabla();
 
+  // Usar checkboxes marcados o, si no hay ninguno, las filas seleccionadas en la tabla
+  QVector<int> elegidos;
+  for (int i = 0; i < m_filasClientes.size(); ++i) {
+    if (m_filasClientes[i].seleccionado)
+      elegidos.append(i);
+  }
+  if (elegidos.isEmpty() && ui->tableWidgetClientesSync->selectionModel()) {
+    const QModelIndexList filasSel =
+        ui->tableWidgetClientesSync->selectionModel()->selectedRows();
+    for (const QModelIndex &midx : filasSel) {
+      QTableWidgetItem *item = ui->tableWidgetClientesSync->item(midx.row(), 0);
+      if (!item)
+        continue;
+      const int idx = item->data(Qt::UserRole).toInt();
+      if (idx >= 0 && idx < m_filasClientes.size() && !elegidos.contains(idx)) {
+        elegidos.append(idx);
+      }
+    }
+  }
+
   int nCrear = 0, nActualizar = 0;
   m_colaSubidaIndices.clear();
-  for (int i = 0; i < m_filasClientes.size(); ++i) {
+  for (int i : elegidos) {
     const auto &f = m_filasClientes[i];
-    if (!f.seleccionado || !f.tieneLocal || !esEmailValido(f.local.mail))
+    if (!f.tieneLocal || !esEmailValido(f.local.mail))
       continue;
-    if (f.estado == EstadoSyncCliente::SoloEnTpvConEmail) {
+    if (!f.tieneWeb) {
       ++nCrear;
       m_colaSubidaIndices.append(i);
-    } else if (f.estado == EstadoSyncCliente::CoincideSinEnlazarODiferencias) {
+    } else {
+      // Incluye CoincideSinEnlazarODiferencias y EnlazadoAlDia (permite forzar actualización)
       ++nActualizar;
       m_colaSubidaIndices.append(i);
     }
@@ -1348,7 +1936,7 @@ void DialogWooCommerce::on_pushButtonSubirClientes_clicked() {
   if (m_colaSubidaIndices.isEmpty()) {
     QMessageBox::information(
         this, tr("Sin selección"),
-        tr("Marca al menos un cliente con email válido ('Solo en TPV' o 'Con diferencias') para subir o actualizar en WooCommerce."));
+        tr("Marca o selecciona al menos un cliente con email válido para subir o actualizar en WooCommerce."));
     return;
   }
 
@@ -1493,6 +2081,22 @@ QString DialogWooCommerce::textoEstadoSyncCliente(EstadoSyncCliente estado) {
     return tr("Diferencias");
   case EstadoSyncCliente::SinEmail:
     return tr("Sin email");
+  }
+  return QString();
+}
+
+QString DialogWooCommerce::textoEstadoSyncArticulo(EstadoSyncArticulo estado) {
+  switch (estado) {
+  case EstadoSyncArticulo::SoloLocal:
+    return tr("Solo local");
+  case EstadoSyncArticulo::NuevoParaPublicar:
+    return tr("Nuevo");
+  case EstadoSyncArticulo::ActualizarEnWeb:
+    return tr("Actualizar");
+  case EstadoSyncArticulo::PasarABorrador:
+    return tr("A borrador");
+  case EstadoSyncArticulo::EnlazadoAlDia:
+    return tr("Al día");
   }
   return QString();
 }

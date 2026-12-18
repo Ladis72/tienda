@@ -28,6 +28,9 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QPointer>
 #include <QList>
 #include <QMap>
 #include <QMessageBox>
@@ -680,6 +683,8 @@ DatosOnlineArticulo Articulos::recogerDatosOnlineFormulario() const {
         ui->dateEditInicioOferta->date().toString("yyyy-MM-dd");
     d.fechaFinOferta = ui->dateEditFinOferta->date().toString("yyyy-MM-dd");
   }
+  d.wcProductId = m_wcProductIdActual;
+  d.wcMediaId = m_wcMediaIdActual;
   return d;
 }
 
@@ -695,6 +700,14 @@ void Articulos::cargarDatosOnlineEnFormulario(
   ui->checkBoxSoloRecogidaTienda->setChecked(online.soloRecogidaTienda);
   ui->checkBoxEnvioFrio->setChecked(online.envioFrio);
   ui->lineEditNombreOnline->setText(online.nombreOnline);
+  m_wcProductIdActual = online.wcProductId;
+  m_wcMediaIdActual = online.wcMediaId;
+  if (ui->labelEstadoWcArticulo) {
+    ui->labelEstadoWcArticulo->setText(
+        online.wcProductId > 0
+            ? tr("Enlazado en WooCommerce (ID #%1)").arg(online.wcProductId)
+            : tr("Sin enlazar en WooCommerce"));
+  }
 
   // Asegurar vuelta a vista visual al cargar o limpiar un artículo
   if (m_modoHtmlDescripcionOnline) {
@@ -1493,31 +1506,16 @@ void Articulos::on_pushButtonModificar_clicked() {
                             "No se pudieron guardar los cambios.");
     }
     recargarTabla();
-    // Conexiones de la pestaña Tienda Online (WooCommerce)
-  connect(ui->doubleSpinBoxPrecioOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->doubleSpinBoxDescuentoOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
-          [this](const QString &) { actualizarPrecioFinalOnline(); });
-  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
-          [this](bool activo) {
-            ui->dateEditInicioOferta->setEnabled(activo);
-            ui->dateEditFinOferta->setEnabled(activo);
-            if (activo &&
-                ui->dateEditFinOferta->date() <
-                    ui->dateEditInicioOferta->date()) {
-              QDate hoy = QDate::currentDate();
-              ui->dateEditInicioOferta->setDate(hoy);
-              ui->dateEditFinOferta->setDate(hoy.addDays(7));
-            }
-          });
-
-  if (mapper) {
+    if (mapper) {
       mapper->setCurrentIndex(idx);
       refrescarBotones(mapper->currentIndex());
+    }
+    // Tras guardar y refrescar la ficha: subir de inmediato a la nube y sincronizar WooCommerce en segundo plano
+    if (ok) {
+      if (auto *sm = SyncManager::instance()) {
+        sm->sincronizar();
+      }
+      sincronizarArticuloConWooCommerce(cod, datosOnline, true);
     }
   }
 }
@@ -2224,8 +2222,9 @@ void Articulos::on_pushButtonNuevo_clicked() {
 
   QStringList datos = recogerDatosFormulario();
   DatosOnlineArticulo datosOnline = recogerDatosOnlineFormulario();
-  if (base.insertarArticulo(QSqlDatabase::database(conf->getConexionLocal()),
-                            datos, &datosOnline)) {
+  const bool creado = base.insertarArticulo(
+      QSqlDatabase::database(conf->getConexionLocal()), datos, &datosOnline);
+  if (creado) {
     QMessageBox::information(this, "Éxito", "Artículo creado correctamente.");
   } else {
     QMessageBox::critical(
@@ -2233,6 +2232,12 @@ void Articulos::on_pushButtonNuevo_clicked() {
         "No se ha podido crear el artículo. Verifique los datos obligatorios.");
   }
   recargarTabla();
+  if (creado) {
+    if (auto *sm = SyncManager::instance()) {
+      sm->sincronizar();
+    }
+    sincronizarArticuloConWooCommerce(cod, datosOnline, true);
+  }
 }
 
 void Articulos::on_radioButtonVentasDia_clicked() { cargarVentas(); }
@@ -2611,4 +2616,241 @@ void Articulos::on_pushButtonHistorialPrecios_clicked() {
 
   HistorialPrecios dialog(codArticulo, this);
   dialog.exec();
+}
+
+void Articulos::on_pushButtonPublicarWooCommerce_clicked() {
+  const QString cod = ui->lineEditCod->text().trimmed();
+  if (cod.isEmpty()) {
+    QMessageBox::warning(this, tr("WooCommerce"),
+                         tr("Selecciona primero un artículo válido."));
+    return;
+  }
+  if (!validarFechasOfertaOnline())
+    return;
+
+  sincronizarArticuloConWooCommerce(cod, recogerDatosOnlineFormulario(), false);
+}
+
+void Articulos::sincronizarArticuloConWooCommerce(
+    const QString &cod, const DatosOnlineArticulo &online, bool silencioso) {
+  if (cod.trimmed().isEmpty())
+    return;
+
+  const WooCommerceConfig cfg = WooCommerceClient::cargarConfiguracion();
+  if (!cfg.habilitado || !cfg.tieneCredenciales()) {
+    if (!silencioso) {
+      QMessageBox::information(
+          this, tr("WooCommerce"),
+          tr("Activa la integración y configura las claves API en Configuración → WooCommerce."));
+    }
+    return;
+  }
+
+  if (silencioso) {
+    if (!cfg.syncAutoAlGuardar)
+      return;
+    if (cfg.soloPuestoPrincipal && conf && !conf->esPuestoPrincipal())
+      return;
+    // Solo enviar en automático si está disponible online, o si ya existía en WooCommerce y debe pasar a borrador
+    const bool debePasarABorrador =
+        (!online.disponibleOnline && cfg.ocultarSiNoDisponible &&
+         online.wcProductId > 0);
+    if (!online.disponibleOnline && !debePasarABorrador)
+      return;
+  }
+
+  if (!m_wcClient) {
+    m_wcClient = new WooCommerceClient(cfg, this);
+  } else {
+    m_wcClient->setConfiguracion(cfg);
+  }
+
+  QSqlDatabase dbLoc = QSqlDatabase::database(conf->getConexionLocal());
+  if (!dbLoc.isValid() || !dbLoc.isOpen()) {
+    if (!silencioso) {
+      QMessageBox::warning(this, tr("WooCommerce"),
+                           tr("La base de datos local no está disponible."));
+    }
+    return;
+  }
+
+  QString descTpv = ui->lineEditDesc->text().trimmed();
+  QString notas = ui->textEditNotas->toHtml();
+  QString pvpStr = ui->lineEditPvp->text().trimmed();
+  pvpStr.replace(',', '.');
+  double pvp = pvpStr.toDouble();
+  int iva = 10;
+  int stockOrigen = base.sumarStockArticulo(cod, conf->getConexionLocal()).toInt();
+  int familiaId = ui->lineEditCodFamila->text().trimmed().toInt();
+  int wcCategoryId = 0;
+  QString fabricanteNombre;
+  QString updatedAtStr;
+  int wcIdActual = online.wcProductId;
+
+  QSqlQuery qArt(dbLoc);
+  qArt.prepare(
+      "SELECT a.descripcion, a.notas, a.pvp, a.iva, a.familia, f.wc_category_id, "
+      "fab.nombre, a.updated_at, a.wc_product_id "
+      "FROM articulos a "
+      "LEFT JOIN familias f ON a.familia = f.id "
+      "LEFT JOIN fabricantes fab ON a.fabricante = fab.id "
+      "WHERE a.cod = ? LIMIT 1");
+  qArt.addBindValue(cod);
+  if (qArt.exec() && qArt.first()) {
+    descTpv = qArt.value(0).toString().trimmed();
+    notas = qArt.value(1).toString();
+    if (!conf || !conf->getUsarPreciosLocales()) {
+      pvp = qArt.value(2).toDouble();
+    }
+    iva = qArt.value(3).toInt();
+    familiaId = qArt.value(4).toInt();
+    wcCategoryId = qArt.value(5).toInt();
+    fabricanteNombre = qArt.value(6).toString().trimmed();
+    const QDateTime dt = qArt.value(7).toDateTime();
+    if (dt.isValid())
+      updatedAtStr = dt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    if (wcIdActual <= 0 && !qArt.value(8).isNull())
+      wcIdActual = qArt.value(8).toInt();
+  }
+
+  if (cfg.origenStock == QLatin1String("nube_total")) {
+    QSqlDatabase dbNube = base.obtenerConexionNube();
+    if (dbNube.isValid() && dbNube.isOpen()) {
+      QSqlQuery qSt(dbNube);
+      qSt.prepare("SELECT COALESCE(SUM(cantidad), 0) FROM stock_tiendas_nube WHERE cod = ?");
+      qSt.addBindValue(cod);
+      if (qSt.exec() && qSt.next()) {
+        stockOrigen = qSt.value(0).toInt();
+      }
+    }
+  }
+
+  const int stockWeb = qMax(0, stockOrigen - online.stockMinimoOnline);
+  const bool publicar = online.disponibleOnline;
+
+  if (!silencioso) {
+    const QString accionTxt =
+        (wcIdActual > 0)
+            ? tr("actualizar el producto WC #%1").arg(wcIdActual)
+            : tr("buscar por SKU '%1' o crear el producto en WooCommerce").arg(cod);
+
+    if (QMessageBox::question(
+            this, tr("Publicar en WooCommerce"),
+            tr("Se va a %1:\n\n"
+               "• Estado: %2\n"
+               "• Stock web: %3 uds. (%4)\n\n"
+               "Recuerda guardar la ficha si has hecho cambios locales antes de publicar.\n"
+               "No se modificarán las imágenes ni marcas existentes en la web.\n¿Continuar?")
+                .arg(accionTxt, publicar ? tr("Publicado") : tr("Borrador"))
+                .arg(stockWeb)
+                .arg(cfg.origenStock == QLatin1String("nube_total") ? tr("Nube") : tr("Local")),
+            QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
+      return;
+    }
+  }
+
+  const QJsonObject payload = WooCommerceClient::construirPayloadProducto(
+      cod, descTpv, notas, pvp, iva, stockWeb, familiaId, wcCategoryId,
+      fabricanteNombre, online, publicar, updatedAtStr);
+
+  if (!silencioso) {
+    ui->pushButtonPublicarWooCommerce->setEnabled(false);
+  }
+  if (ui->labelEstadoWcArticulo) {
+    ui->labelEstadoWcArticulo->setText(tr("⏳ Sincronizando con WooCommerce..."));
+  }
+
+  QPointer<Articulos> self(this);
+  auto enviarFinal = [self, cod, silencioso, publicar](int wcIdExistente,
+                                                       const QJsonObject &body) {
+    if (!self)
+      return;
+    auto alTerminar = [self, cod, wcIdExistente, silencioso,
+                       publicar](const WooCommerceRespuesta &resp) {
+      if (!self)
+        return;
+      if (!silencioso) {
+        self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
+      }
+      if (!resp.ok) {
+        qWarning() << "Error sincronizando artículo" << cod << "con WooCommerce:" << resp.error;
+        if (self->ui->labelEstadoWcArticulo) {
+          self->ui->labelEstadoWcArticulo->setText(
+              tr("⚠️ Error WooCommerce: %1").arg(resp.error));
+        }
+        if (!silencioso) {
+          QMessageBox::warning(self, tr("Error WooCommerce"), resp.error);
+        }
+        return;
+      }
+      const int idFinal = resp.json.object().value("id").toInt();
+      if (idFinal > 0) {
+        const bool cambioId = (self->m_wcProductIdActual != idFinal);
+        self->m_wcProductIdActual = idFinal;
+        QSqlDatabase dbSave = QSqlDatabase::database(conf->getConexionLocal());
+        QSqlQuery qUpd(dbSave);
+        qUpd.prepare("UPDATE articulos SET wc_product_id = ? WHERE cod = ?");
+        qUpd.addBindValue(idFinal);
+        qUpd.addBindValue(cod);
+        qUpd.exec();
+        // Propagar el nuevo wc_product_id a nubeCervantes si se acaba de enlazar
+        if (cambioId) {
+          if (auto *sm = SyncManager::instance()) {
+            sm->sincronizar();
+          }
+        }
+        if (self->ui->labelEstadoWcArticulo) {
+          self->ui->labelEstadoWcArticulo->setText(
+              publicar
+                  ? tr("✅ Sincronizado en WooCommerce (ID #%1)").arg(idFinal)
+                  : tr("✅ En borrador en WooCommerce (ID #%1)").arg(idFinal));
+        }
+      }
+      if (!silencioso) {
+        QMessageBox::information(
+            self, tr("WooCommerce"),
+            wcIdExistente > 0
+                ? tr("Producto actualizado correctamente en WooCommerce (ID #%1).").arg(idFinal)
+                : tr("Producto creado correctamente en WooCommerce (ID #%1).").arg(idFinal));
+      }
+    };
+
+    if (wcIdExistente > 0) {
+      self->m_wcClient->actualizarProducto(wcIdExistente, body, alTerminar);
+    } else {
+      self->m_wcClient->crearProducto(body, alTerminar);
+    }
+  };
+
+  if (wcIdActual > 0) {
+    enviarFinal(wcIdActual, payload);
+  } else {
+    // Evitar duplicados: comprobar antes por SKU si ya existe en la web
+    m_wcClient->listarProductos(
+        1, 1, QString(), cod,
+        [self, cod, payload, enviarFinal, silencioso](const WooCommerceRespuesta &resp) {
+          if (!self)
+            return;
+          if (!resp.ok) {
+            qWarning() << "Error buscando artículo por SKU" << cod << "en WooCommerce:" << resp.error;
+            if (!silencioso) {
+              self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
+            }
+            if (self->ui->labelEstadoWcArticulo) {
+              self->ui->labelEstadoWcArticulo->setText(
+                  tr("⚠️ Error WooCommerce: %1").arg(resp.error));
+            }
+            if (!silencioso) {
+              QMessageBox::warning(self, tr("Error WooCommerce"), resp.error);
+            }
+            return;
+          }
+          int wcEncontrado = 0;
+          const QJsonArray arr = resp.json.array();
+          if (!arr.isEmpty()) {
+            wcEncontrado = arr.first().toObject().value("id").toInt();
+          }
+          enviarFinal(wcEncontrado, payload);
+        });
+  }
 }

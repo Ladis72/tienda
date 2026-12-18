@@ -2,6 +2,7 @@
 #define CLIENTES_H
 #include "base_datos.h"
 #include "configuracion.h"
+#include "woocommerceclient.h"
 #include <QDataWidgetMapper>
 #include <QDate>
 #include <QDateTime>
@@ -113,9 +114,13 @@ private:
   QStringList recogerDatosFormulario();
   DatosOnlineCliente recogerDatosOnlineFormulario() const;
   void cargarDatosOnlineFormulario(const QSqlRecord &rec);
+  void sincronizarClienteConWooCommerceSiEnlazado(int idCliente,
+                                                  const QStringList &datos,
+                                                  const DatosOnlineCliente &online);
 
   bool mostrarVentasB = false;
   int m_wcCustomerIdActual = 0; // Conserva wc_customer_id al guardar la ficha
+  WooCommerceClient *m_wcClient = nullptr;
 };
 
 #endif // CLIENTES_H

@@ -1074,6 +1074,26 @@ QPushButton#pushButtonFotosLote:pressed {
              </property>
             </widget>
            </item>
+           <item>
+            <widget class="QLabel" name="labelEstadoWcArticulo">
+             <property name="styleSheet">
+              <string notr="true">color: #546e7a; font-size: 11px;</string>
+             </property>
+             <property name="text">
+              <string>Sin enlazar en WooCommerce</string>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <widget class="QPushButton" name="pushButtonPublicarWooCommerce">
+             <property name="toolTip">
+              <string>Publica o actualiza este artículo en WooCommerce sin modificar las imágenes ni marcas existentes en la web.</string>
+             </property>
+             <property name="text">
+              <string>⬆ Publicar / Actualizar en Web</string>
+             </property>
+            </widget>
+           </item>
           </layout>
          </widget>
         </item>

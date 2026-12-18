@@ -15,6 +15,7 @@
 #include "stock.h"
 #include "visorfacturas.h"
 #include "visorimagenes.h"
+#include "woocommerceclient.h"
 
 #include <QAction>
 #include <QDialog>
@@ -124,6 +125,8 @@ private slots:
 
     void on_treeWidgetStockTiendas_itemDoubleClicked(QTreeWidgetItem *item, int column);
 
+    void on_pushButtonPublicarWooCommerce_clicked();
+
 private:
     Ui::Articulos *ui;
 
@@ -140,6 +143,9 @@ private:
     bool m_modoHtmlDescripcionOnline = false;
     QAction *m_actHtmlDescOnline = nullptr;
     QList<QAction *> m_accionesFormatoDescOnline;
+    int m_wcProductIdActual = 0;
+    int m_wcMediaIdActual = 0;
+    WooCommerceClient *m_wcClient = nullptr;
     //Familias *F;
     void cargarDatosGrafico(DatosGrafico nuevosDatos);
 
@@ -149,6 +155,9 @@ private:
     void cargarDatosOnlineEnFormulario(const DatosOnlineArticulo &online);
     void actualizarPrecioFinalOnline();
     bool validarFechasOfertaOnline();
+    void sincronizarArticuloConWooCommerce(const QString &cod,
+                                           const DatosOnlineArticulo &online,
+                                           bool silencioso);
     void recargarTabla();
     void cargarVentas();
     bool eventFilter(QObject *obj, QEvent *event);

@@ -33,6 +33,8 @@ struct DatosOnlineArticulo
     bool soloRecogidaTienda = false;
     bool envioFrio = false;
     bool permitirSinStock = false;
+    int wcProductId = 0;                // <= 0 indica NULL en BD
+    int wcMediaId = 0;                  // <= 0 indica NULL en BD
 };
 
 /**
@@ -61,6 +63,10 @@ public:
         QString host, QString puerto, QString baseDatos, QString usuario, QString clave);
     /// @brief Comprueba y añade si faltan las columnas de tienda online en la tabla `articulos`.
     static void asegurarColumnasOnlineArticulos(QSqlDatabase db);
+    /// @brief Comprueba y añade si falta `wc_category_id` e índice en la tabla `familias`.
+    static void asegurarColumnasOnlineFamilias(QSqlDatabase db);
+    /// @brief Comprueba si `articulos` y `familias` tienen los enlaces WooCommerce requeridos.
+    static QStringList verificarEsquemaCatalogoOnline(QSqlDatabase db);
     /// @brief Extrae de un QSqlRecord los campos de tienda online con valores por defecto seguros.
     static DatosOnlineArticulo extraerDatosOnline(const QSqlRecord &rec);
     /// @brief Amplía de forma idempotente las columnas existentes y añade los campos de tienda online en `clientes`.

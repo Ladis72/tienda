@@ -138,8 +138,9 @@ void SyncManager::crearTablasSyncLocal() {
 
   // Asegurar existencia y columnas de las tablas del subsistema IA en local
   baseDatos::crearTablasIA(db);
-  // Asegurar columnas de tienda online en articulos (local)
+  // Asegurar columnas de tienda online en articulos y familias (local)
   baseDatos::asegurarColumnasOnlineArticulos(db);
+  baseDatos::asegurarColumnasOnlineFamilias(db);
   // Asegurar esquema ampliado y columnas de tienda online en clientes (local)
   baseDatos::asegurarColumnasOnlineClientes(db);
 
@@ -2517,8 +2518,9 @@ void SyncManager::prepararTablasRemotas() {
           "DEFAULT NULL");
   qN.exec("ALTER TABLE `usuarios` MODIFY COLUMN `clave` VARCHAR(64) NOT NULL");
 
-  // Asegurar columnas de tienda online (WooCommerce) en articulos de la nube
+  // Asegurar columnas de tienda online (WooCommerce) en articulos y familias de la nube
   baseDatos::asegurarColumnasOnlineArticulos(dbNube);
+  baseDatos::asegurarColumnasOnlineFamilias(dbNube);
   // Asegurar esquema ampliado y columnas de tienda online (WooCommerce) en clientes de la nube
   baseDatos::asegurarColumnasOnlineClientes(dbNube);
 

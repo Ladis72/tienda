@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include "base_datos.h"
 #include <QObject>
 #include <QPair>
 #include <QString>
@@ -30,6 +31,7 @@ struct WooCommerceConfig {
 
   // ── Sincronización y Catálogo ──
   bool soloPuestoPrincipal = true;
+  bool syncAutoAlGuardar = true; // Sincroniza en segundo plano al pulsar Modificar/Nuevo
   QString origenStock = QStringLiteral("tienda_local"); // "tienda_local" o "nube_total"
   bool preciosConIva = true;
   bool ocultarSiNoDisponible = true;
@@ -104,6 +106,10 @@ public:
   // ── Productos ──
   void listarProductos(int pagina, int porPagina, const QString &busqueda,
                        const QString &sku, Callback cb);
+  /// @brief Recorre paginadamente todos los productos de WooCommerce (máx. 50 páginas / 5.000 productos).
+  void listarTodosLosProductos(
+      std::function<void(bool ok, const QJsonArray &productos,
+                         const QString &error)> cb);
   void obtenerProducto(int productId, Callback cb);
   void crearProducto(const QJsonObject &datosProducto, Callback cb);
   void actualizarProducto(int productId, const QJsonObject &datosProducto,
@@ -113,7 +119,30 @@ public:
 
   // ── Categorías ──
   void listarCategorias(int pagina, int porPagina, Callback cb);
+  /// @brief Recorre paginadamente todas las categorías de WooCommerce (máx. 20 páginas).
+  void listarTodasLasCategorias(
+      std::function<void(bool ok, const QJsonArray &categorias,
+                         const QString &error)> cb);
   void crearCategoria(const QString &nombre, int parentId, Callback cb);
+
+  /// @brief Mapea el % de IVA del TPV al slug de clase fiscal real de WooCommerce.
+  static QString mapearClaseIvaWoo(int iva);
+
+  /// @brief Construye el JSON de producto compatible con shop.emeicjac.com.
+  /// Nunca incluye 'images' ni 'brands' para no sobrescribir los ya existentes en la web.
+  static QJsonObject construirPayloadProducto(
+      const QString &cod, const QString &descripcionTpv, const QString &notas,
+      double pvp, int iva, int stockWeb, int familiaId, int wcCategoryId,
+      const QString &fabricanteNombre, const DatosOnlineArticulo &online,
+      bool publicar, const QString &updatedAtStr = QString());
+
+  /// @brief Construye el JSON de cliente compatible con WooCommerce (/wc/v3/customers).
+  static QJsonObject construirPayloadCliente(
+      int idCliente, const QString &nombre, const QString &apellidos,
+      const QString &direccion, const QString &cp, const QString &localidad,
+      const QString &provincia, const QString &nif, const QString &telefono,
+      const QString &mail, double descuento, const DatosOnlineCliente &online,
+      const WooCommerceConfig &cfg);
 
   // ── Pedidos ──
   void listarPedidos(const QString &estado, const QString &fechaDesdeIso,
@@ -155,6 +184,18 @@ private:
   void descargarPaginaClientes(
       int pagina, std::shared_ptr<QJsonArray> acumulado,
       std::function<void(bool ok, const QJsonArray &clientes,
+                         const QString &error)> cb);
+
+  /// @brief Helper recursivo para descargar todas las páginas de productos.
+  void descargarPaginaProductos(
+      int pagina, std::shared_ptr<QJsonArray> acumulado,
+      std::function<void(bool ok, const QJsonArray &productos,
+                         const QString &error)> cb);
+
+  /// @brief Helper recursivo para descargar todas las páginas de categorías.
+  void descargarPaginaCategorias(
+      int pagina, std::shared_ptr<QJsonArray> acumulado,
+      std::function<void(bool ok, const QJsonArray &categorias,
                          const QString &error)> cb);
 
   WooCommerceConfig m_config;

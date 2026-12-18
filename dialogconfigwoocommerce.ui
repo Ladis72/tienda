@@ -369,6 +369,16 @@
             </property>
            </widget>
           </item>
+          <item>
+           <widget class="QCheckBox" name="checkBoxSyncAutoAlGuardar">
+            <property name="text">
+             <string>Sincronizar automáticamente con WooCommerce al pulsar Modificar/Nuevo en Artículos y Clientes</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
          </layout>
         </widget>
        </item>

@@ -109,6 +109,7 @@ WooCommerceConfig WooCommerceClient::cargarConfiguracion() {
 
   // Sincronización y Catálogo
   cfg.soloPuestoPrincipal = settings.value("soloPuestoPrincipal", true).toBool();
+  cfg.syncAutoAlGuardar = settings.value("syncAutoAlGuardar", true).toBool();
   const QString origenStock =
       settings.value("origenStock", QStringLiteral("tienda_local")).toString().trimmed();
   cfg.origenStock = (origenStock == QLatin1String("nube_total"))
@@ -168,6 +169,7 @@ void WooCommerceClient::guardarConfiguracion(const WooCommerceConfig &cfg) {
 
   // Sincronización y Catálogo
   settings.setValue("soloPuestoPrincipal", cfg.soloPuestoPrincipal);
+  settings.setValue("syncAutoAlGuardar", cfg.syncAutoAlGuardar);
   settings.setValue("origenStock",
                     (cfg.origenStock == QLatin1String("nube_total"))
                         ? QStringLiteral("nube_total")
@@ -445,6 +447,51 @@ void WooCommerceClient::listarProductos(int pagina, int porPagina,
                  QJsonObject(), std::move(cb));
 }
 
+void WooCommerceClient::listarTodosLosProductos(
+    std::function<void(bool ok, const QJsonArray &productos,
+                       const QString &error)> cb) {
+  auto acumulado = std::make_shared<QJsonArray>();
+  descargarPaginaProductos(1, acumulado, std::move(cb));
+}
+
+void WooCommerceClient::descargarPaginaProductos(
+    int pagina, std::shared_ptr<QJsonArray> acumulado,
+    std::function<void(bool ok, const QJsonArray &productos,
+                       const QString &error)> cb) {
+  constexpr int kMaxPaginasProductos = 50; // Límite de seguridad: 5.000 productos
+  constexpr int kPorPagina = 100;
+
+  QPointer<WooCommerceClient> self(this);
+  listarProductos(
+      pagina, kPorPagina, QString(), QString(),
+      [self, pagina, acumulado, cb](const WooCommerceRespuesta &resp) {
+        if (!self)
+          return;
+        if (!resp.ok) {
+          if (cb)
+            cb(false, QJsonArray(), resp.error);
+          return;
+        }
+        const QJsonArray lote = resp.json.array();
+        for (const QJsonValue &v : lote) {
+          acumulado->append(v);
+        }
+
+        const bool hayMasPorHeader =
+            (resp.totalPaginas > 0 && pagina < resp.totalPaginas);
+        const bool hayMasPorTamano =
+            (resp.totalPaginas <= 0 && lote.size() == kPorPagina);
+        if ((hayMasPorHeader || hayMasPorTamano) &&
+            pagina < kMaxPaginasProductos) {
+          self->descargarPaginaProductos(pagina + 1, acumulado, cb);
+          return;
+        }
+
+        if (cb)
+          cb(true, *acumulado, QString());
+      });
+}
+
 void WooCommerceClient::obtenerProducto(int productId, Callback cb) {
   enviarPeticion(QStringLiteral("GET"),
                  QStringLiteral("products/%1").arg(productId), QueryParams(),
@@ -494,6 +541,51 @@ void WooCommerceClient::listarCategorias(int pagina, int porPagina,
                  params, QJsonObject(), std::move(cb));
 }
 
+void WooCommerceClient::listarTodasLasCategorias(
+    std::function<void(bool ok, const QJsonArray &categorias,
+                       const QString &error)> cb) {
+  auto acumulado = std::make_shared<QJsonArray>();
+  descargarPaginaCategorias(1, acumulado, std::move(cb));
+}
+
+void WooCommerceClient::descargarPaginaCategorias(
+    int pagina, std::shared_ptr<QJsonArray> acumulado,
+    std::function<void(bool ok, const QJsonArray &categorias,
+                       const QString &error)> cb) {
+  constexpr int kMaxPaginasCategorias = 20;
+  constexpr int kPorPagina = 100;
+
+  QPointer<WooCommerceClient> self(this);
+  listarCategorias(
+      pagina, kPorPagina,
+      [self, pagina, acumulado, cb](const WooCommerceRespuesta &resp) {
+        if (!self)
+          return;
+        if (!resp.ok) {
+          if (cb)
+            cb(false, QJsonArray(), resp.error);
+          return;
+        }
+        const QJsonArray lote = resp.json.array();
+        for (const QJsonValue &v : lote) {
+          acumulado->append(v);
+        }
+
+        const bool hayMasPorHeader =
+            (resp.totalPaginas > 0 && pagina < resp.totalPaginas);
+        const bool hayMasPorTamano =
+            (resp.totalPaginas <= 0 && lote.size() == kPorPagina);
+        if ((hayMasPorHeader || hayMasPorTamano) &&
+            pagina < kMaxPaginasCategorias) {
+          self->descargarPaginaCategorias(pagina + 1, acumulado, cb);
+          return;
+        }
+
+        if (cb)
+          cb(true, *acumulado, QString());
+      });
+}
+
 void WooCommerceClient::crearCategoria(const QString &nombre, int parentId,
                                        Callback cb) {
   QJsonObject body;
@@ -502,6 +594,189 @@ void WooCommerceClient::crearCategoria(const QString &nombre, int parentId,
     body[QStringLiteral("parent")] = parentId;
   enviarPeticion(QStringLiteral("POST"), QStringLiteral("products/categories"),
                  QueryParams(), body, std::move(cb));
+}
+
+QString WooCommerceClient::mapearClaseIvaWoo(int iva) {
+  if (iva == 0)
+    return QStringLiteral("zero-rate");
+  if (iva > 0 && iva <= 5)
+    return QStringLiteral("tasa-superreducida");
+  if (iva > 5 && iva <= 14)
+    return QStringLiteral("reduced-rate");
+  return QString(); // Tasa estándar (21%)
+}
+
+QJsonObject WooCommerceClient::construirPayloadProducto(
+    const QString &cod, const QString &descripcionTpv, const QString &notas,
+    double pvp, int iva, int stockWeb, int familiaId, int wcCategoryId,
+    const QString &fabricanteNombre, const DatosOnlineArticulo &online,
+    bool publicar, const QString &updatedAtStr) {
+  QJsonObject obj;
+  const QString nombre = online.nombreOnline.trimmed().isEmpty()
+                             ? descripcionTpv.trimmed()
+                             : online.nombreOnline.trimmed();
+  obj[QStringLiteral("name")] = nombre;
+  obj[QStringLiteral("sku")] = cod.trimmed();
+  obj[QStringLiteral("type")] = QStringLiteral("simple");
+  obj[QStringLiteral("status")] =
+      publicar ? QStringLiteral("publish") : QStringLiteral("draft");
+  obj[QStringLiteral("featured")] = online.destacadoOnline;
+
+  const QString desc = online.descripcionOnline.trimmed().isEmpty()
+                           ? notas
+                           : online.descripcionOnline;
+  if (!desc.trimmed().isEmpty()) {
+    obj[QStringLiteral("description")] = desc;
+  }
+
+  const double precioBase = (online.precioOnline > 0.0) ? online.precioOnline : pvp;
+  obj[QStringLiteral("regular_price")] = QString::number(qMax(0.0, precioBase), 'f', 2);
+
+  if (online.descuentoOnline > 0.0 && online.descuentoOnline < 100.0) {
+    const double precioFinal = precioBase * (1.0 - (online.descuentoOnline / 100.0));
+    obj[QStringLiteral("sale_price")] = QString::number(qMax(0.0, precioFinal), 'f', 2);
+  } else {
+    obj[QStringLiteral("sale_price")] = QStringLiteral("");
+  }
+
+  obj[QStringLiteral("date_on_sale_from")] = online.fechaInicioOferta.trimmed();
+  obj[QStringLiteral("date_on_sale_to")] = online.fechaFinOferta.trimmed();
+
+  obj[QStringLiteral("tax_status")] = QStringLiteral("taxable");
+  obj[QStringLiteral("tax_class")] = mapearClaseIvaWoo(iva);
+
+  const int stockSeguro = qMax(0, stockWeb);
+  obj[QStringLiteral("manage_stock")] = true;
+  obj[QStringLiteral("stock_quantity")] = stockSeguro;
+  obj[QStringLiteral("backorders")] =
+      online.permitirSinStock ? QStringLiteral("yes") : QStringLiteral("no");
+  obj[QStringLiteral("stock_status")] =
+      (stockSeguro > 0)
+          ? QStringLiteral("instock")
+          : (online.permitirSinStock ? QStringLiteral("onbackorder")
+                                     : QStringLiteral("outofstock"));
+
+  if (online.pesoGramos > 0) {
+    obj[QStringLiteral("weight")] =
+        QString::number(online.pesoGramos / 1000.0, 'f', 3);
+  }
+
+  if (wcCategoryId > 0) {
+    QJsonArray cats;
+    QJsonObject cat;
+    cat[QStringLiteral("id")] = wcCategoryId;
+    cats.append(cat);
+    obj[QStringLiteral("categories")] = cats;
+  }
+
+  // Metadatos compatibles con shop.emeicjac.com (sin tocar nunca 'images' ni 'brands')
+  QJsonArray meta;
+  auto addMeta = [&meta](const QString &key, const QString &val) {
+    QJsonObject m;
+    m[QStringLiteral("key")] = key;
+    m[QStringLiteral("value")] = val;
+    meta.append(m);
+  };
+  if (!fabricanteNombre.trimmed().isEmpty()) {
+    addMeta(QStringLiteral("_nube_fabricante"), fabricanteNombre.trimmed());
+  }
+  if (familiaId > 0) {
+    addMeta(QStringLiteral("_nube_familia_id"), QString::number(familiaId));
+  }
+  addMeta(QStringLiteral("_nube_descuento_online"),
+          QString::number(online.descuentoOnline, 'f', 2));
+  addMeta(QStringLiteral("_nube_solo_recogida_tienda"),
+          online.soloRecogidaTienda ? QStringLiteral("1") : QStringLiteral("0"));
+  addMeta(QStringLiteral("_nube_envio_frio"),
+          online.envioFrio ? QStringLiteral("1") : QStringLiteral("0"));
+  if (!updatedAtStr.trimmed().isEmpty()) {
+    addMeta(QStringLiteral("_nube_updated_at"), updatedAtStr.trimmed());
+  }
+  obj[QStringLiteral("meta_data")] = meta;
+
+  return obj;
+}
+
+QJsonObject WooCommerceClient::construirPayloadCliente(
+    int idCliente, const QString &nombre, const QString &apellidos,
+    const QString &direccion, const QString &cp, const QString &localidad,
+    const QString &provincia, const QString &nif, const QString &telefono,
+    const QString &mail, double descuento, const DatosOnlineCliente &online,
+    const WooCommerceConfig &cfg) {
+  QJsonObject obj;
+  obj[QStringLiteral("email")] = mail.trimmed();
+  obj[QStringLiteral("first_name")] = nombre.trimmed();
+  obj[QStringLiteral("last_name")] = apellidos.trimmed();
+
+  const QString paisBilling = online.pais.trimmed().isEmpty()
+                                  ? cfg.paisDefecto
+                                  : online.pais.trimmed().toUpper().left(2);
+  QJsonObject billing;
+  billing[QStringLiteral("first_name")] = nombre.trimmed();
+  billing[QStringLiteral("last_name")] = apellidos.trimmed();
+  billing[QStringLiteral("address_1")] = direccion.trimmed();
+  billing[QStringLiteral("city")] = localidad.trimmed();
+  billing[QStringLiteral("state")] = provincia.trimmed();
+  billing[QStringLiteral("postcode")] = cp.trimmed();
+  billing[QStringLiteral("country")] = paisBilling;
+  billing[QStringLiteral("email")] = mail.trimmed();
+  billing[QStringLiteral("phone")] = telefono.trimmed();
+  obj[QStringLiteral("billing")] = billing;
+
+  // Shipping: usar dirección alternativa si existe; si no, copiar billing
+  QJsonObject shipping;
+  if (!online.envioDireccion.trimmed().isEmpty()) {
+    const QStringList partes =
+        online.envioNombre.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    const QString shFirst = partes.isEmpty() ? nombre.trimmed() : partes.first();
+    const QString shLast = partes.size() > 1 ? partes.mid(1).join(QLatin1Char(' ')) : QString();
+    shipping[QStringLiteral("first_name")] = shFirst;
+    shipping[QStringLiteral("last_name")] = shLast;
+    shipping[QStringLiteral("address_1")] = online.envioDireccion.trimmed();
+    shipping[QStringLiteral("city")] = online.envioLocalidad.trimmed();
+    shipping[QStringLiteral("state")] = online.envioProvincia.trimmed();
+    shipping[QStringLiteral("postcode")] = online.envioCp.trimmed();
+    shipping[QStringLiteral("country")] =
+        online.envioPais.trimmed().isEmpty()
+            ? paisBilling
+            : online.envioPais.trimmed().toUpper().left(2);
+    shipping[QStringLiteral("phone")] =
+        online.envioTelefono.trimmed().isEmpty()
+            ? telefono.trimmed()
+            : online.envioTelefono.trimmed();
+  } else {
+    shipping[QStringLiteral("first_name")] = nombre.trimmed();
+    shipping[QStringLiteral("last_name")] = apellidos.trimmed();
+    shipping[QStringLiteral("address_1")] = direccion.trimmed();
+    shipping[QStringLiteral("city")] = localidad.trimmed();
+    shipping[QStringLiteral("state")] = provincia.trimmed();
+    shipping[QStringLiteral("postcode")] = cp.trimmed();
+    shipping[QStringLiteral("country")] = paisBilling;
+    shipping[QStringLiteral("phone")] = telefono.trimmed();
+  }
+  obj[QStringLiteral("shipping")] = shipping;
+
+  if (cfg.guardarMetaClientes) {
+    QJsonArray meta;
+    QJsonObject mId;
+    mId[QStringLiteral("key")] = QStringLiteral("tpv_id_cliente");
+    mId[QStringLiteral("value")] = QString::number(idCliente);
+    meta.append(mId);
+
+    QJsonObject mNif;
+    mNif[QStringLiteral("key")] = QStringLiteral("_billing_nif");
+    mNif[QStringLiteral("value")] = nif.trimmed();
+    meta.append(mNif);
+
+    QJsonObject mDto;
+    mDto[QStringLiteral("key")] = QStringLiteral("tpv_descuento");
+    mDto[QStringLiteral("value")] = QString::number(descuento, 'f', 2);
+    meta.append(mDto);
+
+    obj[QStringLiteral("meta_data")] = meta;
+  }
+
+  return obj;
 }
 
 // ── Pedidos ──

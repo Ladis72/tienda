@@ -247,6 +247,13 @@
           </widget>
          </item>
          <item>
+          <widget class="QPushButton" name="pushButtonCompararCatalogo">
+           <property name="text">
+            <string>Comparar con Web</string>
+           </property>
+          </widget>
+         </item>
+         <item>
           <widget class="QLabel" name="labelResumenLocal">
            <property name="text">
             <string>0 artículos</string>
@@ -267,9 +274,48 @@
           <enum>QAbstractItemView::SelectionBehavior::SelectRows</enum>
          </property>
          <property name="sortingEnabled">
-          <bool>true</bool>
+          <bool>false</bool>
          </property>
         </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="horizontalLayoutAccionesCatalogo">
+         <item>
+          <widget class="QPushButton" name="pushButtonMarcarArtPendientes">
+           <property name="text">
+            <string>Marcar pendientes</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="pushButtonDesmarcarArticulos">
+           <property name="text">
+            <string>Desmarcar</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="pushButtonSyncCategorias">
+           <property name="text">
+            <string>Sincronizar Categorías</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <spacer name="horizontalSpacerAccionesCatalogo">
+           <property name="orientation">
+            <enum>Qt::Orientation::Horizontal</enum>
+           </property>
+          </spacer>
+         </item>
+         <item>
+          <widget class="QPushButton" name="pushButtonPublicarArticulos">
+           <property name="text">
+            <string>⬆ Publicar / Actualizar en Web</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
        </item>
       </layout>
      </widget>

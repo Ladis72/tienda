@@ -51,6 +51,7 @@ void DialogConfigWooCommerce::cargarEnFormulario(const WooCommerceConfig &cfg) {
 
   // ── Sincronización y Catálogo ──
   ui->checkBoxSoloPuestoPrincipal->setChecked(cfg.soloPuestoPrincipal);
+  ui->checkBoxSyncAutoAlGuardar->setChecked(cfg.syncAutoAlGuardar);
   const int idxStock = ui->comboBoxOrigenStock->findData(cfg.origenStock);
   ui->comboBoxOrigenStock->setCurrentIndex(idxStock >= 0 ? idxStock : 0);
   ui->checkBoxPreciosConIva->setChecked(cfg.preciosConIva);
@@ -84,6 +85,7 @@ WooCommerceConfig DialogConfigWooCommerce::recogerDeFormulario() const {
 
   // ── Sincronización y Catálogo ──
   cfg.soloPuestoPrincipal = ui->checkBoxSoloPuestoPrincipal->isChecked();
+  cfg.syncAutoAlGuardar = ui->checkBoxSyncAutoAlGuardar->isChecked();
   const QString stock = ui->comboBoxOrigenStock->currentData().toString().trimmed();
   cfg.origenStock = stock.isEmpty() ? QStringLiteral("tienda_local") : stock;
   cfg.preciosConIva = ui->checkBoxPreciosConIva->isChecked();

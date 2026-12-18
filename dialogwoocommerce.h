@@ -38,6 +38,11 @@ private slots:
   void on_pushButtonPrevWeb_clicked();
   void on_pushButtonNextWeb_clicked();
   void on_pushButtonRefrescarLocal_clicked();
+  void on_pushButtonCompararCatalogo_clicked();
+  void on_pushButtonMarcarArtPendientes_clicked();
+  void on_pushButtonDesmarcarArticulos_clicked();
+  void on_pushButtonSyncCategorias_clicked();
+  void on_pushButtonPublicarArticulos_clicked();
   void on_pushButtonRefrescarPedidos_clicked();
   void on_pushButtonCompararClientes_clicked();
   void on_pushButtonMarcarWebATpv_clicked();
@@ -115,8 +120,57 @@ private:
   /// @brief Solicita la página indicada del catálogo web en WooCommerce.
   void cargarCatalogoWeb(int pagina);
 
-  /// @brief Carga desde MariaDB local los artículos preparados para la web.
+  struct ArticuloLocalWebRow {
+    QString cod;
+    QString descripcionTpv;
+    QString notas;
+    double pvp = 0.0;
+    int iva = 10;
+    int stockOrigen = 0;
+    int familiaId = 0;
+    QString familiaNombre;
+    int wcCategoryId = 0;
+    QString fabricanteNombre;
+    QString updatedAtStr;
+    DatosOnlineArticulo online;
+  };
+
+  struct ProductoWebResumen {
+    int wcId = 0;
+    QString sku;
+    QString name;
+    QString status;
+    double regularPrice = 0.0;
+    bool tieneSalePrice = false;
+    double salePrice = 0.0;
+    bool tieneStock = false;
+    int stockQty = 0;
+  };
+
+  enum class EstadoSyncArticulo {
+    SoloLocal,
+    NuevoParaPublicar,
+    ActualizarEnWeb,
+    PasarABorrador,
+    EnlazadoAlDia
+  };
+
+  struct FilaComparacionArticulo {
+    EstadoSyncArticulo estado = EstadoSyncArticulo::SoloLocal;
+    bool tieneWeb = false;
+    bool seleccionado = false;
+    QString detalle;
+    ArticuloLocalWebRow local;
+    ProductoWebResumen web;
+  };
+
+  /// @brief Carga los artículos locales y, si se proporciona mapa web, compara precios, stock y estado.
   void cargarArticulosLocales();
+  void pintarTablaArticulosSync();
+  void compararCatalogoConWeb();
+  void procesarSiguienteCategoriaCrear(int pos);
+  void procesarSiguienteArticuloPublicar(int pos);
+  static QString textoEstadoSyncArticulo(EstadoSyncArticulo estado);
 
   /// @brief Solicita los pedidos online desde WooCommerce según los filtros activos.
   void cargarPedidosWeb();
@@ -160,13 +214,33 @@ private:
   QVector<FilaComparacionCliente> m_filasClientes;
   bool m_pintandoTablaClientes = false;
 
-  // Estado de la cola secuencial de subida TPV → Web
+  QVector<FilaComparacionArticulo> m_filasArticulos;
+  bool m_pintandoTablaArticulos = false;
+  bool m_catalogoComparado = false;
+
+  // Estado de la cola secuencial de subida TPV → Web (clientes)
   QVector<int> m_colaSubidaIndices;
   int m_subidaCreados = 0;
   int m_subidaActualizados = 0;
   int m_subidaErrores = 0;
   QStringList m_subidaMensajesError;
   bool m_subidaEnCurso = false;
+
+  // Estado de la cola secuencial de categorías (TPV → Web)
+  QVector<QPair<int, QString>> m_colaCategoriasCrear;
+  int m_catEnlazadas = 0;
+  int m_catCreadas = 0;
+  int m_catErrores = 0;
+  bool m_catSyncEnCurso = false;
+
+  // Estado de la cola secuencial de artículos (TPV → Web)
+  QVector<int> m_colaPublicarIndices;
+  int m_artCreados = 0;
+  int m_artActualizados = 0;
+  int m_artBorrador = 0;
+  int m_artErrores = 0;
+  QStringList m_artMensajesError;
+  bool m_artPublicacionEnCurso = false;
 };
 
 #endif // DIALOGWOOCOMMERCE_H

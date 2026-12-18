@@ -5,6 +5,7 @@
 #include "saneadorglobal.h"
 #include "syncmanager.h"
 #include <QMessageBox>
+#include <QPointer>
 #include <QToolTip>
 #include "gestorencargosdialog.h"
 
@@ -1128,12 +1129,18 @@ void Clientes::on_pushButtonNuevo_clicked() {
   }
 
   recargarTabla();
+  if (auto *sm = SyncManager::instance()) {
+    sm->sincronizar();
+  }
+  sincronizarClienteConWooCommerceSiEnlazado(datos.value(0).toInt(), datos,
+                                             datosOnline);
 }
 
 void Clientes::on_pushButtonModificar_clicked() {
   QStringList datos = recogerDatosFormulario();
   DatosOnlineCliente datosOnline = recogerDatosOnlineFormulario();
   int i = mapper.currentIndex();
+  bool guardadoOk = false;
 
   QMessageBox msgBox;
   msgBox.setText("MODIFICACION");
@@ -1146,6 +1153,7 @@ void Clientes::on_pushButtonModificar_clicked() {
     // automáticamente según la cola de sincronización (sync_cola).
     if (base.modificarCliente(QSqlDatabase::database(nombreConexionLocal),
                               datos, ui->lineEditCod->text(), &datosOnline)) {
+      guardadoOk = true;
       msgBox.setText("Guardado con exito");
       msgBox.setInformativeText(
           "El registro se ha modificado correctamente");
@@ -1163,6 +1171,61 @@ void Clientes::on_pushButtonModificar_clicked() {
   recargarTabla();
   mapper.setCurrentIndex(i);
   refrescarBotones(i);
+  if (guardadoOk) {
+    if (auto *sm = SyncManager::instance()) {
+      sm->sincronizar();
+    }
+    sincronizarClienteConWooCommerceSiEnlazado(ui->lineEditCod->text().toInt(),
+                                               datos, datosOnline);
+  }
+}
+
+void Clientes::sincronizarClienteConWooCommerceSiEnlazado(
+    int idCliente, const QStringList &datos, const DatosOnlineCliente &online) {
+  if (online.wcCustomerId <= 0 || datos.size() < 12)
+    return;
+
+  const QString mail = datos.at(10).trimmed();
+  const int at = mail.indexOf(QLatin1Char('@'));
+  if (at <= 0 || mail.indexOf(QLatin1Char('.'), at + 2) <= at + 1)
+    return;
+
+  const WooCommerceConfig cfg = WooCommerceClient::cargarConfiguracion();
+  if (!cfg.habilitado || !cfg.tieneCredenciales() || !cfg.syncAutoAlGuardar ||
+      !cfg.syncClientesBidireccional) {
+    return;
+  }
+  if (cfg.soloPuestoPrincipal && conf && !conf->esPuestoPrincipal()) {
+    return;
+  }
+
+  if (!m_wcClient) {
+    m_wcClient = new WooCommerceClient(cfg, this);
+  } else {
+    m_wcClient->setConfiguracion(cfg);
+  }
+
+  const QJsonObject payload = WooCommerceClient::construirPayloadCliente(
+      idCliente, datos.at(1), datos.at(2), datos.at(3), datos.at(4),
+      datos.at(5), datos.at(6), datos.at(7), datos.at(8), mail,
+      datos.at(11).toDouble(), online, cfg);
+
+  const int wcId = online.wcCustomerId;
+  ui->labelWcCustomerId->setText(tr("WC ID: #%1 ⏳").arg(wcId));
+
+  QPointer<Clientes> self(this);
+  m_wcClient->actualizarCliente(
+      wcId, payload, [self, wcId](const WooCommerceRespuesta &resp) {
+        if (!self)
+          return;
+        if (resp.ok) {
+          self->ui->labelWcCustomerId->setText(tr("WC ID: #%1 ✓").arg(wcId));
+        } else {
+          qWarning() << "Error actualizando cliente WC #" << wcId << ":" << resp.error;
+          self->ui->labelWcCustomerId->setText(tr("WC ID: #%1 ⚠️").arg(wcId));
+          self->ui->labelWcCustomerId->setToolTip(resp.error);
+        }
+      });
 }
 
 void Clientes::on_pushButtonBorrar_clicked() {

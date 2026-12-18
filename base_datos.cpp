@@ -86,8 +86,9 @@ bool baseDatos::conectar(QString host, QString puerto, QString baseDatos,
       queryAlter.exec("ALTER TABLE pedidos ADD COLUMN notas TEXT NULL");
   }
 
-  // Asegurar las columnas para la tienda online (WooCommerce) en 'articulos'
+  // Asegurar las columnas para la tienda online (WooCommerce) en 'articulos' y 'familias'
   asegurarColumnasOnlineArticulos(db);
+  asegurarColumnasOnlineFamilias(db);
   // Asegurar esquema ampliado y columnas de tienda online (WooCommerce) en 'clientes'
   asegurarColumnasOnlineClientes(db);
 
@@ -131,6 +132,8 @@ void baseDatos::asegurarColumnasOnlineArticulos(QSqlDatabase db) {
       {"solo_recogida_tienda", "TINYINT(1) NOT NULL DEFAULT 0"},
       {"envio_frio", "TINYINT(1) NOT NULL DEFAULT 0"},
       {"permitir_sin_stock", "TINYINT(1) NOT NULL DEFAULT 0"},
+      {"wc_product_id", "INT(11) DEFAULT NULL"},
+      {"wc_media_id", "INT(11) DEFAULT NULL"},
   };
 
   for (const auto &col : columnas) {
@@ -145,6 +148,86 @@ void baseDatos::asegurarColumnasOnlineArticulos(QSqlDatabase db) {
       }
     }
   }
+
+  // Asegurar índice en wc_product_id para búsquedas rápidas de enlace WooCommerce
+  QSqlQuery qIdx(db);
+  if (qIdx.exec("SELECT COUNT(*) FROM information_schema.statistics "
+                "WHERE table_schema = DATABASE() AND table_name = 'articulos' "
+                "AND index_name = 'idx_articulos_wc_product_id'") &&
+      qIdx.next() && qIdx.value(0).toInt() == 0) {
+    QSqlQuery qAddIdx(db);
+    if (!qAddIdx.exec("ALTER TABLE `articulos` ADD INDEX `idx_articulos_wc_product_id` (`wc_product_id`)")) {
+      qWarning() << "Error creando índice idx_articulos_wc_product_id en articulos:"
+                 << qAddIdx.lastError().text();
+    }
+  }
+}
+
+void baseDatos::asegurarColumnasOnlineFamilias(QSqlDatabase db) {
+  if (!db.isValid() || !db.isOpen())
+    return;
+
+  QSqlQuery qCol(db);
+  if (qCol.exec("SELECT COUNT(*) FROM information_schema.columns "
+                "WHERE table_schema = DATABASE() AND table_name = 'familias' "
+                "AND column_name = 'wc_category_id'") &&
+      qCol.next() && qCol.value(0).toInt() == 0) {
+    QSqlQuery qAlter(db);
+    if (!qAlter.exec("ALTER TABLE `familias` ADD COLUMN `wc_category_id` INT(11) DEFAULT NULL")) {
+      qWarning() << "Error añadiendo columna wc_category_id en familias:"
+                 << qAlter.lastError().text();
+    }
+  }
+
+  QSqlQuery qIdx(db);
+  if (qIdx.exec("SELECT COUNT(*) FROM information_schema.statistics "
+                "WHERE table_schema = DATABASE() AND table_name = 'familias' "
+                "AND index_name = 'idx_familias_wc_category_id'") &&
+      qIdx.next() && qIdx.value(0).toInt() == 0) {
+    QSqlQuery qAddIdx(db);
+    if (!qAddIdx.exec("ALTER TABLE `familias` ADD INDEX `idx_familias_wc_category_id` (`wc_category_id`)")) {
+      qWarning() << "Error creando índice idx_familias_wc_category_id en familias:"
+                 << qAddIdx.lastError().text();
+    }
+  }
+}
+
+QStringList baseDatos::verificarEsquemaCatalogoOnline(QSqlDatabase db) {
+  QStringList discrepancias;
+  if (!db.isValid() || !db.isOpen()) {
+    discrepancias << QStringLiteral("Conexión de base de datos no disponible.");
+    return discrepancias;
+  }
+
+  auto existeCol = [&db](const QString &tabla, const QString &col) {
+    QSqlQuery q(db);
+    q.prepare("SELECT COUNT(*) FROM information_schema.columns "
+              "WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?");
+    q.addBindValue(tabla);
+    q.addBindValue(col);
+    return (q.exec() && q.next() && q.value(0).toInt() > 0);
+  };
+  auto existeIdx = [&db](const QString &tabla, const QString &idx) {
+    QSqlQuery q(db);
+    q.prepare("SELECT COUNT(*) FROM information_schema.statistics "
+              "WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?");
+    q.addBindValue(tabla);
+    q.addBindValue(idx);
+    return (q.exec() && q.next() && q.value(0).toInt() > 0);
+  };
+
+  if (!existeCol(QStringLiteral("articulos"), QStringLiteral("wc_product_id")))
+    discrepancias << QStringLiteral("Falta columna 'articulos.wc_product_id'");
+  if (!existeCol(QStringLiteral("articulos"), QStringLiteral("wc_media_id")))
+    discrepancias << QStringLiteral("Falta columna 'articulos.wc_media_id'");
+  if (!existeIdx(QStringLiteral("articulos"), QStringLiteral("idx_articulos_wc_product_id")))
+    discrepancias << QStringLiteral("Falta índice 'idx_articulos_wc_product_id' en articulos");
+  if (!existeCol(QStringLiteral("familias"), QStringLiteral("wc_category_id")))
+    discrepancias << QStringLiteral("Falta columna 'familias.wc_category_id'");
+  if (!existeIdx(QStringLiteral("familias"), QStringLiteral("idx_familias_wc_category_id")))
+    discrepancias << QStringLiteral("Falta índice 'idx_familias_wc_category_id' en familias");
+
+  return discrepancias;
 }
 
 DatosOnlineArticulo baseDatos::extraerDatosOnline(const QSqlRecord &rec) {
@@ -187,6 +270,14 @@ DatosOnlineArticulo baseDatos::extraerDatosOnline(const QSqlRecord &rec) {
   d.soloRecogidaTienda = leerBool("solo_recogida_tienda");
   d.envioFrio = leerBool("envio_frio");
   d.permitirSinStock = leerBool("permitir_sin_stock");
+  if (rec.indexOf("wc_product_id") >= 0 && !rec.value("wc_product_id").isNull()) {
+    const int val = rec.value("wc_product_id").toInt();
+    d.wcProductId = val > 0 ? val : 0;
+  }
+  if (rec.indexOf("wc_media_id") >= 0 && !rec.value("wc_media_id").isNull()) {
+    const int val = rec.value("wc_media_id").toInt();
+    d.wcMediaId = val > 0 ? val : 0;
+  }
 
   return d;
 }

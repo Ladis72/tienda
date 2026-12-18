@@ -245,6 +245,19 @@ void VerificadorBaseDatos::inicializarComprobaciones()
         c.totalErrores = 0;
         m_comprobaciones.append(c);
     }
+
+    // 15. Esquema de artículos y familias para enlaces WooCommerce
+    {
+        ComprobacionBD c;
+        c.id = "esquema_catalogo_online";
+        c.titulo = tr("Esquema de artículos y familias compatible con WooCommerce");
+        c.consultaCheck = "DYNAMIC_CATALOGO_SCHEMA_CHECK";
+        c.consultaFix = "DYNAMIC_CATALOGO_SCHEMA_FIX";
+        c.consultaDetalle = "";
+        c.esCorregible = true;
+        c.totalErrores = 0;
+        m_comprobaciones.append(c);
+    }
 }
 
 /**
@@ -310,6 +323,15 @@ void VerificadorBaseDatos::ejecutarAnalisis()
 
         if (c.id == "esquema_clientes_online") {
             const QStringList discrepancias = baseDatos::verificarEsquemaClientes(db);
+            c.totalErrores = discrepancias.size();
+            c.detalles = discrepancias;
+            erroresTotales += c.totalErrores;
+            qDebug() << "Check" << c.id << "completado en" << timerCheck.elapsed() << "ms — Errores:" << c.totalErrores;
+            continue;
+        }
+
+        if (c.id == "esquema_catalogo_online") {
+            const QStringList discrepancias = baseDatos::verificarEsquemaCatalogoOnline(db);
             c.totalErrores = discrepancias.size();
             c.detalles = discrepancias;
             erroresTotales += c.totalErrores;
@@ -486,6 +508,9 @@ void VerificadorBaseDatos::on_pushButtonCorregir_clicked()
     bool ejecutarClientesDdl = false;
     QString tituloClientesDdl;
     int totalClientesDdl = 0;
+    bool ejecutarCatalogoDdl = false;
+    QString tituloCatalogoDdl;
+    int totalCatalogoDdl = 0;
 
     db.transaction();
     bool todoOk = true;
@@ -576,6 +601,13 @@ void VerificadorBaseDatos::on_pushButtonCorregir_clicked()
                 continue;
             }
 
+            if (c.id == "esquema_catalogo_online") {
+                ejecutarCatalogoDdl = true;
+                tituloCatalogoDdl = c.titulo;
+                totalCatalogoDdl = c.totalErrores;
+                continue;
+            }
+
             QSqlQuery q(db);
             // Soporte para múltiples consultas separadas por ';' en una sola corrección
             QStringList consultas = c.consultaFix.split(';', Qt::SkipEmptyParts);
@@ -621,6 +653,12 @@ void VerificadorBaseDatos::on_pushButtonCorregir_clicked()
         if (ejecutarClientesDdl) {
             baseDatos::asegurarColumnasOnlineClientes(db);
             correccionesRealizadas.append(QString("%1 (%2 ajustes)").arg(tituloClientesDdl).arg(totalClientesDdl));
+        }
+
+        if (ejecutarCatalogoDdl) {
+            baseDatos::asegurarColumnasOnlineArticulos(db);
+            baseDatos::asegurarColumnasOnlineFamilias(db);
+            correccionesRealizadas.append(QString("%1 (%2 ajustes)").arg(tituloCatalogoDdl).arg(totalCatalogoDdl));
         }
 
         // Registrar las correcciones en el log de auditoría local tras confirmar la transacción
