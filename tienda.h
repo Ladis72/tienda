@@ -60,6 +60,7 @@
 #include "dialogrecomendaciones.h"
 #include "verificadorbasedatos.h"
 #include "dialogasistenteia.h"
+#include "dialogwoocommerce.h"
 #include "prepararpedidos.h"
 
 extern Configuracion *conf;
@@ -137,6 +138,7 @@ private slots:
 
 
     void on_pushButtonGenerarVales_clicked();
+    void on_pushButtonTiendaOnline_clicked();
     // sincronizarVales y comprobarVales eliminados: la propagación de vales
     // se hace ahora vía nube por SyncManager
     void on_pushButtonCopia_clicked();

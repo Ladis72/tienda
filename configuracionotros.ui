@@ -475,6 +475,191 @@
        </item>
       </layout>
      </widget>
+     <widget class="QWidget" name="tabWooCommerce">
+      <attribute name="title">
+       <string>Tienda Online (WooCommerce)</string>
+      </attribute>
+      <layout class="QVBoxLayout" name="verticalLayoutTabWooCommerce">
+       <item>
+        <widget class="QGroupBox" name="groupBoxWcConexion">
+         <property name="title">
+          <string>Conexión con la API REST de WooCommerce</string>
+         </property>
+         <layout class="QVBoxLayout" name="verticalLayoutWcConexion">
+          <item>
+           <widget class="QCheckBox" name="checkBoxActivarWooCommerce">
+            <property name="text">
+             <string>Habilitar integración con tienda online (WooCommerce)</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <layout class="QFormLayout" name="formLayoutWcConexion">
+            <item row="0" column="0">
+             <widget class="QLabel" name="labelUrlWooCommerce">
+              <property name="text">
+               <string>URL de la tienda:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="0" column="1">
+             <widget class="QLineEdit" name="lineEditUrlWooCommerce">
+              <property name="placeholderText">
+               <string>https://shop.emeicjac.com</string>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="0">
+             <widget class="QLabel" name="labelModoApiWooCommerce">
+              <property name="text">
+               <string>Modo de API:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="1">
+             <widget class="QComboBox" name="comboBoxModoApiWooCommerce">
+              <property name="toolTip">
+               <string>En modo Automático se prueba /wp-json/wc/v3 y, si devuelve 404 HTML, cambia automáticamente a /?rest_route=/wc/v3.</string>
+              </property>
+              <item>
+               <property name="text">
+                <string>Automático (recomendado)</string>
+               </property>
+              </item>
+              <item>
+               <property name="text">
+                <string>Enlaces permanentes (/wp-json/wc/v3)</string>
+               </property>
+              </item>
+              <item>
+               <property name="text">
+                <string>Enlaces simples (/?rest_route=/wc/v3)</string>
+               </property>
+              </item>
+             </widget>
+            </item>
+            <item row="2" column="0">
+             <widget class="QLabel" name="labelWcConsumerKey">
+              <property name="text">
+               <string>Consumer Key:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="2" column="1">
+             <widget class="QLineEdit" name="lineEditWcConsumerKey">
+              <property name="echoMode">
+               <enum>QLineEdit::EchoMode::PasswordEchoOnEdit</enum>
+              </property>
+              <property name="placeholderText">
+               <string>ck_...</string>
+              </property>
+             </widget>
+            </item>
+            <item row="3" column="0">
+             <widget class="QLabel" name="labelWcConsumerSecret">
+              <property name="text">
+               <string>Consumer Secret:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="3" column="1">
+             <widget class="QLineEdit" name="lineEditWcConsumerSecret">
+              <property name="echoMode">
+               <enum>QLineEdit::EchoMode::PasswordEchoOnEdit</enum>
+              </property>
+              <property name="placeholderText">
+               <string>cs_...</string>
+              </property>
+             </widget>
+            </item>
+            <item row="4" column="0">
+             <widget class="QLabel" name="labelWcTimeout">
+              <property name="text">
+               <string>Tiempo máximo espera:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="4" column="1">
+             <widget class="QSpinBox" name="spinBoxWcTimeout">
+              <property name="suffix">
+               <string> s</string>
+              </property>
+              <property name="minimum">
+               <number>5</number>
+              </property>
+              <property name="maximum">
+               <number>120</number>
+              </property>
+              <property name="value">
+               <number>20</number>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="checkBoxWcAuthQuery">
+            <property name="toolTip">
+             <string>Alternativa por HTTPS si el hosting o servidor web filtra la cabecera Authorization.</string>
+            </property>
+            <property name="text">
+             <string>Enviar claves en parámetros URL (útil si el servidor filtra la cabecera Authorization)</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <layout class="QHBoxLayout" name="horizontalLayoutWcProbar">
+            <item>
+             <widget class="QPushButton" name="pushButtonProbarWooCommerce">
+              <property name="text">
+               <string>Probar Conexión</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <spacer name="horizontalSpacerWcProbar">
+              <property name="orientation">
+               <enum>Qt::Orientation::Horizontal</enum>
+              </property>
+             </spacer>
+            </item>
+           </layout>
+          </item>
+          <item>
+           <widget class="QLabel" name="labelEstadoWooCommerce">
+            <property name="text">
+             <string>Estado: Sin comprobar</string>
+            </property>
+            <property name="wordWrap">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="labelAyudaWooCommerce">
+            <property name="styleSheet">
+             <string notr="true">color: #666666; font-size: 11px;</string>
+            </property>
+            <property name="text">
+             <string>Puedes generar las claves API en WordPress: WooCommerce → Ajustes → Avanzado → REST API (permisos de Lectura/Escritura). No es necesario cambiar los enlaces permanentes si usas el modo Automático.</string>
+            </property>
+            <property name="wordWrap">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <spacer name="verticalSpacerWooCommerce">
+         <property name="orientation">
+          <enum>Qt::Orientation::Vertical</enum>
+         </property>
+        </spacer>
+       </item>
+      </layout>
+     </widget>
     </widget>
    </item>
    <item>

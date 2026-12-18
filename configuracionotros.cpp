@@ -21,8 +21,10 @@
 ConfiguracionOtros::ConfiguracionOtros(QWidget *parent)
     : QDialog(parent)
     , ui(new Ui::ConfiguracionOtros)
+    , m_wcClient(new WooCommerceClient(this))
 {
     ui->setupUi(this);
+    connect(ui->pushButtonCancelar, &QPushButton::clicked, this, &QDialog::reject);
     // Leer la configuración global actual de la base de datos
     QMap<QString, QVariant> config = base.leerConfiguracion();
     ui->checkBoxRE->setChecked(config.value("recargoeq").toBool());
@@ -115,6 +117,58 @@ ConfiguracionOtros::ConfiguracionOtros(QWidget *parent)
     if (ui->dateEditSyncDesde) {
         ui->dateEditSyncDesde->setDate(QDate(QDate::currentDate().year(), 1, 1));
     }
+
+    // ── Configuración de Tienda Online (WooCommerce) ──
+    const WooCommerceConfig wcCfg = WooCommerceClient::cargarConfiguracion();
+    ui->checkBoxActivarWooCommerce->setChecked(wcCfg.habilitado);
+    ui->lineEditUrlWooCommerce->setText(wcCfg.urlTienda);
+    ui->lineEditWcConsumerKey->setText(wcCfg.consumerKey);
+    ui->lineEditWcConsumerSecret->setText(wcCfg.consumerSecret);
+    ui->checkBoxWcAuthQuery->setChecked(wcCfg.authEnQuery);
+    ui->spinBoxWcTimeout->setValue(qBound(5, wcCfg.timeoutSegundos, 120));
+
+    // Asociar códigos internos de modo API al combo
+    ui->comboBoxModoApiWooCommerce->setItemData(0, QStringLiteral("auto"));
+    ui->comboBoxModoApiWooCommerce->setItemData(1, QStringLiteral("wp_json"));
+    ui->comboBoxModoApiWooCommerce->setItemData(2, QStringLiteral("rest_route"));
+    int idxModoWc = ui->comboBoxModoApiWooCommerce->findData(wcCfg.modoApi);
+    ui->comboBoxModoApiWooCommerce->setCurrentIndex(idxModoWc >= 0 ? idxModoWc : 0);
+
+    // Restringir la edición de credenciales de WooCommerce a Administradores (rol == 0)
+    ui->checkBoxActivarWooCommerce->setEnabled(esAdmin);
+    ui->lineEditUrlWooCommerce->setEnabled(esAdmin);
+    ui->comboBoxModoApiWooCommerce->setEnabled(esAdmin);
+    ui->lineEditWcConsumerKey->setEnabled(esAdmin);
+    ui->lineEditWcConsumerSecret->setEnabled(esAdmin);
+    ui->checkBoxWcAuthQuery->setEnabled(esAdmin);
+    ui->spinBoxWcTimeout->setEnabled(esAdmin);
+    ui->pushButtonProbarWooCommerce->setEnabled(esAdmin);
+    if (!esAdmin) {
+        ui->lineEditWcConsumerKey->setEchoMode(QLineEdit::Password);
+        ui->lineEditWcConsumerSecret->setEchoMode(QLineEdit::Password);
+        ui->labelEstadoWooCommerce->setText(tr("🔒 Configuración de WooCommerce reservada a Administradores"));
+    }
+}
+
+void ConfiguracionOtros::seleccionarPestanaWooCommerce()
+{
+    if (ui && ui->tabWidget && ui->tabWooCommerce) {
+        ui->tabWidget->setCurrentWidget(ui->tabWooCommerce);
+    }
+}
+
+WooCommerceConfig ConfiguracionOtros::recogerConfigWooCommerce() const
+{
+    WooCommerceConfig cfg;
+    cfg.habilitado = ui->checkBoxActivarWooCommerce->isChecked();
+    cfg.urlTienda = ui->lineEditUrlWooCommerce->text().trimmed();
+    cfg.consumerKey = ui->lineEditWcConsumerKey->text().trimmed();
+    cfg.consumerSecret = ui->lineEditWcConsumerSecret->text().trimmed();
+    const QString modo = ui->comboBoxModoApiWooCommerce->currentData().toString().trimmed();
+    cfg.modoApi = modo.isEmpty() ? QStringLiteral("auto") : modo;
+    cfg.authEnQuery = ui->checkBoxWcAuthQuery->isChecked();
+    cfg.timeoutSegundos = ui->spinBoxWcTimeout->value();
+    return cfg;
 }
 
 ConfiguracionOtros::~ConfiguracionOtros()
@@ -186,6 +240,9 @@ void ConfiguracionOtros::on_pushButtonAceptar_clicked()
                         .arg(embAnterior, nuevoEmb));
             }
         }
+
+        // Guardar configuración de WooCommerce (exclusivo para Administradores)
+        WooCommerceClient::guardarConfiguracion(recogerConfigWooCommerce());
 
         // Si el modelo ha cambiado, descargar el modelo anterior de la memoria VRAM
         if (!modeloAnterior.isEmpty() && modeloAnterior != nuevoModelo) {
@@ -330,5 +387,39 @@ void ConfiguracionOtros::on_pushButtonSincronizarNube_clicked()
         ui->labelEstadoSyncNube->setText("❌ Error: " + resultado);
         QMessageBox::warning(this, "Error de Sincronización", resultado);
     }
+}
+
+/**
+ * @brief Prueba la conexión contra WooCommerce usando los valores actuales del formulario.
+ */
+void ConfiguracionOtros::on_pushButtonProbarWooCommerce_clicked()
+{
+    const WooCommerceConfig cfg = recogerConfigWooCommerce();
+    if (!cfg.tieneCredenciales()) {
+        ui->labelEstadoWooCommerce->setText(
+            tr("⚠️ Introduce la URL, la Consumer Key y la Consumer Secret antes de probar."));
+        return;
+    }
+
+    ui->pushButtonProbarWooCommerce->setEnabled(false);
+    ui->labelEstadoWooCommerce->setText(
+        tr("Comprobando conexión con %1...").arg(cfg.urlTienda));
+
+    m_wcClient->setConfiguracion(cfg);
+    m_wcClient->probarConexion([this](const WooCommerceRespuesta &resp) {
+        const bool esAdmin = (conf && conf->getRol() == 0);
+        ui->pushButtonProbarWooCommerce->setEnabled(esAdmin);
+
+        if (resp.ok) {
+            QString detalle = tr("✅ Conexión correcta mediante %1").arg(resp.rutaApiUsada);
+            if (resp.totalItems >= 0) {
+                detalle += tr(" (%1 producto(s) en la web)").arg(resp.totalItems);
+            }
+            detalle += QLatin1Char('.');
+            ui->labelEstadoWooCommerce->setText(detalle);
+        } else {
+            ui->labelEstadoWooCommerce->setText(tr("❌ Error: %1").arg(resp.error));
+        }
+    });
 }
 

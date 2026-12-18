@@ -497,6 +497,16 @@
           </property>
          </widget>
         </item>
+        <item row="0" column="5">
+         <widget class="QPushButton" name="pushButtonTiendaOnline">
+          <property name="toolTip">
+           <string>Panel integrado de la tienda online WooCommerce (catálogo web, artículos locales y pedidos online)</string>
+          </property>
+          <property name="text">
+           <string>🌐 Tienda Online</string>
+          </property>
+         </widget>
+        </item>
         <item row="1" column="0">
          <spacer name="verticalSpacer_tabOperaciones">
           <property name="orientation">

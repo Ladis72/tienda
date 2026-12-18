@@ -662,6 +662,7 @@ void Tienda::permisos(int rol) {
       {"gestionar_pedidos", ui->pushButtonGestionar},
       {"cajas", ui->cajasButton},
       {"generar_vales", ui->pushButtonGenerarVales},
+      {"tienda_online", ui->pushButtonTiendaOnline},
 
       {"listado_ventas", ui->listadoVentasButton},
       {"listado_movimientos", ui->pushButtonListadoMovimientos},
@@ -944,6 +945,11 @@ void Tienda::on_pushButtonConfigLocal_clicked() {
 
 void Tienda::on_pushButtonConfiguracion_clicked() {
   ConfiguracionOtros dlg(this);
+  dlg.exec();
+}
+
+void Tienda::on_pushButtonTiendaOnline_clicked() {
+  DialogWooCommerce dlg(this);
   dlg.exec();
 }
 

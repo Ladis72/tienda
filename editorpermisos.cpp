@@ -168,6 +168,7 @@ void EditorPermisos::construirCheckboxes() {
       {"visor_log.limpiar", "Limpiar registros de log"},
       {"editor_permisos", "Editor de Permisos"},
       {"verifactu", "Logs Verifactu"},
+      {"tienda_online", "Tienda Online (WooCommerce)"},
       {"tpv.anadir", "TPV: Añadir artículo"},
       {"tpv.borrar", "TPV: Borrar línea"},
       {"tpv.borrar_todo", "TPV: Borrar todo"},
@@ -232,6 +233,7 @@ void EditorPermisos::construirCheckboxes() {
       {"visor_log", "Visor Logs"},
       {"editor_permisos", "Permisos"},
       {"verifactu", "VeriFactu"},
+      {"tienda_online", "Tienda Online"},
   };
 
   // Crear un QGroupBox por cada grupo de permisos

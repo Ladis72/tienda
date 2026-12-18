@@ -353,6 +353,9 @@ void GestorPermisos::insertarPermisosPorDefecto(const QString &conexion) {
       // ── Generar vales ──
       {"generar_vales", {0}},
 
+      // ── Tienda Online (WooCommerce) ──
+      {"tienda_online", {0, 1}},
+
       // ── Actualizar clientes ──
       {"actualizar_clientes", {0}},
 
