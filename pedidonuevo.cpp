@@ -40,7 +40,9 @@ void PedidoNuevo::on_pushButtonAceptar_clicked()
     if (base->crearPedido(ui->lineEditIdProveedor->text(),
                           ui->lineEditDocumento->text(),
                           ui->dateEditDocumento->text(),
-                          conf->getConexionLocal()))
-        ;
-    qDebug() << "todo correcto";
+                          conf->getConexionLocal())) {
+        qDebug() << "Pedido creado correctamente";
+    } else {
+        qWarning() << "Error al crear el pedido";
+    }
 }

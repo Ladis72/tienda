@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QItemDelegate>
 #include <QString>
+#include <QThreadPool>
 #include <QtConcurrent>
 #include <QCryptographicHash>
 #include "dialogfecha.h"
@@ -1105,7 +1106,7 @@ void Tpv::on_btn_cobrar_clicked()
             const QString dbUser = db.userName();
             const QString dbPass = db.password();
             const QString usuarioAct = conf ? conf->getUsuario() : QString();
-            QtConcurrent::run([vfXmlPendiente, vfConfigPendiente, vfNumSeriePendiente,
+            QThreadPool::globalInstance()->start([vfXmlPendiente, vfConfigPendiente, vfNumSeriePendiente,
                                vfHashPendiente, dbHost, dbPort, dbName, dbUser, dbPass,
                                usuarioAct]() {
                 QString errStr;
@@ -1216,7 +1217,7 @@ void Tpv::on_btn_cobrar_clicked()
                 }
             }
 
-            QtConcurrent::run([idTiendaLocal, nTicketCreado, fechaTkt, horaTkt, totalImporte, fpagoTkt, clienteTkt, usuarioTkt, lineasSubir,
+            QThreadPool::globalInstance()->start([idTiendaLocal, nTicketCreado, fechaTkt, horaTkt, totalImporte, fpagoTkt, clienteTkt, usuarioTkt, lineasSubir,
                                baseImporte, ivaImporte, descuentoImporte, cobradoTkt, entregaTkt, cambioTkt]() {
                 baseDatos::subirTicketNube(idTiendaLocal, nTicketCreado, fechaTkt, horaTkt, totalImporte, fpagoTkt, clienteTkt, usuarioTkt,
                                            lineasSubir, baseImporte, ivaImporte, descuentoImporte, cobradoTkt, entregaTkt, cambioTkt);
@@ -1523,7 +1524,12 @@ void Tpv::on_btn_preTicket_clicked()
         }
 
         QFile impresora("ticket.txt");
-        impresora.open(QIODevice::WriteOnly);
+        if (!impresora.open(QIODevice::WriteOnly)) {
+            QMessageBox::warning(this, tr("Impresora"),
+                                 tr("No se pudo abrir ticket.txt para escritura: %1")
+                                     .arg(impresora.errorString()));
+            return;
+        }
         QTextStream texto(&impresora);
         QString abrirCajon = confTicket.value(4);
         QStringList comandoAbrirCajon = abrirCajon.split(",", Qt::SkipEmptyParts);

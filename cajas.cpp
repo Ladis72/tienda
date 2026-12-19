@@ -10,6 +10,7 @@
 #include <QNetworkRequest>
 #include <QSettings>
 #include <QSqlQuery>
+#include <QThreadPool>
 #include <QtConcurrent>
 #include "ui_cajas.h"
 
@@ -345,7 +346,7 @@ void Cajas::on_pushButtonAceptar_clicked()
             double cont = datos.at(7).toDouble();
             QString usu = datos.at(8);
 
-            QtConcurrent::run([idTienda, idLocal, f, h, usu, efReal, vEf, vTar, desc, cont, es]() {
+            QThreadPool::globalInstance()->start([idTienda, idLocal, f, h, usu, efReal, vEf, vTar, desc, cont, es]() {
                 baseDatos::subirArqueoNube(idTienda, idLocal, f, h, usu, efReal, vEf, vTar, desc, cont, es);
             });
         }

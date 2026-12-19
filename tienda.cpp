@@ -21,6 +21,7 @@
 #include <QEvent>
 #include <QFileDialog>
 #include <QMessageBox>
+#include <QThreadPool>
 #include <QtConcurrent>
 #include <QPalette>
 #include <QSettings>
@@ -471,7 +472,7 @@ Tienda::Tienda(QWidget *parent) : QMainWindow(parent), ui(new Ui::Tienda) {
     params.dbName = dbLocalGui.databaseName();
     params.user = dbLocalGui.userName();
     params.pass = dbLocalGui.password();
-    QtConcurrent::run([params]() {
+    QThreadPool::globalInstance()->start([params]() {
       verifactuClass::procesarEnviosPendientes(params);
     });
   };

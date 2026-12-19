@@ -429,6 +429,6 @@ UnificarMaestrosConfig UnificarMaestrosConfig::configParaTabla(const QString &ta
     if (tabla == "usuarios") return paraUsuarios();
     if (tabla == "articulos") return paraArticulos();
     
-    // Default / fallback
-    return { "", tabla, "id", "", {} };
+    // Default / fallback (incluye campoNif vacío para inicializar dependencias)
+    return { "", tabla, "id", "", "", {} };
 }
