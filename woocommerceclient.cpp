@@ -1,12 +1,17 @@
 #include "woocommerceclient.h"
 #include "configuracion.h"
 
+#include <QBuffer>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
+#include <QImageReader>
+#include <QImageWriter>
 #include <QJsonParseError>
 #include <QMimeDatabase>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPainter>
 #include <QPointer>
 #include <QSettings>
 #include <QUrlQuery>
@@ -1128,7 +1133,7 @@ void WooCommerceClient::subirImagenWp(const QString &rutaArchivo,
     return;
   }
 
-  const QByteArray bytes = archivo.readAll();
+  const QByteArray bytesOriginales = archivo.readAll();
   archivo.close();
 
   // Detectar MIME de forma segura por extensión y con fallback de QMimeDatabase
@@ -1150,6 +1155,83 @@ void WooCommerceClient::subirImagenWp(const QString &rutaArchivo,
                : QStringLiteral("image/jpeg");
   }
 
+  // Optimización automática en memoria antes de subir a WordPress Media:
+  // - Corrige orientación EXIF (setAutoTransform).
+  // - Redimensiona proporcionalmente a un máximo de 1200x1200 px.
+  // - Convierte a WebP (calidad 82) si el plugin de Qt6 está disponible, o
+  //   a JPEG (calidad 85) sobre fondo blanco como alternativa.
+  // - No modifica el archivo local ni altera articulos.foto en base de datos.
+  QByteArray bytes = bytesOriginales;
+  QString extDestinoFinal = ext;
+  bool imagenConvertida = false;
+
+  constexpr int kMaxDimensionPx = 1200;
+  QBuffer bufEntrada;
+  bufEntrada.setData(bytesOriginales);
+  bufEntrada.open(QIODevice::ReadOnly);
+
+  QImageReader reader(&bufEntrada);
+  reader.setAutoTransform(true);
+  const QImage imgOriginal = reader.read();
+
+  if (!imgOriginal.isNull()) {
+    const bool fueRedimensionada =
+        (imgOriginal.width() > kMaxDimensionPx ||
+         imgOriginal.height() > kMaxDimensionPx);
+    QImage imgFinal = fueRedimensionada
+                          ? imgOriginal.scaled(kMaxDimensionPx, kMaxDimensionPx,
+                                               Qt::KeepAspectRatio,
+                                               Qt::SmoothTransformation)
+                          : imgOriginal;
+
+    const bool soportaWebp =
+        QImageWriter::supportedImageFormats().contains("webp");
+
+    QByteArray bytesOptim;
+    QBuffer bufSalida(&bytesOptim);
+    bufSalida.open(QIODevice::WriteOnly);
+
+    QString mimeOptim;
+    QString extOptim;
+    bool codificadoOk = false;
+
+    if (soportaWebp) {
+      QImageWriter writer(&bufSalida, "WEBP");
+      writer.setQuality(82);
+      codificadoOk = writer.write(imgFinal);
+      mimeOptim = QStringLiteral("image/webp");
+      extOptim = QStringLiteral("webp");
+    } else {
+      // Fallback a JPEG: aplanar canal alfa sobre blanco si existe
+      if (imgFinal.hasAlphaChannel()) {
+        QImage fondoBlanco(imgFinal.size(), QImage::Format_RGB32);
+        fondoBlanco.fill(Qt::white);
+        QPainter painter(&fondoBlanco);
+        painter.drawImage(0, 0, imgFinal);
+        painter.end();
+        imgFinal = fondoBlanco;
+      }
+      QImageWriter writer(&bufSalida, "JPEG");
+      writer.setQuality(85);
+      codificadoOk = writer.write(imgFinal);
+      mimeOptim = QStringLiteral("image/jpeg");
+      extOptim = QStringLiteral("jpg");
+    }
+    bufSalida.close();
+
+    // Usar la versión optimizada si es válida y: se redimensionó, pesa menos
+    // que el original o el original no estaba aún en WebP (y queremos convertir).
+    const bool originalEraWebp = (ext == QLatin1String("webp"));
+    if (codificadoOk && !bytesOptim.isEmpty() &&
+        (fueRedimensionada || bytesOptim.size() < bytesOriginales.size() ||
+         !originalEraWebp)) {
+      bytes = bytesOptim;
+      mime = mimeOptim;
+      extDestinoFinal = extOptim;
+      imagenConvertida = true;
+    }
+  }
+
   // Sanitizar nombre para cabecera Content-Disposition (solo ASCII seguro [A-Za-z0-9._-])
   QString nombreLimpio;
   const QString baseNom = nombreDestino.trimmed().isEmpty()
@@ -1164,7 +1246,17 @@ void WooCommerceClient::subirImagenWp(const QString &rutaArchivo,
     nombreLimpio.append(esSeguro ? ch : QLatin1Char('_'));
   }
   if (nombreLimpio.isEmpty() || nombreLimpio == QLatin1String(".")) {
-    nombreLimpio = QStringLiteral("producto.jpg");
+    nombreLimpio = QStringLiteral("producto.") +
+                   (extDestinoFinal.isEmpty() ? QStringLiteral("jpg")
+                                              : extDestinoFinal);
+  } else if (imagenConvertida && !extDestinoFinal.isEmpty()) {
+    // Ajustar la extensión del nombre enviado para que coincida con el formato final
+    const int idxPunto = nombreLimpio.lastIndexOf(QLatin1Char('.'));
+    if (idxPunto > 0) {
+      nombreLimpio = nombreLimpio.left(idxPunto + 1) + extDestinoFinal;
+    } else {
+      nombreLimpio += QLatin1Char('.') + extDestinoFinal;
+    }
   }
 
   const QString disposition =
