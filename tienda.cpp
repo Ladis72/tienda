@@ -103,12 +103,12 @@ Tienda::Tienda(QWidget *parent) : QMainWindow(parent), ui(new Ui::Tienda) {
       conf->setConexionLocal("DB");
   }
 
-  // Reflejar en el título de la ventana la tienda conectada actualmente
+  // Reflejar en el título de la ventana la versión y la tienda conectada actualmente
   QString nombreTiendaActiva = base.nombreConexionLocal();
   if (nombreTiendaActiva.isEmpty() || nombreTiendaActiva == "DB") {
       nombreTiendaActiva = conf->getConexionLocal();
   }
-  setWindowTitle(tr("Tienda — %1").arg(nombreTiendaActiva));
+  setWindowTitle(tr("Tienda v3.0 — %1").arg(nombreTiendaActiva));
 
   /******************************************************************************
    * CARGAR CONFIGURACIÓN GLOBAL
@@ -1454,11 +1454,12 @@ void Tienda::login() {
   // SEC-07: No imprimir usuario/rol en la salida de debug
   permisos(conf->getRol());
 
+  // Actualizar el título de la ventana con la versión y la tienda conectada
   QString nombreTiendaActiva = base.nombreConexionLocal();
   if (nombreTiendaActiva.isEmpty() || nombreTiendaActiva == "DB") {
       nombreTiendaActiva = conf->getConexionLocal();
   }
-  setWindowTitle(tr("Tienda — %1").arg(nombreTiendaActiva));
+  setWindowTitle(tr("Tienda v3.0 — %1").arg(nombreTiendaActiva));
   refrescarConexiones();
 }
 
