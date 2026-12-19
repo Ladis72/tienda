@@ -82,15 +82,15 @@ void Salidas::aplicarPermisos() {
 
   ui->pushButtonAgregar->setEnabled(conf->permisos()->tiene("salidas.crear"));
   ui->pushButtonEnviar->setEnabled(conf->permisos()->tiene("salidas.crear"));
+  ui->pushButtonComparar->setEnabled(conf->permisos()->tiene("salidas.crear"));
   ui->pushButtonBorrar->setEnabled(conf->permisos()->tiene("salidas.borrar"));
 
-  // El botón para aceptar en ambas tiendas es exclusivo de administradores (Rol
-  // 0)
-  bool esAdmin = (conf->getRol() == 0);
-  ui->pushButtonAceptarAmbas->setEnabled(esAdmin);
-  if (!esAdmin) {
+  // Aceptar traspasos en ambas tiendas se controla con salidas.aceptar_ambas (solo rol 0 por defecto)
+  bool puedeAmbas = conf->permisos()->tiene("salidas.aceptar_ambas");
+  ui->pushButtonAceptarAmbas->setEnabled(puedeAmbas);
+  if (!puedeAmbas) {
     ui->pushButtonAceptarAmbas->setToolTip(
-        tr("Solo disponible para administradores (Rol 0)"));
+        tr("No tiene permiso para aceptar salidas en ambas tiendas"));
   }
 }
 
@@ -687,10 +687,11 @@ bool Salidas::procesarEntradaRemota(const QString &connRemota,
  * Exclusivo para administradores.
  */
 void Salidas::on_pushButtonAceptarAmbas_clicked() {
-  if (!conf || conf->getRol() != 0) {
+  if (!conf || !conf->permisos() ||
+      !conf->permisos()->tiene("salidas.aceptar_ambas")) {
     QMessageBox::warning(
         this, tr("Acceso denegado"),
-        tr("Esta operación es exclusiva para administradores."));
+        tr("No tiene permiso para aceptar salidas en ambas tiendas."));
     return;
   }
 

@@ -53,6 +53,28 @@ DialogAsistenteIA::DialogAsistenteIA(QWidget *parent)
 
     // Inicializar la vista del chat con mensaje de bienvenida
     inicializarChat();
+
+    // Aplicar permisos granulares al diálogo del Asistente IA
+    aplicarPermisos();
+}
+
+/**
+ * @brief Aplica permisos granulares a los botones de gestión y sugerencias rápidas del Asistente IA.
+ */
+void DialogAsistenteIA::aplicarPermisos()
+{
+    if (!conf || !conf->permisos())
+        return;
+
+    ui->pushButtonConocimiento->setEnabled(conf->permisos()->tiene("asistente_ia.conocimiento"));
+    ui->pushButtonVerLogs->setEnabled(conf->permisos()->tiene("asistente_ia.logs"));
+
+    const bool puedeVentas = conf->permisos()->tiene("estadisticas") ||
+                             conf->permisos()->tiene("listado_ventas");
+    ui->pushButtonSugerenciaVentas->setEnabled(puedeVentas);
+    ui->pushButtonSugerenciaArticulosHoy->setEnabled(puedeVentas);
+    ui->pushButtonSugerenciaEstadisticasProducto->setEnabled(
+        conf->permisos()->tiene("estadisticas") || conf->permisos()->tiene("articulos"));
 }
 
 /**
@@ -362,6 +384,12 @@ void DialogAsistenteIA::on_pushButtonLimpiar_clicked()
  */
 void DialogAsistenteIA::on_pushButtonConocimiento_clicked()
 {
+    if (!conf || !conf->permisos() ||
+        !conf->permisos()->tiene("asistente_ia.conocimiento")) {
+        QMessageBox::warning(this, tr("Permiso denegado"),
+                             tr("No tiene permiso para gestionar la base de conocimiento de IA."));
+        return;
+    }
     DialogConocimientoIA dlg(this);
     connect(&dlg, &DialogConocimientoIA::conocimientoModificado, m_asistente, &AsistenteIA::recargarConocimiento);
     dlg.exec();
@@ -372,6 +400,12 @@ void DialogAsistenteIA::on_pushButtonConocimiento_clicked()
  */
 void DialogAsistenteIA::on_pushButtonVerLogs_clicked()
 {
+    if (!conf || !conf->permisos() ||
+        !conf->permisos()->tiene("asistente_ia.logs")) {
+        QMessageBox::warning(this, tr("Permiso denegado"),
+                             tr("No tiene permiso para consultar los logs de auditoría de IA."));
+        return;
+    }
     DialogLogsIA dlg(this);
     dlg.exec();
 }
@@ -461,6 +495,11 @@ void DialogAsistenteIA::slotHerramientaEjecutada(const QString &nombreHerramient
 void DialogAsistenteIA::slotAnchorClicked(const QUrl &url)
 {
     if (url.scheme() == "articulo") {
+        if (!conf || !conf->permisos() || !conf->permisos()->tiene("articulos")) {
+            QMessageBox::warning(this, tr("Permiso denegado"),
+                                 tr("No tiene permiso para abrir la ficha de artículos."));
+            return;
+        }
         QString codigo = url.host().isEmpty() ? url.path() : url.host();
         while (codigo.startsWith("/")) codigo.remove(0, 1);
         codigo = codigo.trimmed();
@@ -471,6 +510,11 @@ void DialogAsistenteIA::slotAnchorClicked(const QUrl &url)
             delete artDlg;
         }
     } else if (url.scheme() == "cliente") {
+        if (!conf || !conf->permisos() || !conf->permisos()->tiene("clientes")) {
+            QMessageBox::warning(this, tr("Permiso denegado"),
+                                 tr("No tiene permiso para abrir la ficha de clientes."));
+            return;
+        }
         QString codCliente = url.host().isEmpty() ? url.path() : url.host();
         while (codCliente.startsWith("/")) codCliente.remove(0, 1);
         codCliente = codCliente.trimmed();

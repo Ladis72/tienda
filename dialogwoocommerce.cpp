@@ -121,10 +121,15 @@ DialogWooCommerce::DialogWooCommerce(QWidget *parent)
             }
           });
 
-  // Solo administradores pueden abrir la configuración de credenciales
-  const bool esAdmin = (conf && conf->getRol() == 0);
-  ui->pushButtonConfigurar->setEnabled(esAdmin);
-  if (!esAdmin) {
+  // Control de permisos: la Tienda Online y su configuración se rigen por GestorPermisos
+  // (por defecto solo rol 0 - Administrador).
+  const bool tieneOnline =
+      (conf && conf->permisos() && conf->permisos()->tiene("tienda_online"));
+  const bool tieneConfigWc =
+      (conf && conf->permisos() && conf->permisos()->tiene("config_woocommerce"));
+  ui->tabWidgetWooCommerce->setEnabled(tieneOnline);
+  ui->pushButtonConfigurar->setEnabled(tieneConfigWc);
+  if (!tieneConfigWc) {
     ui->pushButtonConfigurar->setToolTip(
         tr("Solo los administradores pueden modificar la configuración de WooCommerce."));
   }

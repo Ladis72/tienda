@@ -240,6 +240,7 @@ void GestorPermisos::insertarPermisosPorDefecto(const QString &conexion) {
       {"articulos.coste", {0, 1}},            // Visualización de precios de coste/compra y márgenes
       {"articulos.catalogador_ia", {0, 1}},   // Enriquecimiento masivo con IA
       {"articulos.fotos_masivo", {0, 1}},     // Asignación y descarga masiva de fotos
+      {"articulos.sync_imagenes", {0, 1}},    // Sincronización de imágenes entre equipos TPV
 
       // ── Familias ──
       {"familias", {0, 1}},
@@ -297,11 +298,13 @@ void GestorPermisos::insertarPermisosPorDefecto(const QString &conexion) {
       {"entradas", {0, 1, 4}},
       {"entradas.crear", {0, 1, 4}},
       {"entradas.borrar", {0, 1}},
+      {"entradas.aceptar_ambas", {0}},
 
       // ── Salidas ──
       {"salidas", {0, 1, 4}},
       {"salidas.crear", {0, 1, 4}},
       {"salidas.borrar", {0, 1}},
+      {"salidas.aceptar_ambas", {0}},
 
       // ── Venta por artículo (listado) ──
       {"venta_articulos", {0, 1}},
@@ -324,6 +327,8 @@ void GestorPermisos::insertarPermisosPorDefecto(const QString &conexion) {
 
       // ── Facturas ──
       {"facturas", {0, 1}},
+      {"facturas.pagar", {0, 1}},
+      {"facturas.editar", {0}},
 
       // ── Albaranes ──
       {"albaranes", {0, 1}},
@@ -354,7 +359,8 @@ void GestorPermisos::insertarPermisosPorDefecto(const QString &conexion) {
       {"generar_vales", {0}},
 
       // ── Tienda Online (WooCommerce) ──
-      {"tienda_online", {0, 1}},
+      // Solo Administradores (rol 0) por defecto
+      {"tienda_online", {0}},
 
       // ── Actualizar clientes ──
       {"actualizar_clientes", {0}},
@@ -365,8 +371,9 @@ void GestorPermisos::insertarPermisosPorDefecto(const QString &conexion) {
       {"listado_arqueos", {0}},
       {"listado_caducados", {0, 1, 4}},
 
-      // ── Estadísticas ──
+      // ── Estadísticas e Inventario ──
       {"estadisticas", {0}},
+      {"inventario", {0}},
 
       // ── Configuración ──
       {"config_ticket", {0}},
@@ -398,7 +405,14 @@ void GestorPermisos::insertarPermisosPorDefecto(const QString &conexion) {
       {"encargos.imprimir", {0, 1, 2, 4}},
 
       // ── Visor de logs ──
+      {"visor_log", {0}},
       {"visor_log.limpiar", {0}},
+
+      // ── Asistente IA ──
+      // Acceso general al chat; cada herramienta interna sigue filtrando por los permisos del rol
+      {"asistente_ia", {0, 1, 2, 3, 4}},
+      {"asistente_ia.conocimiento", {0, 1}},
+      {"asistente_ia.logs", {0}},
 
       // ── Configuración Avanzada ──
       {"editor_permisos", {0}},
@@ -414,6 +428,20 @@ void GestorPermisos::insertarPermisosPorDefecto(const QString &conexion) {
       {"tpv.hacer_encargo", {0, 1, 2, 4}},
       {"tpv.gestor_encargos", {0, 1, 2, 4}},
   };
+
+  // Migración puntual e idempotente para BD existentes: si aún no existe la
+  // clave 'asistente_ia', esta es la primera ejecución tras esta revisión de
+  // permisos, así que revocamos 'tienda_online' a roles no administradores sin
+  // pisar cambios manuales futuros realizados desde EditorPermisos.
+  QSqlQuery queryCheck(db);
+  if (queryCheck.exec("SELECT COUNT(*) FROM permisos WHERE clave = 'asistente_ia'") &&
+      queryCheck.next() && queryCheck.value(0).toInt() == 0) {
+    QSqlQuery queryRevoke(db);
+    if (!queryRevoke.exec("DELETE FROM permisos WHERE clave = 'tienda_online' AND rol <> 0")) {
+      qDebug() << "GestorPermisos: error revocando tienda_online a roles no admin:"
+               << queryRevoke.lastError().text();
+    }
+  }
 
   // Insertar todas las filas con INSERT IGNORE (idempotente)
   QSqlQuery query(db);

@@ -157,6 +157,15 @@ void Clientes::aplicarPermisos() {
   ui->pushButtonUnificar->setEnabled(conf->permisos()->tiene("clientes.unificar"));
   ui->pushButtonSaneador->setEnabled(conf->permisos()->tiene("saneador_global"));
   ui->btn_encargos_cliente->setEnabled(conf->permisos()->tiene("encargos"));
+
+  // Controles de Tienda Online (WooCommerce): visibles solo con permiso tienda_online
+  const bool tieneOnline = conf->permisos()->tiene("tienda_online");
+  ui->checkBoxOrigenWeb->setVisible(tieneOnline);
+  ui->labelWcCustomerId->setVisible(tieneOnline);
+  ui->checkBoxMostrarEnvio->setVisible(tieneOnline);
+  if (!tieneOnline) {
+    ui->groupBoxEnvioAlternativo->setVisible(false);
+  }
 }
 
 void Clientes::configurarMapeoColumnas() {
@@ -250,8 +259,10 @@ void Clientes::cargarDatosOnlineFormulario(const QSqlRecord &rec) {
                           !d.envioProvincia.isEmpty() ||
                           !d.envioPais.isEmpty() ||
                           !d.envioTelefono.isEmpty();
+  const bool tieneOnline =
+      (conf && conf->permisos() && conf->permisos()->tiene("tienda_online"));
   ui->checkBoxMostrarEnvio->setChecked(tieneEnvio);
-  ui->groupBoxEnvioAlternativo->setVisible(tieneEnvio);
+  ui->groupBoxEnvioAlternativo->setVisible(tieneEnvio && tieneOnline);
 }
 
 QStringList Clientes::recogerDatosFormulario() {
@@ -1234,6 +1245,9 @@ void Clientes::sincronizarClienteConWooCommerceSiEnlazado(
     return;
 
   const QString mail = datos.at(10).trimmed();
+  // No sincronizar clientes con WooCommerce sin permiso tienda_online
+  if (!conf || !conf->permisos() || !conf->permisos()->tiene("tienda_online"))
+    return;
   const int at = mail.indexOf(QLatin1Char('@'));
   if (at <= 0 || mail.indexOf(QLatin1Char('.'), at + 2) <= at + 1)
     return;

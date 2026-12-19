@@ -654,7 +654,7 @@ void Tienda::permisos(int rol) {
       {"articulos", ui->pushButtonArticulos},
       {"articulos.catalogador_ia", ui->pushButtonCatalogadorIA},
       {"articulos.fotos_masivo", ui->pushButtonFotosMasivo},
-      {"articulos.fotos_masivo", ui->pushButtonSyncImagenes},
+      {"articulos.sync_imagenes", ui->pushButtonSyncImagenes},
       {"articulos.unificar", ui->pushButtonUnificarGlobal},
       {"familias", ui->pushButtonFamilias},
       {"fabricantes", ui->pushButtonFabricantes},
@@ -693,7 +693,7 @@ void Tienda::permisos(int rol) {
       {"estadisticas", ui->pushButtonEstadisticasStockMuerto},
       {"estadisticas", ui->pushButtonEstadisticasClientes},
       {"estadisticas", ui->pushButtonEstadisticasMermas},
-      {"estadisticas", ui->pushButtonEstadisticasInventario},
+      {"inventario", ui->pushButtonEstadisticasInventario},
       {"config_ticket", ui->pushButtonTicket},
       {"configuracion", ui->pushButtonConfiguracion},
       {"config_woocommerce", ui->pushButtonConfigWooCommerce},
@@ -711,6 +711,7 @@ void Tienda::permisos(int rol) {
       {"visor_log", btnVisorLog},
       {"verificar_bd", btnVerificarBD},
       {"encargos", btnEncargosMain},
+      {"asistente_ia", btnAsistenteIA},
   };
 
   // Caso especial: sin sesión → todo bloqueado
@@ -721,6 +722,13 @@ void Tienda::permisos(int rol) {
     }
     if (btnAsistenteIA)
       btnAsistenteIA->setEnabled(false);
+    // Sin sesión: ocultar y deshabilitar badge de pedidos web y detener monitor
+    if (btnNotifPedidosWeb) {
+      btnNotifPedidosWeb->setVisible(false);
+      btnNotifPedidosWeb->setEnabled(false);
+    }
+    if (m_timerPedidosWeb)
+      m_timerPedidosWeb->stop();
     ui->pushButtonSesion->setEnabled(true);
     usuario->setEnabled(true);
     if (notasWidget) {
@@ -735,12 +743,15 @@ void Tienda::permisos(int rol) {
       par.second->setEnabled(
           conf->permisos()->tiene(par.first)); // guard: widget puede ser nullptr
   }
-  if (btnAsistenteIA)
-    btnAsistenteIA->setEnabled(true);
-
   // Refrescar también los permisos internos del widget de notas
   if (notasWidget) {
     notasWidget->aplicarPermisos();
+  }
+
+  // Reconfigurar monitor/badge de pedidos web según el permiso tienda_online
+  configurarMonitorPedidosWeb();
+  if (conf && conf->permisos() && conf->permisos()->tiene("tienda_online")) {
+    comprobarPedidosOnlinePendientes();
   }
 
   // Botón de sesión y usuario siempre accesibles
@@ -822,6 +833,14 @@ void Tienda::on_pushButtonFotosMasivo_clicked() {
 }
 
 void Tienda::on_pushButtonSyncImagenes_clicked() {
+  // Comprobación defensiva de permisos para sincronización de imágenes
+  if (conf && conf->permisos() &&
+      !conf->permisos()->tiene("articulos.sync_imagenes")) {
+    QMessageBox::warning(
+        this, tr("Permiso denegado"),
+        tr("No tiene permiso para sincronizar imágenes entre equipos."));
+    return;
+  }
   DialogSyncImagenes dlg(this);
   dlg.exec();
 }
@@ -968,6 +987,14 @@ void Tienda::on_pushButtonConfiguracion_clicked() {
 }
 
 void Tienda::on_pushButtonConfigWooCommerce_clicked() {
+  // Comprobación defensiva: configuración WooCommerce solo para autorizados
+  if (!conf || !conf->permisos() ||
+      !conf->permisos()->tiene("config_woocommerce")) {
+    QMessageBox::warning(
+        this, tr("Permiso denegado"),
+        tr("Solo los administradores tienen acceso a la configuración de WooCommerce."));
+    return;
+  }
   DialogConfigWooCommerce dlg(this);
   dlg.exec();
   configurarMonitorPedidosWeb();
@@ -975,6 +1002,14 @@ void Tienda::on_pushButtonConfigWooCommerce_clicked() {
 }
 
 void Tienda::on_pushButtonTiendaOnline_clicked() {
+  // Comprobación defensiva: Tienda Online reservada a Administradores por defecto
+  if (!conf || !conf->permisos() ||
+      !conf->permisos()->tiene("tienda_online")) {
+    QMessageBox::warning(
+        this, tr("Permiso denegado"),
+        tr("De momento, la Tienda Online solo está disponible para administradores."));
+    return;
+  }
   DialogWooCommerce dlg(this);
   connect(&dlg, &DialogWooCommerce::pedidoOnlineSolicitadoParaTpv, this,
           &Tienda::abrirPedidoOnlineEnTpv);
@@ -982,6 +1017,20 @@ void Tienda::on_pushButtonTiendaOnline_clicked() {
 }
 
 void Tienda::configurarMonitorPedidosWeb() {
+  // Solo usuarios con permiso explícito de tienda_online ven o monitorizan pedidos web
+  const bool tienePermisoOnline =
+      (conf && conf->getRol() >= 0 && conf->permisos() &&
+       conf->permisos()->tiene("tienda_online"));
+  if (!tienePermisoOnline) {
+    if (btnNotifPedidosWeb) {
+      btnNotifPedidosWeb->setVisible(false);
+      btnNotifPedidosWeb->setEnabled(false);
+    }
+    if (m_timerPedidosWeb)
+      m_timerPedidosWeb->stop();
+    return;
+  }
+
   const WooCommerceConfig cfg = WooCommerceClient::cargarConfiguracion();
   if (m_wcMonitor) {
     m_wcMonitor->setConfiguracion(cfg);
@@ -993,6 +1042,7 @@ void Tienda::configurarMonitorPedidosWeb() {
       cfg.notificarPedidosNuevos;
   if (btnNotifPedidosWeb) {
     btnNotifPedidosWeb->setVisible(activo);
+    btnNotifPedidosWeb->setEnabled(activo);
   }
   if (!m_timerPedidosWeb)
     return;
@@ -1023,20 +1073,35 @@ void Tienda::actualizarBadgePedidosWeb(int pendientes, const QString &tooltip) {
 }
 
 void Tienda::comprobarPedidosOnlinePendientes() {
-  if (!conf || conf->getRol() < 0 || !m_wcMonitor)
+  // No consultar ni mostrar avisos de WooCommerce sin permiso tienda_online
+  const bool tienePermisoOnline =
+      (conf && conf->getRol() >= 0 && conf->permisos() &&
+       conf->permisos()->tiene("tienda_online"));
+  if (!tienePermisoOnline || !m_wcMonitor) {
+    if (btnNotifPedidosWeb) {
+      btnNotifPedidosWeb->setVisible(false);
+      btnNotifPedidosWeb->setEnabled(false);
+    }
+    if (m_timerPedidosWeb)
+      m_timerPedidosWeb->stop();
     return;
+  }
   const WooCommerceConfig cfg = WooCommerceClient::cargarConfiguracion();
   m_wcMonitor->setConfiguracion(cfg);
   const bool puedePedidos =
       conf->esTiendaPrincipal() || cfg.permitirPedidosTiendaSecundaria;
   if (!puedePedidos || !cfg.habilitado || !cfg.tieneCredenciales() ||
       !cfg.notificarPedidosNuevos) {
-    if (btnNotifPedidosWeb)
+    if (btnNotifPedidosWeb) {
       btnNotifPedidosWeb->setVisible(false);
+      btnNotifPedidosWeb->setEnabled(false);
+    }
     return;
   }
-  if (btnNotifPedidosWeb)
+  if (btnNotifPedidosWeb) {
     btnNotifPedidosWeb->setVisible(true);
+    btnNotifPedidosWeb->setEnabled(true);
+  }
 
   QPointer<Tienda> self(this);
   m_wcMonitor->listarPedidos(
@@ -1091,6 +1156,14 @@ void Tienda::comprobarPedidosOnlinePendientes() {
 }
 
 void Tienda::onBtnNotifPedidosWebClicked() {
+  // Comprobación defensiva: pedidos web solo con permiso tienda_online
+  if (!conf || !conf->permisos() ||
+      !conf->permisos()->tiene("tienda_online")) {
+    QMessageBox::warning(
+        this, tr("Permiso denegado"),
+        tr("De momento, la gestión de pedidos online solo está disponible para administradores."));
+    return;
+  }
   DialogWooCommerce dlg(this);
   connect(&dlg, &DialogWooCommerce::pedidoOnlineSolicitadoParaTpv, this,
           &Tienda::abrirPedidoOnlineEnTpv);
@@ -1662,6 +1735,13 @@ void Tienda::onMonitorCaducidadesError(QString msg) {
  * @brief Abre el diálogo del Asistente de IA local (Ollama), configurado como ventana flotante superior (no bloqueada por modales).
  */
 void Tienda::onBtnAsistenteIAClicked() {
+    // Comprobación defensiva para accesos por botón o atajos (F12 / Ctrl+I)
+    if (!conf || conf->getRol() < 0 || !conf->permisos() ||
+        !conf->permisos()->tiene("asistente_ia")) {
+        QMessageBox::warning(this, tr("Permiso denegado"),
+                             tr("No tiene permiso para abrir el Asistente IA."));
+        return;
+    }
     if (!m_dialogAsistenteIA) {
         m_dialogAsistenteIA = new DialogAsistenteIA(nullptr); // Sin parent para que sea ventana independiente de primer nivel
         m_dialogAsistenteIA->setWindowFlags(Qt::Window);

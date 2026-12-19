@@ -112,6 +112,9 @@ VerFacturas::VerFacturas(QString docType, QWidget *parent)
     // Configurar selector Local / Nube (visible únicamente para administradores Rol 0)
     inicializarOrigenes();
 
+    // Aplicar permisos granulares a los botones de acción del diálogo
+    aplicarPermisos();
+
     // Configurar opciones de filtro por estado de pago / facturación
     configurarFiltrosEstado();
 
@@ -230,6 +233,20 @@ void VerFacturas::inicializarOrigenes()
 /**
  * @brief Rellena el desplegable de estados según se consulten facturas o albaranes.
  */
+void VerFacturas::aplicarPermisos()
+{
+    if (!conf || !conf->permisos())
+        return;
+
+    ui->pushButtonPagar->setEnabled(conf->permisos()->tiene("facturas.pagar"));
+
+    // Editar datos, cambiar proveedor y convertir documentos se controlan con facturas.editar
+    const bool puedeEditar = conf->permisos()->tiene("facturas.editar");
+    ui->pushButtonEditar->setEnabled(puedeEditar);
+    ui->pushButtonCambiarProveedor->setEnabled(puedeEditar);
+    ui->pushButtonConvertir->setEnabled(puedeEditar);
+}
+
 void VerFacturas::configurarFiltrosEstado()
 {
     ui->comboBoxEstadoPago->blockSignals(true);
@@ -996,6 +1013,13 @@ bool VerFacturas::actualizarPagoFactura(int idTienda, int idLocal, const QString
 
 void VerFacturas::on_pushButtonPagar_clicked()
 {
+    // Comprobación defensiva del permiso de pago de facturas
+    if (!conf || !conf->permisos() || !conf->permisos()->tiene("facturas.pagar")) {
+        QMessageBox::warning(this, tr("Acceso denegado"),
+                             tr("No tiene permiso para marcar facturas como pagadas."));
+        return;
+    }
+
     if (tipoDocumento != "facturas" || !modeloTabla) {
         return;
     }
@@ -1172,9 +1196,9 @@ void VerFacturas::on_pushButtonVerFactura_clicked()
  */
 void VerFacturas::on_pushButtonEditar_clicked()
 {
-    if (!conf || conf->getRol() != 0) {
+    if (!conf || !conf->permisos() || !conf->permisos()->tiene("facturas.editar")) {
         QMessageBox::warning(this, tr("Acceso denegado"),
-                             tr("Solo los administradores pueden editar los datos de una factura o albarán."));
+                             tr("No tiene permiso para editar los datos de una factura o albarán."));
         return;
     }
 
@@ -1280,10 +1304,10 @@ void VerFacturas::on_pushButtonEditar_clicked()
  */
 void VerFacturas::on_pushButtonCambiarProveedor_clicked()
 {
-    // Restricción: Solo administradores (Rol 0) pueden modificar proveedores de facturas
-    if (conf->getRol() != 0) {
+    // Restricción controlada mediante el permiso granular facturas.editar (solo rol 0 por defecto)
+    if (!conf || !conf->permisos() || !conf->permisos()->tiene("facturas.editar")) {
         QMessageBox::warning(this, tr("Acceso denegado"),
-                             tr("Solo los administradores pueden cambiar el proveedor de una factura o documento."));
+                             tr("No tiene permiso para cambiar el proveedor de una factura o documento."));
         return;
     }
 
@@ -1345,10 +1369,10 @@ void VerFacturas::on_pushButtonCambiarProveedor_clicked()
  */
 void VerFacturas::on_pushButtonConvertir_clicked()
 {
-    // Restricción: Solo administradores (Rol 0) pueden modificar o reclasificar documentos
-    if (conf->getRol() != 0) {
+    // Restricción controlada mediante el permiso granular facturas.editar (solo rol 0 por defecto)
+    if (!conf || !conf->permisos() || !conf->permisos()->tiene("facturas.editar")) {
         QMessageBox::warning(this, tr("Acceso denegado"),
-                             tr("Solo los administradores pueden convertir tipos de documento."));
+                             tr("No tiene permiso para convertir tipos de documento."));
         return;
     }
 

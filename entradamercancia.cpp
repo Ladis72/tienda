@@ -82,13 +82,14 @@ void EntradaMercancia::aplicarPermisos() {
 
     ui->pushButtonAgregarLinea->setEnabled(conf->permisos()->tiene("entradas.crear"));
     ui->pushButtonAceptar->setEnabled(conf->permisos()->tiene("entradas.crear"));
+    ui->pushButtonComparar->setEnabled(conf->permisos()->tiene("entradas.crear"));
     ui->pushButtonBorrar->setEnabled(conf->permisos()->tiene("entradas.borrar"));
 
-    // El botón para aceptar en ambas tiendas es exclusivo de administradores (Rol 0)
-    bool esAdmin = (conf->getRol() == 0);
-    ui->pushButtonAceptarAmbas->setEnabled(esAdmin);
-    if (!esAdmin) {
-        ui->pushButtonAceptarAmbas->setToolTip(tr("Solo disponible para administradores (Rol 0)"));
+    // Aceptar traspasos en ambas tiendas se controla con entradas.aceptar_ambas (solo rol 0 por defecto)
+    bool puedeAmbas = conf->permisos()->tiene("entradas.aceptar_ambas");
+    ui->pushButtonAceptarAmbas->setEnabled(puedeAmbas);
+    if (!puedeAmbas) {
+        ui->pushButtonAceptarAmbas->setToolTip(tr("No tiene permiso para aceptar entradas en ambas tiendas"));
     }
 }
 
@@ -654,9 +655,10 @@ bool EntradaMercancia::procesarSalidaRemota(const QString &connRemota, int idLoc
  */
 void EntradaMercancia::on_pushButtonAceptarAmbas_clicked()
 {
-    if (!conf || conf->getRol() != 0) {
+    if (!conf || !conf->permisos() ||
+        !conf->permisos()->tiene("entradas.aceptar_ambas")) {
         QMessageBox::warning(this, tr("Acceso denegado"),
-                             tr("Esta operación es exclusiva para administradores."));
+                             tr("No tiene permiso para aceptar entradas en ambas tiendas."));
         return;
     }
 

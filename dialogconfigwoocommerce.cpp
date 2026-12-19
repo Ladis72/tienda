@@ -29,7 +29,8 @@ DialogConfigWooCommerce::DialogConfigWooCommerce(QWidget *parent,
   ui->comboBoxEstadoPedidoDefecto->setItemData(2, QStringLiteral("on-hold"));
   ui->comboBoxEstadoPedidoDefecto->setItemData(3, QStringLiteral("any"));
 
-  m_esAdmin = (conf && conf->getRol() == 0);
+  m_esAdmin =
+      (conf && conf->permisos() && conf->permisos()->tiene("config_woocommerce"));
   cargarEnFormulario(WooCommerceClient::cargarConfiguracion());
   aplicarPermisos();
 }
@@ -122,6 +123,9 @@ void DialogConfigWooCommerce::aplicarPermisos() {
   ui->pushButtonGuardar->setEnabled(m_esAdmin);
   ui->checkBoxMostrarClaves->setEnabled(m_esAdmin);
   ui->pushButtonProbarWpMedia->setEnabled(m_esAdmin);
+  const bool tieneOnline =
+      (conf && conf->permisos() && conf->permisos()->tiene("tienda_online"));
+  ui->pushButtonAbrirPanelTienda->setEnabled(tieneOnline);
 
   if (!m_esAdmin) {
     ui->lineEditConsumerKey->setEchoMode(QLineEdit::Password);

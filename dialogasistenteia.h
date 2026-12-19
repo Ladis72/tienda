@@ -55,6 +55,7 @@ private:
     void agregarBurbuja(const QString &remitente, const QString &texto, const QString &colorFondo, const QString &colorBorde, bool esUsuario, qint64 idLog = 0);
     void agregarNotificacionTool(const QString &resumen);
     void desplazarChatAlFinal();
+    void aplicarPermisos();
 };
 
 #endif // DIALOGASISTENTEIA_H

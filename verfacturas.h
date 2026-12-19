@@ -48,6 +48,7 @@ private slots:
 
 private:
     void inicializarOrigenes();
+    void aplicarPermisos();
     void configurarFiltrosEstado();
     void llenarProveedores();
     void llenarTabla();

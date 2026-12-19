@@ -2,7 +2,10 @@
 
 #include "articulos.h"
 #include "clientes.h"
+#include "configuracion.h"
 #include "proveedores.h"
+
+extern Configuracion *conf;
 
 #include <QAbstractItemDelegate>
 #include <QColor>
@@ -247,6 +250,10 @@ bool esIdValido(TipoFichaEnlace tipo, const QString &id)
 
 void abrirArticulo(const QString &codigo, QWidget *parent)
 {
+    // Respetar permisos del rol antes de abrir la ficha mediante enlace
+    if (!conf || !conf->permisos() || !conf->permisos()->tiene("articulos")) {
+        return;
+    }
     const QString codLimpio = codigo.trimmed();
     if (codLimpio.isEmpty()) {
         return;
@@ -259,6 +266,10 @@ void abrirArticulo(const QString &codigo, QWidget *parent)
 
 void abrirCliente(const QString &idCliente, QWidget *parent)
 {
+    // Respetar permisos del rol antes de abrir la ficha mediante enlace
+    if (!conf || !conf->permisos() || !conf->permisos()->tiene("clientes")) {
+        return;
+    }
     const QString idLimpio = idCliente.trimmed();
     if (!esIdValido(TipoFichaEnlace::Cliente, idLimpio)) {
         return;
@@ -270,6 +281,10 @@ void abrirCliente(const QString &idCliente, QWidget *parent)
 
 void abrirProveedor(const QString &idProveedor, QWidget *parent)
 {
+    // Respetar permisos del rol antes de abrir la ficha mediante enlace
+    if (!conf || !conf->permisos() || !conf->permisos()->tiene("proveedores")) {
+        return;
+    }
     const QString idLimpio = idProveedor.trimmed();
     if (!esIdValido(TipoFichaEnlace::Proveedor, idLimpio)) {
         return;

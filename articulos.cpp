@@ -394,6 +394,27 @@ void Articulos::aplicarPermisos() {
   ui->pushButtonBorrarFoto->setEnabled(conf->permisos()->tiene("articulos.modificar"));
   ui->pushButtonGenerarDescripcionIA->setEnabled(
       conf->permisos()->tiene("articulos.modificar") || conf->permisos()->tiene("articulos.crear"));
+  ui->pushButtonCatalogadorLote->setEnabled(conf->permisos()->tiene("articulos.catalogador_ia"));
+  ui->pushButtonFotosLote->setEnabled(conf->permisos()->tiene("articulos.fotos_masivo"));
+  ui->pushButtonEtiqueta->setEnabled(conf->permisos()->tiene("etiquetas"));
+  ui->pushButtonAnadir->setEnabled(conf->permisos()->tiene("articulos.modificar"));
+  ui->pushButtonEliminar->setEnabled(conf->permisos()->tiene("articulos.modificar"));
+  ui->pushButtonAnadirAPedido->setEnabled(
+      conf->permisos()->tiene("pedidos.crear") || conf->permisos()->tiene("pedidos.modificar"));
+  ui->pushButtonAnadirASalidas->setEnabled(conf->permisos()->tiene("salidas.crear"));
+  ui->pushButtonVerFactura->setEnabled(
+      conf->permisos()->tiene("facturas") || conf->permisos()->tiene("albaranes"));
+  ui->pushButtonCambiarProveedor->setEnabled(conf->permisos()->tiene("facturas.editar"));
+
+  // Pestaña Tienda Online (WooCommerce): reservada a quienes tengan permiso tienda_online
+  const bool tieneOnline = conf->permisos()->tiene("tienda_online");
+  const int idxOnline = ui->tabWidget->indexOf(ui->tabTiendaOnline);
+  if (idxOnline >= 0) {
+    ui->tabWidget->setTabVisible(idxOnline, tieneOnline);
+    ui->tabWidget->setTabEnabled(idxOnline, tieneOnline);
+  }
+  ui->tabTiendaOnline->setEnabled(tieneOnline);
+  ui->pushButtonPublicarWooCommerce->setEnabled(tieneOnline);
 }
 
 void Articulos::refrescarBotones(int i) {
@@ -753,6 +774,10 @@ void Articulos::actualizarPrecioFinalOnline() {
 }
 
 bool Articulos::validarFechasOfertaOnline() {
+  // Sin permiso tienda_online no validar ni cambiar a la pestaña oculta
+  if (!conf || !conf->permisos() || !conf->permisos()->tiene("tienda_online"))
+    return true;
+
   if (!ui->checkBoxProgramarOferta->isChecked())
     return true;
 
@@ -1893,11 +1918,23 @@ void Articulos::on_pushButtonGenerarDescripcionIA_clicked() {
 }
 
 void Articulos::on_pushButtonCatalogadorLote_clicked() {
+  if (!conf || !conf->permisos() ||
+      !conf->permisos()->tiene("articulos.catalogador_ia")) {
+    QMessageBox::warning(this, tr("Permiso denegado"),
+                         tr("No tiene permiso para utilizar el catalogador IA masivo."));
+    return;
+  }
   DialogEnriquecimientoMasivo dlg(this);
   dlg.exec();
 }
 
 void Articulos::on_pushButtonFotosLote_clicked() {
+  if (!conf || !conf->permisos() ||
+      !conf->permisos()->tiene("articulos.fotos_masivo")) {
+    QMessageBox::warning(this, tr("Permiso denegado"),
+                         tr("No tiene permiso para utilizar la asignación masiva de fotos."));
+    return;
+  }
   int curr = mapper ? mapper->currentIndex() : 0;
   DialogFotosMasivo dlg(this);
   dlg.exec();
@@ -2225,8 +2262,12 @@ void Articulos::on_radioButtonVentasAno_clicked() { cargarVentas(); }
 
 void Articulos::on_radioButtonFacturas_clicked() {
   cargarCompras();
-  ui->pushButtonVerFactura->setEnabled(true);
-  ui->pushButtonCambiarProveedor->setEnabled(true);
+  const bool puedeVerDoc = conf && conf->permisos() &&
+                           (conf->permisos()->tiene("facturas") ||
+                            conf->permisos()->tiene("albaranes"));
+  ui->pushButtonVerFactura->setEnabled(puedeVerDoc);
+  ui->pushButtonCambiarProveedor->setEnabled(
+      conf && conf->permisos() && conf->permisos()->tiene("facturas.editar"));
 }
 
 void Articulos::on_radioButtonMeses_clicked() {
@@ -2431,8 +2472,12 @@ void Articulos::on_tableViewCompras_clicked(const QModelIndex &index) {
     indice = modeloCompras->index(index.row(), 0);
     nFactura = modeloCompras->data(indice, Qt::EditRole).toString();
 
-    ui->pushButtonVerFactura->setEnabled(true);
-    ui->pushButtonCambiarProveedor->setEnabled(true);
+    const bool puedeVerDoc = conf && conf->permisos() &&
+                             (conf->permisos()->tiene("facturas") ||
+                              conf->permisos()->tiene("albaranes"));
+    ui->pushButtonVerFactura->setEnabled(puedeVerDoc);
+    ui->pushButtonCambiarProveedor->setEnabled(
+        conf && conf->permisos() && conf->permisos()->tiene("facturas.editar"));
     return; // Salimos para no procesar el drill-down
   }
 
@@ -2473,9 +2518,13 @@ void Articulos::on_tableViewCompras_clicked(const QModelIndex &index) {
 
     ui->tableViewCompras->setModel(modeloCompras);
     ui->tableViewCompras->resizeColumnsToContents();
-    // En esta vista detalle, habilitamos ver la factura y cambiar proveedor
-    ui->pushButtonVerFactura->setEnabled(true);
-    ui->pushButtonCambiarProveedor->setEnabled(true);
+    // En esta vista detalle, habilitamos ver la factura y cambiar proveedor según permisos
+    const bool puedeVerDoc = conf && conf->permisos() &&
+                             (conf->permisos()->tiene("facturas") ||
+                              conf->permisos()->tiene("albaranes"));
+    ui->pushButtonVerFactura->setEnabled(puedeVerDoc);
+    ui->pushButtonCambiarProveedor->setEnabled(
+        conf && conf->permisos() && conf->permisos()->tiene("facturas.editar"));
   }
 }
 
@@ -2510,10 +2559,10 @@ void Articulos::on_pushButtonVerFactura_clicked() {
  * @brief Permite a los administradores cambiar el proveedor asignado a la factura seleccionada.
  */
 void Articulos::on_pushButtonCambiarProveedor_clicked() {
-  // Restricción: Solo administradores (Rol 0) pueden cambiar proveedores de facturas
-  if (conf->getRol() != 0) {
+  // Restricción controlada mediante el permiso granular facturas.editar (solo rol 0 por defecto)
+  if (!conf || !conf->permisos() || !conf->permisos()->tiene("facturas.editar")) {
     QMessageBox::warning(this, tr("Acceso denegado"),
-                         tr("Solo los administradores pueden cambiar el proveedor de una factura o documento."));
+                         tr("No tiene permiso para cambiar el proveedor de una factura o documento."));
     return;
   }
 
@@ -2596,6 +2645,14 @@ void Articulos::on_pushButtonHistorialPrecios_clicked() {
 }
 
 void Articulos::on_pushButtonPublicarWooCommerce_clicked() {
+  // Comprobación defensiva: publicación en WooCommerce solo con permiso tienda_online
+  if (!conf || !conf->permisos() ||
+      !conf->permisos()->tiene("tienda_online")) {
+    QMessageBox::warning(
+        this, tr("Permiso denegado"),
+        tr("De momento, la Tienda Online solo está disponible para administradores."));
+    return;
+  }
   const QString cod = ui->lineEditCod->text().trimmed();
   if (cod.isEmpty()) {
     QMessageBox::warning(this, tr("WooCommerce"),
@@ -2610,6 +2667,10 @@ void Articulos::on_pushButtonPublicarWooCommerce_clicked() {
 
 void Articulos::sincronizarArticuloConWooCommerce(
     const QString &cod, const DatosOnlineArticulo &online, bool silencioso) {
+  // No realizar ninguna sincronización con WooCommerce sin permiso tienda_online
+  if (!conf || !conf->permisos() || !conf->permisos()->tiene("tienda_online"))
+    return;
+
   if (cod.trimmed().isEmpty())
     return;
 
