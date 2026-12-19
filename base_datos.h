@@ -2,7 +2,9 @@
 #define BASE_DATOS_H
 
 #include <QDataWidgetMapper>
+#include <QHash>
 #include <QMap>
+#include <QVector>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -55,6 +57,51 @@ struct DatosOnlineCliente
     int wcCustomerId = 0;               // <= 0 indica NULL en BD
 };
 
+/**
+ * @brief Línea normalizada de un pedido WooCommerce lista para cargar en el TPV.
+ */
+struct LineaPedidoOnlineTpv
+{
+    QString cod;                        // SKU enlazado a articulos/codaux, o "0" para gastos de envío / genéricos
+    QString descripcion;
+    int cantidad = 1;
+    double precioUnitarioConIva = 0.0;
+    int iva = 21;
+    double totalLinea = 0.0;
+};
+
+/**
+ * @brief Pedido de WooCommerce preparado para importarse y facturarse en el TPV.
+ */
+struct PedidoOnlineParaTpv
+{
+    int wcOrderId = 0;
+    QString wcOrderNumber;
+    int idCliente = 1;
+    QString nombreClienteResumen;
+    QString fechaPedido;                // Formato "yyyy-MM-dd"
+    double totalWeb = 0.0;
+    QString metodoPagoWeb;
+    QString envioTexto;                 // Dirección de envío en varias líneas
+    QVector<LineaPedidoOnlineTpv> lineas;
+};
+
+/**
+ * @brief Registro persistido en `wc_pedidos_importados` que enlaza un pedido web con un ticket/factura TPV.
+ */
+struct DatosPedidoWebTicket
+{
+    int wcOrderId = 0;
+    QString wcOrderNumber;
+    QString nticket;
+    int idCliente = 1;
+    QString fechaPedido;                // Formato "yyyy-MM-dd"
+    double totalWeb = 0.0;
+    QString metodoPagoWeb;
+    QString envioTexto;
+    QString estadoWcFinal;
+};
+
 class baseDatos
 {
 public:
@@ -76,6 +123,16 @@ public:
     static bool actualizarEstadoMediaWoo(QSqlDatabase db, const QString &cod,
                                          int wcProductId, bool actualizarMedia,
                                          int wcMediaId, const QString &wcMediaHash);
+    /// @brief Crea de forma idempotente la tabla `wc_pedidos_importados` para control anti-duplicados y factura web.
+    static void asegurarTablaPedidosWoo(QSqlDatabase db);
+    /// @brief Registra un pedido WooCommerce como importado/facturado en local (y en nube si está disponible).
+    static bool registrarPedidoWebImportado(QSqlDatabase dbLocal, const DatosPedidoWebTicket &info);
+    /// @brief Comprueba si un pedido WooCommerce ya fue pasado a ticket/factura en local o en nube.
+    static bool pedidoWebYaImportado(QSqlDatabase dbLocal, int wcOrderId, QString *nTicketOut = nullptr);
+    /// @brief Devuelve el mapa `wc_order_id -> nticket` combinando local y nube.
+    static QHash<int, QString> obtenerPedidosWebImportados(QSqlDatabase dbLocal);
+    /// @brief Obtiene los metadatos web asociados a un ticket/factura concreto (para la plantilla PDF web).
+    static DatosPedidoWebTicket obtenerPedidoWebPorTicket(QSqlDatabase dbLocal, const QString &nTicket);
     /// @brief Amplía de forma idempotente las columnas existentes y añade los campos de tienda online en `clientes`.
     static void asegurarColumnasOnlineClientes(QSqlDatabase db);
     /// @brief Comprueba si el esquema de `clientes` cumple la estructura ampliada para WooCommerce.

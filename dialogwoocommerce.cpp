@@ -59,12 +59,17 @@ DialogWooCommerce::DialogWooCommerce(QWidget *parent)
   ui->setupUi(this);
 
   // Configurar valores internos para el combo de estados de pedido
-  ui->comboBoxEstadoPedido->setItemData(0, QStringLiteral("any"));
-  ui->comboBoxEstadoPedido->setItemData(1, QStringLiteral("pending"));
-  ui->comboBoxEstadoPedido->setItemData(2, QStringLiteral("processing"));
-  ui->comboBoxEstadoPedido->setItemData(3, QStringLiteral("on-hold"));
-  ui->comboBoxEstadoPedido->setItemData(4, QStringLiteral("completed"));
-  ui->comboBoxEstadoPedido->setItemData(5, QStringLiteral("cancelled"));
+  ui->comboBoxEstadoPedido->setItemData(0, QStringLiteral("pending,on-hold,processing"));
+  ui->comboBoxEstadoPedido->setItemData(1, QStringLiteral("any"));
+  ui->comboBoxEstadoPedido->setItemData(2, QStringLiteral("pending"));
+  ui->comboBoxEstadoPedido->setItemData(3, QStringLiteral("processing"));
+  ui->comboBoxEstadoPedido->setItemData(4, QStringLiteral("on-hold"));
+  ui->comboBoxEstadoPedido->setItemData(5, QStringLiteral("completed"));
+  ui->comboBoxEstadoPedido->setItemData(6, QStringLiteral("cancelled"));
+  ui->comboBoxEstadoPedido->setCurrentIndex(0);
+
+  connect(ui->tableWidgetPedidosWeb, &QTableWidget::cellDoubleClicked, this,
+          [this](int, int) { on_pushButtonVerDetallePedido_clicked(); });
 
   // Valores internos para el combo de filtros de clientes
   ui->comboBoxFiltroClientesSync->setItemData(0, QStringLiteral("todos"));
@@ -139,6 +144,19 @@ void DialogWooCommerce::seleccionarPestanaClientes() {
   }
 }
 
+void DialogWooCommerce::seleccionarPestanaPedidos() {
+  if (!ui || !ui->tabWidgetWooCommerce || !ui->tabPedidosWeb)
+    return;
+  const WooCommerceConfig cfg = m_wcClient->configuracion();
+  const bool puedePedidos =
+      (conf && conf->esTiendaPrincipal()) || cfg.permitirPedidosTiendaSecundaria;
+  if (!puedePedidos)
+    return;
+  ui->tabWidgetWooCommerce->setCurrentWidget(ui->tabPedidosWeb);
+  ui->comboBoxEstadoPedido->setCurrentIndex(0);
+  cargarPedidosWeb();
+}
+
 /**
  * @brief Define columnas y políticas de redimensionado para las cuatro tablas del panel.
  */
@@ -166,10 +184,10 @@ void DialogWooCommerce::configurarTablas() {
   ui->tableWidgetArticulosLocales->verticalHeader()->setVisible(false);
 
   // Tabla 3: Pedidos Online
-  ui->tableWidgetPedidosWeb->setColumnCount(7);
+  ui->tableWidgetPedidosWeb->setColumnCount(8);
   ui->tableWidgetPedidosWeb->setHorizontalHeaderLabels(
-      {tr("Nº Pedido"), tr("Fecha"), tr("Cliente"), tr("Estado"),
-       tr("Artículos"), tr("Total (€)"), tr("Método Pago")});
+      {tr("Nº Pedido"), tr("Fecha"), tr("Cliente"), tr("Estado Web"),
+       tr("Artículos"), tr("Total (€)"), tr("Método Pago"), tr("Estado TPV")});
   ui->tableWidgetPedidosWeb->horizontalHeader()->setSectionResizeMode(
       2, QHeaderView::Stretch);
   ui->tableWidgetPedidosWeb->verticalHeader()->setVisible(false);
@@ -198,6 +216,14 @@ void DialogWooCommerce::recargarConfiguracion(bool probarEnVivo) {
       ui->comboBoxEstadoPedido->findData(cfg.estadoPedidoDefecto);
   if (idxEstadoDef >= 0) {
     ui->comboBoxEstadoPedido->setCurrentIndex(idxEstadoDef);
+  }
+
+  // Respetar la restricción de Pedidos Online (solo tienda principal salvo que se active expresamente)
+  const bool puedePedidos =
+      (conf && conf->esTiendaPrincipal()) || cfg.permitirPedidosTiendaSecundaria;
+  const int idxPedTab = ui->tabWidgetWooCommerce->indexOf(ui->tabPedidosWeb);
+  if (idxPedTab >= 0) {
+    ui->tabWidgetWooCommerce->setTabVisible(idxPedTab, puedePedidos);
   }
 
   // Respetar el interruptor de sincronización bidireccional de clientes
@@ -1353,6 +1379,10 @@ void DialogWooCommerce::on_pushButtonRefrescarPedidos_clicked() {
 
 void DialogWooCommerce::cargarPedidosWeb() {
   const WooCommerceConfig cfg = m_wcClient->configuracion();
+  const bool puedePedidos =
+      (conf && conf->esTiendaPrincipal()) || cfg.permitirPedidosTiendaSecundaria;
+  if (!puedePedidos)
+    return;
   if (!cfg.habilitado || !cfg.tieneCredenciales()) {
     ui->labelMensajeEstado->setText(
         tr("La integración con WooCommerce no está habilitada o faltan las claves API."));
@@ -1385,12 +1415,23 @@ void DialogWooCommerce::cargarPedidosWeb() {
         }
 
         const QJsonArray arr = resp.json.array();
+        self->m_pedidosWebJson.clear();
+        self->m_pedidosWebJson.reserve(arr.size());
+
+        QHash<int, QString> importados;
+        if (conf) {
+          importados = baseDatos::obtenerPedidosWebImportados(
+              QSqlDatabase::database(conf->getConexionLocal()));
+        }
+
         self->ui->tableWidgetPedidosWeb->setRowCount(arr.size());
 
         for (int i = 0; i < arr.size(); ++i) {
           const QJsonObject o = arr.at(i).toObject();
+          self->m_pedidosWebJson.append(o);
+          const int orderId = o.value("id").toInt();
           const QString num =
-              o.value("number").toString(QString::number(o.value("id").toInt()));
+              o.value("number").toString(QString::number(orderId));
           const QDateTime dt = QDateTime::fromString(
               o.value("date_created").toString(), Qt::ISODate);
           const QString fechaTxt =
@@ -1417,10 +1458,22 @@ void DialogWooCommerce::cargarPedidosWeb() {
 
           auto *itemNum = new QTableWidgetItem(QStringLiteral("#") + num);
           itemNum->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+          itemNum->setData(Qt::UserRole, orderId);
           auto *itemArts = new QTableWidgetItem(QString::number(totalUnidades));
           itemArts->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
           auto *itemTotal = new QTableWidgetItem(totalStr);
           itemTotal->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+          auto *itemTpv = new QTableWidgetItem();
+          if (importados.contains(orderId)) {
+            const QString tk = importados.value(orderId);
+            itemTpv->setText(tk.isEmpty() ? tr("✅ Importado")
+                                          : tr("✅ Ticket #%1").arg(tk));
+            itemTpv->setBackground(QColor("#e8f5e9"));
+          } else {
+            itemTpv->setText(tr("⏳ Pendiente TPV"));
+            itemTpv->setBackground(QColor("#fff8e1"));
+          }
 
           self->ui->tableWidgetPedidosWeb->setItem(i, 0, itemNum);
           self->ui->tableWidgetPedidosWeb->setItem(
@@ -1433,6 +1486,7 @@ void DialogWooCommerce::cargarPedidosWeb() {
           self->ui->tableWidgetPedidosWeb->setItem(i, 5, itemTotal);
           self->ui->tableWidgetPedidosWeb->setItem(
               i, 6, new QTableWidgetItem(metodoPago));
+          self->ui->tableWidgetPedidosWeb->setItem(i, 7, itemTpv);
         }
 
         self->ui->tableWidgetPedidosWeb->resizeColumnsToContents();
@@ -1443,6 +1497,472 @@ void DialogWooCommerce::cargarPedidosWeb() {
         self->ui->labelResumenPedidos->setText(tr("%1 pedido(s)").arg(totalTxt));
         self->ui->labelMensajeEstado->setText(
             tr("Pedidos online actualizados (%1 mostrado(s)).").arg(arr.size()));
+      });
+}
+
+static QString formatearDireccionJson(const QJsonObject &addr) {
+  const QString nom =
+      (addr.value("first_name").toString() + QLatin1Char(' ') +
+       addr.value("last_name").toString())
+          .trimmed();
+  const QString dir1 = addr.value("address_1").toString().trimmed();
+  const QString dir2 = addr.value("address_2").toString().trimmed();
+  const QString cpCity =
+      (addr.value("postcode").toString() + QLatin1Char(' ') +
+       addr.value("city").toString())
+          .trimmed();
+  const QString provPais =
+      (addr.value("state").toString() + QStringLiteral(" ") +
+       addr.value("country").toString())
+          .trimmed();
+  const QString tel = addr.value("phone").toString().trimmed();
+
+  QStringList partes;
+  if (!nom.isEmpty()) partes << nom;
+  if (!dir1.isEmpty()) partes << dir1;
+  if (!dir2.isEmpty()) partes << dir2;
+  if (!cpCity.isEmpty()) partes << cpCity;
+  if (!provPais.isEmpty()) partes << provPais;
+  if (!tel.isEmpty()) partes << (QStringLiteral("Tel: ") + tel);
+  return partes.join(QLatin1Char('\n'));
+}
+
+static int inferirIvaCercano(double base, double tax, int fallback = 21) {
+  if (base <= 0.0)
+    return fallback;
+  const double pct = (tax / base) * 100.0;
+  const int tipos[] = {0, 4, 5, 10, 21};
+  int mejor = fallback;
+  double minDiff = 999.0;
+  for (int t : tipos) {
+    const double d = qFabs(pct - t);
+    if (d < minDiff) {
+      minDiff = d;
+      mejor = t;
+    }
+  }
+  return mejor;
+}
+
+void DialogWooCommerce::on_pushButtonVerDetallePedido_clicked() {
+  const int row = ui->tableWidgetPedidosWeb->currentRow();
+  if (row < 0 || row >= m_pedidosWebJson.size()) {
+    QMessageBox::information(this, tr("Detalle de pedido"),
+                             tr("Selecciona primero un pedido de la tabla."));
+    return;
+  }
+
+  const QJsonObject o = m_pedidosWebJson.at(row);
+  const QString num =
+      o.value("number").toString(QString::number(o.value("id").toInt()));
+  const QString estadoTxt = traducirEstadoPedido(o.value("status").toString());
+  const QString fecha = o.value("date_created").toString().left(16).replace('T', ' ');
+  const QString pago = o.value("payment_method_title").toString();
+  const QString nota = o.value("customer_note").toString().trimmed();
+
+  const QJsonObject billing = o.value("billing").toObject();
+  const QJsonObject shipping = o.value("shipping").toObject();
+  const QString dirFact = formatearDireccionJson(billing);
+  const QString dirEnv = formatearDireccionJson(shipping);
+
+  QString texto;
+  texto += tr("Pedido #%1 — %2\nFecha: %3\nMétodo de pago: %4\n")
+               .arg(num, estadoTxt, fecha, pago);
+  texto += tr("\nFacturación:\n%1\nEmail: %2\n")
+               .arg(dirFact.isEmpty() ? tr("(sin dirección)") : dirFact,
+                    billing.value("email").toString());
+  if (!dirEnv.isEmpty()) {
+    texto += tr("\nEnvío:\n%1\n").arg(dirEnv);
+  }
+
+  texto += tr("\nArtículos:\n");
+  const QJsonArray items = o.value("line_items").toArray();
+  for (const QJsonValue &iv : items) {
+    const QJsonObject it = iv.toObject();
+    const double totalLin =
+        it.value("total").toString().toDouble() +
+        it.value("total_tax").toString().toDouble();
+    texto += QStringLiteral("  • %1 x %2 (%3) — %4 €\n")
+                 .arg(it.value("quantity").toInt())
+                 .arg(it.value("name").toString(),
+                      it.value("sku").toString().isEmpty()
+                          ? QStringLiteral("sin SKU")
+                          : it.value("sku").toString())
+                 .arg(totalLin, 0, 'f', 2);
+  }
+
+  const QJsonArray ships = o.value("shipping_lines").toArray();
+  for (const QJsonValue &sv : ships) {
+    const QJsonObject sh = sv.toObject();
+    const double tot = sh.value("total").toString().toDouble() +
+                       sh.value("total_tax").toString().toDouble();
+    if (tot > 0.0) {
+      texto += QStringLiteral("  • Envío (%1) — %2 €\n")
+                   .arg(sh.value("method_title").toString())
+                   .arg(tot, 0, 'f', 2);
+    }
+  }
+
+  texto += tr("\nTOTAL WEB: %1 €").arg(o.value("total").toString());
+  if (!nota.isEmpty()) {
+    texto += tr("\n\nNota del cliente:\n%1").arg(nota);
+  }
+
+  QMessageBox::information(this, tr("Pedido Web #%1").arg(num), texto);
+}
+
+int DialogWooCommerce::resolverOCrearClienteDesdePedido(
+    const QJsonObject &orderObj, QString *envioTextoOut) {
+  const QJsonObject billing = orderObj.value("billing").toObject();
+  const QJsonObject shipping = orderObj.value("shipping").toObject();
+  if (envioTextoOut) {
+    const QString env = formatearDireccionJson(shipping);
+    *envioTextoOut = env.isEmpty() ? formatearDireccionJson(billing) : env;
+  }
+
+  if (!conf)
+    return 1;
+  QSqlDatabase db = QSqlDatabase::database(conf->getConexionLocal());
+  if (!db.isValid() || !db.isOpen())
+    return 1;
+
+  const int wcCustId = orderObj.value("customer_id").toInt();
+  const QString email = billing.value("email").toString().trimmed();
+  const QString telNorm = normalizarTelefono(billing.value("phone").toString());
+
+  // 1. Buscar por wc_customer_id
+  if (wcCustId > 0) {
+    QSqlQuery q(db);
+    q.prepare("SELECT idCliente FROM clientes WHERE wc_customer_id = ? LIMIT 1");
+    q.addBindValue(wcCustId);
+    if (q.exec() && q.next())
+      return q.value(0).toInt();
+  }
+
+  // 2. Buscar por email (insensible a mayúsculas)
+  if (!email.isEmpty()) {
+    QSqlQuery q(db);
+    q.prepare("SELECT idCliente FROM clientes WHERE LOWER(TRIM(mail)) = LOWER(?) LIMIT 1");
+    q.addBindValue(email);
+    if (q.exec() && q.next())
+      return q.value(0).toInt();
+  }
+
+  // 3. Buscar por teléfono normalizado
+  if (telNorm.length() >= 7) {
+    QSqlQuery q(db);
+    if (q.exec("SELECT idCliente, telefono, telefono2 FROM clientes")) {
+      while (q.next()) {
+        if (normalizarTelefono(q.value(1).toString()) == telNorm ||
+            normalizarTelefono(q.value(2).toString()) == telNorm) {
+          return q.value(0).toInt();
+        }
+      }
+    }
+  }
+
+  // 4. Si no existe y hay nombre o email en billing, crear el cliente en `clientes`
+  const QString nombre = billing.value("first_name").toString().trimmed();
+  const QString apellidos = billing.value("last_name").toString().trimmed();
+  if (nombre.isEmpty() && apellidos.isEmpty() && email.isEmpty())
+    return 1;
+
+  QString nif;
+  const QJsonArray meta = orderObj.value("meta_data").toArray();
+  for (const QJsonValue &mv : meta) {
+    const QJsonObject mo = mv.toObject();
+    const QString k = mo.value("key").toString().toLower();
+    if (k == QLatin1String("_billing_nif") || k == QLatin1String("_billing_dni") ||
+        k == QLatin1String("_billing_cif") || k == QLatin1String("nif") ||
+        k == QLatin1String("vat_number")) {
+      nif = mo.value("value").toString().trimmed();
+      if (!nif.isEmpty())
+        break;
+    }
+  }
+
+  // Generar siguiente idCliente libre
+  int nuevoId = 2;
+  QSqlQuery qMax(db);
+  if (qMax.exec("SELECT COALESCE(MAX(idCliente), 1) + 1 FROM clientes") &&
+      qMax.next()) {
+    nuevoId = qMax.value(0).toInt();
+  }
+
+  QStringList datos;
+  datos << QString::number(nuevoId)
+        << recortar(nombre.isEmpty() ? email.section('@', 0, 0) : nombre, 60)
+        << recortar(apellidos, 100)
+        << recortar(billing.value("address_1").toString(), 150)
+        << recortar(billing.value("postcode").toString(), 10)
+        << recortar(billing.value("city").toString(), 60)
+        << recortar(billing.value("state").toString(), 60)
+        << recortar(nif, 20)
+        << recortar(billing.value("phone").toString(), 25)
+        << QString()
+        << recortar(email, 100)
+        << QStringLiteral("0.00")
+        << QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"))
+        << tr("Cliente creado automáticamente desde pedido web #%1.")
+               .arg(orderObj.value("number").toString());
+
+  DatosOnlineCliente online;
+  const QString pais = billing.value("country").toString().trimmed().toUpper().left(2);
+  online.pais = pais.isEmpty() ? QStringLiteral("ES") : pais;
+  online.origenWeb = true;
+  online.wcCustomerId = wcCustId;
+
+  const QString shNom =
+      (shipping.value("first_name").toString() + QLatin1Char(' ') +
+       shipping.value("last_name").toString())
+          .trimmed();
+  online.envioNombre = recortar(shNom, 100);
+  online.envioDireccion = recortar(shipping.value("address_1").toString(), 150);
+  online.envioCp = recortar(shipping.value("postcode").toString(), 10);
+  online.envioLocalidad = recortar(shipping.value("city").toString(), 60);
+  online.envioProvincia = recortar(shipping.value("state").toString(), 60);
+  const QString shPais = shipping.value("country").toString().trimmed().toUpper().left(2);
+  online.envioPais = shPais.isEmpty() ? QString() : shPais;
+  online.envioTelefono = recortar(shipping.value("phone").toString(), 25);
+
+  baseDatos bd;
+  if (bd.crearCliente(db, datos, &online)) {
+    if (auto *sm = SyncManager::instance()) {
+      sm->sincronizar();
+    }
+    return nuevoId;
+  }
+  return 1;
+}
+
+PedidoOnlineParaTpv DialogWooCommerce::construirPedidoParaTpv(
+    const QJsonObject &orderObj, int idCliente,
+    const QString &envioTexto) const {
+  PedidoOnlineParaTpv ped;
+  ped.wcOrderId = orderObj.value("id").toInt();
+  ped.wcOrderNumber =
+      orderObj.value("number").toString(QString::number(ped.wcOrderId));
+  ped.idCliente = qMax(1, idCliente);
+
+  const QJsonObject billing = orderObj.value("billing").toObject();
+  ped.nombreClienteResumen =
+      (billing.value("first_name").toString() + QLatin1Char(' ') +
+       billing.value("last_name").toString())
+          .trimmed();
+  if (ped.nombreClienteResumen.isEmpty())
+    ped.nombreClienteResumen = billing.value("email").toString().trimmed();
+
+  const QDateTime dt = QDateTime::fromString(
+      orderObj.value("date_created").toString(), Qt::ISODate);
+  ped.fechaPedido = dt.isValid() ? dt.date().toString(QStringLiteral("yyyy-MM-dd"))
+                                 : QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
+  ped.totalWeb = orderObj.value("total").toString().toDouble();
+  ped.metodoPagoWeb = orderObj.value("payment_method_title").toString().trimmed();
+  ped.envioTexto = envioTexto.trimmed();
+
+  QSqlDatabase db = conf ? QSqlDatabase::database(conf->getConexionLocal())
+                         : QSqlDatabase();
+  baseDatos bd;
+
+  // 1. Líneas de productos
+  const QJsonArray items = orderObj.value("line_items").toArray();
+  for (const QJsonValue &iv : items) {
+    const QJsonObject it = iv.toObject();
+    const QString sku = it.value("sku").toString().trimmed();
+    QString codLocal = QStringLiteral("0");
+    int ivaLocal = 21;
+
+    if (!sku.isEmpty() && db.isValid() && db.isOpen()) {
+      QSqlQuery qArt(db);
+      qArt.prepare("SELECT cod, iva FROM articulos WHERE cod = ? LIMIT 1");
+      qArt.addBindValue(sku);
+      if (qArt.exec() && qArt.next()) {
+        codLocal = qArt.value(0).toString().trimmed();
+        ivaLocal = qArt.value(1).toInt();
+      } else {
+        const QString desdeAux =
+            bd.codigoDesdeAux(conf->getConexionLocal(), sku);
+        if (!desdeAux.isEmpty()) {
+          codLocal = desdeAux;
+          QSqlQuery qIva(db);
+          qIva.prepare("SELECT iva FROM articulos WHERE cod = ? LIMIT 1");
+          qIva.addBindValue(desdeAux);
+          if (qIva.exec() && qIva.next())
+            ivaLocal = qIva.value(0).toInt();
+        }
+      }
+    }
+
+    const int qty = qMax(1, it.value("quantity").toInt());
+    const double baseLin = it.value("total").toString().toDouble();
+    const double taxLin = it.value("total_tax").toString().toDouble();
+    const double totalLin = baseLin + taxLin;
+
+    LineaPedidoOnlineTpv l;
+    l.cod = recortar(codLocal, 13);
+    l.descripcion = recortar(it.value("name").toString(), 50);
+    l.cantidad = qty;
+    l.totalLinea = totalLin;
+    l.precioUnitarioConIva = totalLin / qty;
+    l.iva = (taxLin > 0.0 || baseLin > 0.0)
+                ? inferirIvaCercano(baseLin, taxLin, ivaLocal)
+                : ivaLocal;
+    ped.lineas.append(l);
+  }
+
+  // 2. Gastos de envío (recortados a CHAR(50) para coincidir con lineasticket_tmp/lineasticket)
+  bool envioAnadido = false;
+  const QJsonArray ships = orderObj.value("shipping_lines").toArray();
+  for (const QJsonValue &sv : ships) {
+    const QJsonObject sh = sv.toObject();
+    const double baseSh = sh.value("total").toString().toDouble();
+    const double taxSh = sh.value("total_tax").toString().toDouble();
+    const double totSh = baseSh + taxSh;
+    if (totSh > 0.0) {
+      const QString metodoSh = sh.value("method_title").toString().trimmed();
+      const QString descSh = metodoSh.isEmpty()
+                                 ? tr("Gastos de envío")
+                                 : tr("Envío: %1").arg(metodoSh);
+      LineaPedidoOnlineTpv l;
+      l.cod = QStringLiteral("0");
+      l.descripcion = recortar(descSh, 50);
+      l.cantidad = 1;
+      l.totalLinea = totSh;
+      l.precioUnitarioConIva = totSh;
+      l.iva = inferirIvaCercano(baseSh, taxSh, 21);
+      ped.lineas.append(l);
+      envioAnadido = true;
+    }
+  }
+  // Respaldo: si shipping_lines no incluyó importe pero el pedido trae shipping_total/shipping_tax
+  if (!envioAnadido) {
+    const double baseShGlobal = orderObj.value("shipping_total").toString().toDouble();
+    const double taxShGlobal = orderObj.value("shipping_tax").toString().toDouble();
+    const double totShGlobal = baseShGlobal + taxShGlobal;
+    if (totShGlobal > 0.0) {
+      LineaPedidoOnlineTpv l;
+      l.cod = QStringLiteral("0");
+      l.descripcion = recortar(tr("Gastos de envío"), 50);
+      l.cantidad = 1;
+      l.totalLinea = totShGlobal;
+      l.precioUnitarioConIva = totShGlobal;
+      l.iva = inferirIvaCercano(baseShGlobal, taxShGlobal, 21);
+      ped.lineas.append(l);
+    }
+  }
+
+  // 3. Comisiones / recargos adicionales (fee_lines)
+  const QJsonArray fees = orderObj.value("fee_lines").toArray();
+  for (const QJsonValue &fv : fees) {
+    const QJsonObject fe = fv.toObject();
+    const double baseFe = fe.value("total").toString().toDouble();
+    const double taxFe = fe.value("total_tax").toString().toDouble();
+    const double totFe = baseFe + taxFe;
+    if (qFabs(totFe) > 0.001) {
+      LineaPedidoOnlineTpv l;
+      l.cod = QStringLiteral("0");
+      l.descripcion = recortar(fe.value("name").toString(), 50);
+      l.cantidad = 1;
+      l.totalLinea = totFe;
+      l.precioUnitarioConIva = totFe;
+      l.iva = inferirIvaCercano(qFabs(baseFe), qFabs(taxFe), 21);
+      ped.lineas.append(l);
+    }
+  }
+
+  return ped;
+}
+
+void DialogWooCommerce::on_pushButtonPasarPedidoTpv_clicked() {
+  const WooCommerceConfig cfg = m_wcClient->configuracion();
+  if (!((conf && conf->esTiendaPrincipal()) || cfg.permitirPedidosTiendaSecundaria))
+    return;
+  const int row = ui->tableWidgetPedidosWeb->currentRow();
+  if (row < 0 || row >= m_pedidosWebJson.size()) {
+    QMessageBox::information(this, tr("Pasar pedido al TPV"),
+                             tr("Selecciona primero un pedido de la tabla."));
+    return;
+  }
+
+  const QJsonObject orderObj = m_pedidosWebJson.at(row);
+  const int orderId = orderObj.value("id").toInt();
+  const QString orderNum =
+      orderObj.value("number").toString(QString::number(orderId));
+
+  if (conf) {
+    QString tkPrev;
+    if (baseDatos::pedidoWebYaImportado(
+            QSqlDatabase::database(conf->getConexionLocal()), orderId,
+            &tkPrev)) {
+      QMessageBox::warning(
+          this, tr("Pedido ya importado"),
+          tr("El pedido web #%1 ya fue pasado al TPV (Ticket #%2).\n"
+             "No se permite duplicar la factura.")
+              .arg(orderNum, tkPrev.isEmpty() ? QStringLiteral("?") : tkPrev));
+      return;
+    }
+  }
+
+  QString envioTexto;
+  const int idCliente = resolverOCrearClienteDesdePedido(orderObj, &envioTexto);
+  const PedidoOnlineParaTpv ped =
+      construirPedidoParaTpv(orderObj, idCliente, envioTexto);
+  if (ped.lineas.isEmpty()) {
+    QMessageBox::warning(this, tr("Pedido vacío"),
+                         tr("El pedido web #%1 no contiene artículos para pasar al TPV.")
+                             .arg(orderNum));
+    return;
+  }
+
+  emit pedidoOnlineSolicitadoParaTpv(ped);
+  accept();
+}
+
+void DialogWooCommerce::on_pushButtonMarcarCompletadoWeb_clicked() {
+  const WooCommerceConfig cfg = m_wcClient->configuracion();
+  if (!((conf && conf->esTiendaPrincipal()) || cfg.permitirPedidosTiendaSecundaria))
+    return;
+  const int row = ui->tableWidgetPedidosWeb->currentRow();
+  if (row < 0 || row >= m_pedidosWebJson.size()) {
+    QMessageBox::information(this, tr("Marcar Completado"),
+                             tr("Selecciona primero un pedido de la tabla."));
+    return;
+  }
+
+  const QJsonObject o = m_pedidosWebJson.at(row);
+  const int orderId = o.value("id").toInt();
+  const QString orderNum =
+      o.value("number").toString(QString::number(orderId));
+  if (orderId <= 0)
+    return;
+
+  if (QMessageBox::question(
+          this, tr("Confirmar cambio de estado"),
+          tr("¿Deseas marcar el pedido web #%1 como COMPLETADO en WooCommerce?")
+              .arg(orderNum),
+          QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
+    return;
+  }
+
+  ui->pushButtonMarcarCompletadoWeb->setEnabled(false);
+  ui->labelMensajeEstado->setText(
+      tr("Actualizando pedido #%1 a Completado...").arg(orderNum));
+  QPointer<DialogWooCommerce> self(this);
+  m_wcClient->actualizarEstadoPedido(
+      orderId, QStringLiteral("completed"),
+      [self, orderNum](const WooCommerceRespuesta &resp) {
+        if (!self)
+          return;
+        self->ui->pushButtonMarcarCompletadoWeb->setEnabled(true);
+        if (!resp.ok) {
+          QMessageBox::warning(self, tr("Error WooCommerce"), resp.error);
+          self->ui->labelMensajeEstado->setText(
+              tr("Error actualizando pedido #%1: %2").arg(orderNum, resp.error));
+          return;
+        }
+        self->ui->labelMensajeEstado->setText(
+            tr("Pedido #%1 marcado como Completado en WooCommerce.").arg(orderNum));
+        self->cargarPedidosWeb();
       });
 }
 

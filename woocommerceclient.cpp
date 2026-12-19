@@ -132,6 +132,7 @@ WooCommerceConfig WooCommerceClient::cargarConfiguracion() {
   cfg.paisDefecto = pais.isEmpty() ? QStringLiteral("ES") : pais;
   cfg.notificarPedidosNuevos = settings.value("notificarPedidosNuevos", true).toBool();
   cfg.descontarStockAlImportar = settings.value("descontarStockAlImportar", true).toBool();
+  cfg.permitirPedidosTiendaSecundaria = settings.value("permitirPedidosTiendaSecundaria", false).toBool();
   const QString estadoPed =
       settings.value("estadoPedidoDefecto", QStringLiteral("processing")).toString().trimmed();
   if (estadoPed == QLatin1String("processing") ||
@@ -191,6 +192,7 @@ void WooCommerceClient::guardarConfiguracion(const WooCommerceConfig &cfg) {
   settings.setValue("paisDefecto", pais.isEmpty() ? QStringLiteral("ES") : pais);
   settings.setValue("notificarPedidosNuevos", cfg.notificarPedidosNuevos);
   settings.setValue("descontarStockAlImportar", cfg.descontarStockAlImportar);
+  settings.setValue("permitirPedidosTiendaSecundaria", cfg.permitirPedidosTiendaSecundaria);
   const QString estadoPed =
       (cfg.estadoPedidoDefecto == QLatin1String("pending") ||
        cfg.estadoPedidoDefecto == QLatin1String("on-hold") ||

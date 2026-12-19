@@ -36,6 +36,9 @@ public:
   /// @brief Obtiene el ID numérico de la tienda local actual desde la base de datos
   int getIdTienda();
 
+  /// @brief Indica si la tienda local actual está marcada como principal (master = 1 en tabla 'tiendas').
+  bool esTiendaPrincipal();
+
   /// @brief Indica si este terminal es el puesto principal de la tienda (conectado a su propio MariaDB local en "DB").
   /// Devuelve false si es un TPV secundario que apunta al MariaDB de otro equipo o si se cambió a una tienda remota en Login.
   bool esPuestoPrincipal() const;

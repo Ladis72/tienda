@@ -119,6 +119,27 @@ int Configuracion::getIdTienda() {
 }
 
 /**
+ * @brief Indica si la tienda actual está marcada como principal (`master = 1`) en la tabla `tiendas`.
+ *        Se utiliza para restringir por defecto la gestión y notificación de pedidos online.
+ */
+bool Configuracion::esTiendaPrincipal() {
+  const QString conn = conexionLocal.isEmpty() ? QStringLiteral("DB") : conexionLocal;
+  QSqlDatabase db = QSqlDatabase::database(conn);
+  if (!db.isValid() || !db.isOpen()) {
+    return false;
+  }
+
+  const int idTienda = getIdTienda();
+  QSqlQuery q(db);
+  q.prepare("SELECT COALESCE(master, 0) FROM tiendas WHERE id = ? LIMIT 1");
+  q.addBindValue(idTienda);
+  if (q.exec() && q.first()) {
+    return (q.value(0).toInt() != 0);
+  }
+  return false;
+}
+
+/**
  * @brief Determina si esta instancia se ejecuta en el puesto principal de la tienda.
  *
  * Es puesto principal únicamente cuando:

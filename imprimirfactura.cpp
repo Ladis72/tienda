@@ -5,6 +5,7 @@
 #include <QMap>
 #include <QPrinter>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QTextDocument>
 #include "verifactuclass.h"
 
@@ -36,8 +37,15 @@ ImprimirFactura::ImprimirFactura(QString nTicket, bool esSerieB, QObject *parent
     fPago = base.nombreFormaPago(consultaTicket.value(9).toString(), conf->getConexionLocal());
 
     consulta = base.consultarLineasTicket(conf->getConexionLocal(), ticket);
+    m_datosPedidoWeb = baseDatos::obtenerPedidoWebPorTicket(
+        QSqlDatabase::database(conf->getConexionLocal()), ticket);
 
-    facturaPDF();
+    // Si el ticket procede de un pedido de WooCommerce, usar la plantilla específica web
+    if (m_datosPedidoWeb.wcOrderId > 0) {
+        facturaWebPDF();
+    } else {
+        facturaPDF();
+    }
 }
 
 /**
@@ -548,4 +556,473 @@ void ImprimirFactura::facturaPDF()
     // 8. Abrir el documento generado
     QProcess::startDetached("xdg-open",
                             QStringList() << base.devolverDirectorio("documentos") + "/Factura.pdf");
+}
+
+/**
+ * @brief Genera y abre la factura PDF con la plantilla específica de la tienda online
+ *        (NutraActiva · https://shop.emeicjac.com), incluyendo nº de pedido web,
+ *        dirección de envío, desglose oficial de IVA y QR tributario Veri*Factu.
+ */
+void ImprimirFactura::facturaWebPDF()
+{
+    QTextDocument documento;
+
+    QString html = R"(
+<html>
+<head>
+  <meta charset='utf-8'>
+  <style>
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 9pt;
+      color: #243026;
+      margin: 0;
+      padding: 0;
+    }
+    table.web-header {
+      width: 100%;
+      border-collapse: collapse;
+      border-bottom: 3px solid #2d6a4f;
+      margin-bottom: 12px;
+      padding-bottom: 8px;
+    }
+    .web-brand {
+      font-size: 18pt;
+      font-weight: bold;
+      color: #1b4332;
+      letter-spacing: 1px;
+    }
+    .web-badge {
+      font-size: 8pt;
+      font-weight: bold;
+      color: #2d6a4f;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      margin-top: 2px;
+    }
+    .web-contact {
+      font-size: 8pt;
+      color: #4f5d47;
+      margin-top: 4px;
+      line-height: 1.35;
+    }
+    .web-doc-card {
+      border: 1.5px solid #2d6a4f;
+      background-color: #f0f7f4;
+      border-radius: 5px;
+      padding: 9px 12px;
+      text-align: right;
+    }
+    .web-doc-title {
+      font-size: 12.5pt;
+      font-weight: bold;
+      color: #1b4332;
+      letter-spacing: 0.6px;
+    }
+    .web-doc-num {
+      font-size: 10pt;
+      font-weight: bold;
+      color: #2d6a4f;
+      margin: 2px 0;
+    }
+    .web-doc-detail {
+      font-size: 8pt;
+      color: #3f4f42;
+      line-height: 1.4;
+    }
+    table.cards-grid {
+      width: 100%;
+      table-layout: fixed;
+      margin-bottom: 13px;
+    }
+    .info-card {
+      border: 1px solid #cce0d5;
+      border-top: 3px solid #40916c;
+      background-color: #fafcfb;
+      padding: 8px 10px;
+      font-size: 8pt;
+      line-height: 1.38;
+      overflow-wrap: break-word;
+      word-wrap: break-word;
+    }
+    .card-tag {
+      font-size: 7pt;
+      font-weight: bold;
+      color: #2d6a4f;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-bottom: 4px;
+    }
+    table.lineas {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 12px;
+      font-size: 8.5pt;
+    }
+    table.lineas th {
+      background-color: #1b4332;
+      color: #ffffff;
+      font-weight: bold;
+      padding: 6px 5px;
+      text-align: right;
+      border: 1px solid #1b4332;
+    }
+    table.lineas th.col-desc {
+      text-align: left;
+    }
+    table.lineas td {
+      padding: 5.5px 5px;
+      border-bottom: 1px solid #dce6e0;
+      text-align: right;
+    }
+    table.lineas td.col-desc {
+      text-align: left;
+    }
+    table.tax-mini-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 8pt;
+      border: 1px solid #cce0d5;
+    }
+    table.tax-mini-table th {
+      background-color: #e6f2ec;
+      color: #1b4332;
+      padding: 4px;
+      border-bottom: 1px solid #b7d3c4;
+      text-align: right;
+    }
+    table.tax-mini-table td {
+      padding: 4px;
+      border-bottom: 1px solid #eef4f0;
+      text-align: right;
+    }
+  </style>
+</head>
+<body>
+  <table class="web-header" cellpadding="0" cellspacing="0">
+    <tr>
+      <td style="width: 18%; vertical-align: middle; text-align: left;">
+        <img src="%LOGO_SRC%" height="72" style="max-height: 76px; max-width: 110px;" alt="NutraActiva" />
+      </td>
+      <td style="width: 44%; vertical-align: middle; padding-left: 8px;">
+        <div class="web-brand">NUTRAACTIVA</div>
+        <div class="web-badge">Tienda Online Oficial &bull; shop.emeicjac.com</div>
+        <div class="web-contact">%CONTACTO_TIENDA%</div>
+      </td>
+      <td style="width: 38%; vertical-align: middle;">
+        <div class="web-doc-card">
+          <div class="web-doc-title">FACTURA ONLINE</div>
+          <div class="web-doc-num">N&ordm; Factura: %NUM_FACTURA%</div>
+          <div class="web-doc-detail">
+            Pedido Web: <b>#%PEDIDO_WEB%</b><br>
+            Fecha: <b>%FECHA%</b> &nbsp; Hora: %HORA%<br>
+            Pago: <b>%FORMA_PAGO%</b>
+          </div>
+        </div>
+      </td>
+    </tr>
+  </table>
+
+  <table class="cards-grid" cellpadding="0" cellspacing="4">
+    <tr>
+      <td style="width: %ANCHO_COL_EMISOR%; vertical-align: top;">
+        <div class="info-card">
+          <div class="card-tag">Emisor (Datos Fiscales)</div>
+          <b>%EMISOR_NOMBRE%</b><br>
+          N.I.F.: <b>%EMISOR_NIF%</b><br>
+          %DIRECCION_TIENDA%<br>
+          %CIUDAD_TIENDA%
+        </div>
+      </td>
+      <td style="width: %ANCHO_COL_CLIENTE%; vertical-align: top;">
+        <div class="info-card">
+          <div class="card-tag">Cliente / Facturaci&oacute;n</div>
+          %CLIENTE%
+        </div>
+      </td>
+      %CELDA_ENVIO%
+    </tr>
+  </table>
+
+  <table class="lineas" cellpadding="0" cellspacing="0">
+    <thead>
+      <tr>
+        <th style="width: 8%; text-align: center;">UDS</th>
+        <th class="col-desc" style="width: 46%;">DESCRIPCI&Oacute;N DEL ART&Iacute;CULO</th>
+        <th style="width: 13%;">PRECIO</th>
+        <th style="width: 9%;">DTO.</th>
+        <th style="width: 10%;">IVA</th>
+        <th style="width: 14%;">TOTAL</th>
+      </tr>
+    </thead>
+    <tbody>
+      %LINEAS%
+    </tbody>
+  </table>
+
+  <table style="width: 100%; margin-top: 6px;" cellpadding="0" cellspacing="6">
+    <tr>
+      <td style="width: 55%; vertical-align: top;">
+        <div style="font-size: 7.5pt; font-weight: bold; color: #1b4332; text-transform: uppercase; margin-bottom: 4px;">
+          Desglose Tributario Oficial (IVA)
+        </div>
+        <table class="tax-mini-table">
+          <thead>
+            <tr>
+              <th style="text-align: center;">TIPO</th>
+              <th>BASE IMP.</th>
+              <th>CUOTA IVA</th>
+              <th>TOTAL</th>
+            </tr>
+          </thead>
+          <tbody>
+            %TABLA_DESGLOSE_IVA%
+          </tbody>
+        </table>
+      </td>
+      <td style="width: 45%; vertical-align: top;">
+        <table style="width: 100%; font-size: 8.5pt; margin-bottom: 6px;">
+          <tr>
+            <td style="text-align: right; color: #4f5d47;">Base Imponible Neta:</td>
+            <td style="text-align: right; width: 85px; font-weight: bold;">%BASE% &euro;</td>
+          </tr>
+          <tr>
+            <td style="text-align: right; color: #4f5d47;">Total Impuestos (IVA):</td>
+            <td style="text-align: right; font-weight: bold;">%IVA% &euro;</td>
+          </tr>
+        </table>
+        <table style="width: 100%; border: 2px solid #1b4332; border-collapse: collapse;" cellpadding="0" cellspacing="0">
+          <tr>
+            <td style="background-color: #d8f3dc; color: #1b4332; font-size: 10.5pt; font-weight: bold; padding: 7px 10px;">
+              TOTAL FACTURA
+            </td>
+            <td style="background-color: #d8f3dc; color: #1b4332; font-size: 13pt; font-weight: bold; padding: 7px 10px; text-align: right;">
+              %TOTAL% &euro;
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+
+  %BLOQUE_PIE_Y_QR%
+</body>
+</html>
+)";
+
+    const VeriFactuConfig vfConfig = verifactuClass::cargarConfiguracion();
+    datosTienda = base.datosTiendaLocal(conf->getConexionLocal());
+    const QString direccionTienda = datosTienda.size() > 2 ? datosTienda.at(2).trimmed() : QString();
+    const QString ciudadTienda = datosTienda.size() > 3 ? datosTienda.at(3).trimmed() : QString();
+    const QString telefonoTienda = datosTienda.size() > 4 ? datosTienda.at(4).trimmed() : QString();
+    const QString whatsappTienda = datosTienda.size() > 5 ? datosTienda.at(5).trimmed() : QString();
+    const QString emailTienda = datosTienda.size() > 6 ? datosTienda.at(6).trimmed() : QString();
+
+    QString contactoTienda = QStringLiteral("https://shop.emeicjac.com");
+    if (!telefonoTienda.isEmpty())
+        contactoTienda += QStringLiteral(" &bull; Tel: <b>%1</b>").arg(telefonoTienda.toHtmlEscaped());
+    if (!whatsappTienda.isEmpty())
+        contactoTienda += QStringLiteral(" &bull; WhatsApp: <b>%1</b>").arg(whatsappTienda.toHtmlEscaped());
+    if (!emailTienda.isEmpty())
+        contactoTienda += QStringLiteral("<br>%1").arg(emailTienda.toHtmlEscaped());
+
+    // Resolver logotipo (prioriza logofactura → logo → Solo_Logo)
+    QString logoSrc = base.devolverDirectorio("logofactura");
+    if (logoSrc.isEmpty() || !QFile::exists(logoSrc)) {
+        const QString logoGen = base.devolverDirectorio("logo");
+        if (!logoGen.isEmpty() && QFile::exists(logoGen)) {
+            logoSrc = logoGen;
+        } else if (QFile::exists(base.devolverDirectorio("imagenes") + "/Solo_Logo.png")) {
+            logoSrc = base.devolverDirectorio("imagenes") + "/Solo_Logo.png";
+        } else if (QFile::exists(QCoreApplication::applicationDirPath() + "/Solo_Logo.png")) {
+            logoSrc = QCoreApplication::applicationDirPath() + "/Solo_Logo.png";
+        } else {
+            logoSrc = QStringLiteral(":/imagenes/Solo_Logo.png");
+        }
+    }
+
+    QDate fechaDate = QDate::fromString(fecha, "yyyy-MM-dd");
+    if (!fechaDate.isValid())
+        fechaDate = QDate::fromString(fecha, Qt::ISODate);
+    const QString fechaFormateada =
+        fechaDate.isValid() ? fechaDate.toString("yyyy-MM-dd") : fecha;
+
+    const QString emisorNombre =
+        vfConfig.emisorNombre.isEmpty() ? QStringLiteral("Ladislao Pascual Bonilla") : vfConfig.emisorNombre;
+    const QString emisorNif =
+        vfConfig.emisorNif.isEmpty() ? QStringLiteral("20196639V") : vfConfig.emisorNif;
+    const QString numPedidoWeb = m_datosPedidoWeb.wcOrderNumber.trimmed().isEmpty()
+                                     ? QString::number(m_datosPedidoWeb.wcOrderId)
+                                     : m_datosPedidoWeb.wcOrderNumber.trimmed();
+    const QString pagoMostrar = !m_datosPedidoWeb.metodoPagoWeb.trimmed().isEmpty()
+                                    ? m_datosPedidoWeb.metodoPagoWeb.trimmed()
+                                    : (fPago.isEmpty() ? QStringLiteral("Pago online") : fPago);
+
+    // Bloque condicional de dirección de envío
+    const QString envioRaw = m_datosPedidoWeb.envioTexto.trimmed();
+    if (!envioRaw.isEmpty()) {
+        QString envioHtml = envioRaw.toHtmlEscaped();
+        envioHtml.replace(QLatin1Char('\n'), QStringLiteral("<br>"));
+        html.replace("%ANCHO_COL_EMISOR%", "31%");
+        html.replace("%ANCHO_COL_CLIENTE%", "34%");
+        html.replace("%CELDA_ENVIO%",
+                     QStringLiteral(R"(
+      <td style="width: 35%; vertical-align: top;">
+        <div class="info-card">
+          <div class="card-tag">Direcci&oacute;n de Env&iacute;o</div>
+          %1
+        </div>
+      </td>)").arg(envioHtml));
+    } else {
+        html.replace("%ANCHO_COL_EMISOR%", "48%");
+        html.replace("%ANCHO_COL_CLIENTE%", "52%");
+        html.replace("%CELDA_ENVIO%", QString());
+    }
+
+    html.replace("%LOGO_SRC%", logoSrc);
+    html.replace("%CONTACTO_TIENDA%", contactoTienda);
+    html.replace("%NUM_FACTURA%", ticket.toHtmlEscaped());
+    html.replace("%PEDIDO_WEB%", numPedidoWeb.toHtmlEscaped());
+    html.replace("%FECHA%", fechaFormateada.toHtmlEscaped());
+    html.replace("%HORA%", hora.toHtmlEscaped());
+    html.replace("%FORMA_PAGO%", pagoMostrar.toHtmlEscaped());
+    html.replace("%EMISOR_NOMBRE%", emisorNombre.toHtmlEscaped());
+    html.replace("%EMISOR_NIF%", emisorNif.toHtmlEscaped());
+    html.replace("%DIRECCION_TIENDA%", direccionTienda.toHtmlEscaped());
+    html.replace("%CIUDAD_TIENDA%", ciudadTienda.toHtmlEscaped());
+    html.replace("%CLIENTE%", cliente);
+
+    // Líneas y desglose de IVA (mismo cálculo exacto que facturaPDF)
+    double totalBase = 0.0;
+    double totalIva = 0.0;
+    QString lineasHTML;
+    QMap<int, QPair<double, double>> desgloseIva;
+
+    consulta.first();
+    consulta.previous();
+    while (consulta.next()) {
+        const QString cantidad = consulta.value(4).toString();
+        const QString descripcion = consulta.value(3).toString().toHtmlEscaped();
+        const double precioVal = consulta.value(6).toDouble();
+        const double dtoVal = consulta.value(7).toDouble();
+        const double tipoIvaVal = consulta.value(5).toDouble();
+        const double totalVal = consulta.value(8).toDouble();
+
+        const int tipoIvaInt = qRound(tipoIvaVal);
+        const double baseTMP = totalVal / (1.0 + (tipoIvaVal / 100.0));
+        const double ivaTMP = totalVal - baseTMP;
+
+        totalBase += baseTMP;
+        totalIva += ivaTMP;
+        desgloseIva[tipoIvaInt].first += baseTMP;
+        desgloseIva[tipoIvaInt].second += ivaTMP;
+
+        const QString dtoString =
+            (dtoVal > 0.0) ? QString::number(dtoVal, 'f', 2) + " %" : "-";
+
+        lineasHTML += QStringLiteral(R"(
+        <tr>
+            <td style="text-align: center;">%1</td>
+            <td class="col-desc">%2</td>
+            <td>%3 &euro;</td>
+            <td>%4</td>
+            <td>%5 %</td>
+            <td>%6 &euro;</td>
+        </tr>
+    )")
+            .arg(cantidad,
+                 descripcion,
+                 QString::number(precioVal, 'f', 2),
+                 dtoString,
+                 QString::number(tipoIvaVal, 'f', 0),
+                 QString::number(totalVal, 'f', 2));
+    }
+    html.replace("%LINEAS%", lineasHTML);
+
+    QString desgloseHTML;
+    for (auto it = desgloseIva.begin(); it != desgloseIva.end(); ++it) {
+        const int tipo = it.key();
+        const double baseSub = it.value().first;
+        const double cuotaSub = it.value().second;
+        desgloseHTML += QStringLiteral(R"(
+        <tr>
+            <td style="text-align: center;">%1 %</td>
+            <td>%2 &euro;</td>
+            <td>%3 &euro;</td>
+            <td>%4 &euro;</td>
+        </tr>
+    )")
+            .arg(QString::number(tipo),
+                 QString::number(baseSub, 'f', 2),
+                 QString::number(cuotaSub, 'f', 2),
+                 QString::number(baseSub + cuotaSub, 'f', 2));
+    }
+    if (desgloseHTML.isEmpty()) {
+        desgloseHTML = "<tr><td colspan='4' style='text-align: center;'>Sin impuestos desglosados</td></tr>";
+    }
+    html.replace("%TABLA_DESGLOSE_IVA%", desgloseHTML);
+    html.replace("%BASE%", QString::number(totalBase, 'f', 2));
+    html.replace("%IVA%", QString::number(totalIva, 'f', 2));
+    html.replace("%TOTAL%", QString::number(totalBase + totalIva, 'f', 2));
+
+    // Pie con QR Veri*Factu y cláusula RGPD
+    QString pieHtml = R"(
+    <table style="width: 100%; margin-top: 14px; border-top: 1px solid #b7d3c4; padding-top: 8px; font-size: 7.5pt; color: #526658;" cellpadding="0" cellspacing="0">
+      <tr>
+    )";
+
+    QString qrPath;
+    if (vfConfig.modo != 0 && !esSerieB) {
+        const QString fechaExpAEAT = fechaDate.isValid()
+                                         ? fechaDate.toString("dd-MM-yyyy")
+                                         : QDate::currentDate().toString("dd-MM-yyyy");
+        const QString urlCotejo = verifactuClass::generarUrlQR(
+            vfConfig.emisorNif, ticket, fechaExpAEAT, total.toDouble(), vfConfig.entorno);
+        const QImage qrImage = verifactuClass::generarCodigoQR(urlCotejo);
+        qrPath = base.devolverDirectorio("documentos") + "/verifactu_qr_tmp.png";
+        if (!qrPath.isEmpty()) {
+            qrImage.save(qrPath);
+        }
+    }
+
+    if (!qrPath.isEmpty() && QFile::exists(qrPath)) {
+        pieHtml += QStringLiteral(R"(
+        <td style="width: 75px; vertical-align: middle; text-align: center; padding-right: 12px;">
+          <img src="%1" width="65" height="65" alt="QR VeriFactu" />
+        </td>
+        )").arg(qrPath);
+    }
+
+    pieHtml += QStringLiteral(R"(
+        <td style="vertical-align: middle; line-height: 1.35;">
+          <b style="color: #1b4332;">%1</b><br>
+          <i>Tratamiento de datos personales:</i> La finalidad del tratamiento es la gesti&oacute;n contable y mercantil obligatoria. Los datos se conservar&aacute;n durante los plazos legalmente establecidos.<br>
+          <span style="color: #2d6a4f; font-weight: bold;">NutraActiva &bull; https://shop.emeicjac.com &bull; Gracias por tu compra online.</span>
+        </td>
+      </tr>
+    </table>
+    )").arg(
+        vfConfig.modo == 1
+            ? QStringLiteral("Factura verificable en la sede electr&oacute;nica de la AEAT - VERI*FACTU")
+            : QStringLiteral("Factura expedida conforme a la normativa tributaria vigente"));
+
+    html.replace("%BLOQUE_PIE_Y_QR%", pieHtml);
+
+    // Guardar PDF con el número de pedido saneado y abrirlo
+    QString numLimpio = numPedidoWeb;
+    numLimpio.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_-]")), QStringLiteral("_"));
+    if (numLimpio.isEmpty())
+        numLimpio = ticket;
+    const QString rutaPdf =
+        base.devolverDirectorio("documentos") + QStringLiteral("/Factura_Web_%1.pdf").arg(numLimpio);
+
+    documento.setHtml(html);
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    printer.setOutputFileName(rutaPdf);
+    printer.setPageSize(QPageSize::A4);
+    printer.setPageMargins(QMargins(15, 15, 15, 15), QPageLayout::Millimeter);
+    documento.print(&printer);
+
+    QProcess::startDetached("xdg-open", QStringList() << rutaPdf);
 }

@@ -350,6 +350,11 @@
           <widget class="QComboBox" name="comboBoxEstadoPedido">
            <item>
             <property name="text">
+             <string>Pendientes y en proceso (por facturar)</string>
+            </property>
+           </item>
+           <item>
+            <property name="text">
              <string>Todos</string>
             </property>
            </item>
@@ -438,6 +443,38 @@
           <bool>false</bool>
          </property>
         </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="horizontalLayoutAccionesPedidos">
+         <item>
+          <widget class="QPushButton" name="pushButtonVerDetallePedido">
+           <property name="text">
+            <string>👁 Ver detalle</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <spacer name="horizontalSpacerAccionesPedidos">
+           <property name="orientation">
+            <enum>Qt::Orientation::Horizontal</enum>
+           </property>
+          </spacer>
+         </item>
+         <item>
+          <widget class="QPushButton" name="pushButtonMarcarCompletadoWeb">
+           <property name="text">
+            <string>✅ Marcar Completado en Web</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="pushButtonPasarPedidoTpv">
+           <property name="text">
+            <string>🧾 Pasar Pedido al TPV</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
        </item>
       </layout>
      </widget>

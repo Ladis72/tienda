@@ -658,6 +658,7 @@ void VerificadorBaseDatos::on_pushButtonCorregir_clicked()
         if (ejecutarCatalogoDdl) {
             baseDatos::asegurarColumnasOnlineArticulos(db);
             baseDatos::asegurarColumnasOnlineFamilias(db);
+            baseDatos::asegurarTablaPedidosWoo(db);
             correccionesRealizadas.append(QString("%1 (%2 ajustes)").arg(tituloCatalogoDdl).arg(totalCatalogoDdl));
         }
 

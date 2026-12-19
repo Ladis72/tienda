@@ -556,7 +556,7 @@
           <item>
            <widget class="QCheckBox" name="checkBoxNotificarPedidosNuevos">
             <property name="text">
-             <string>Notificar nuevos pedidos online en estado Procesando</string>
+             <string>Notificar nuevos pedidos online (Pendiente, En espera y Procesando)</string>
             </property>
             <property name="checked">
              <bool>true</bool>
@@ -569,6 +569,29 @@
              <string>Descontar stock local al importar un pedido online</string>
             </property>
             <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="checkBoxPermitirPedidosSecundaria">
+            <property name="text">
+             <string>Permitir ver y gestionar pedidos online en esta tienda (aunque no sea la tienda principal)</string>
+            </property>
+            <property name="checked">
+             <bool>false</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="labelInfoTiendaPrincipalPedidos">
+            <property name="styleSheet">
+             <string notr="true">color: #666666; font-size: 11px;</string>
+            </property>
+            <property name="text">
+             <string/>
+            </property>
+            <property name="wordWrap">
              <bool>true</bool>
             </property>
            </widget>

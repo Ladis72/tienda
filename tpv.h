@@ -19,6 +19,7 @@
 #include "visorimagenes.h"
 #include "monitorcaducidades.h"
 #include "verifactuclass.h"
+#include "woocommerceclient.h"
 extern Configuracion *conf;
 
 namespace Ui {
@@ -38,6 +39,9 @@ public:
     // Carga un encargo en el ticket actual
     bool cargarEncargo(QString codArticulo, double anticipo, int cantidad);
     bool cargarEncargoConId(QString codArticulo, double anticipo, int cantidad, int idEncargo);
+
+    /// @brief Carga un pedido online de WooCommerce en el TPV (con control anti-duplicados).
+    bool cargarPedidoOnline(const PedidoOnlineParaTpv &pedido);
 
 private slots:
     void on_btn_cerrar_clicked();
@@ -101,6 +105,8 @@ private:
     VisorImagenes *visor;
     QString currentFotoPath;
     int idEncargoPendiente;
+    PedidoOnlineParaTpv m_pedidoWebPendiente;
+    WooCommerceClient *m_wcClient = nullptr;
     
 protected:
     void keyPressEvent(QKeyEvent *e) override;
@@ -130,6 +136,7 @@ protected:
 
 signals:
     void cerrar_tpv();
+    void pedidoOnlineFacturado(int wcOrderId, const QString &nTicket);
 };
 
 #endif // TPV_H

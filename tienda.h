@@ -62,6 +62,9 @@
 #include "dialogasistenteia.h"
 #include "dialogconfigwoocommerce.h"
 #include "dialogwoocommerce.h"
+#include "woocommerceclient.h"
+#include <QSet>
+#include <QTimer>
 #include "prepararpedidos.h"
 
 extern Configuracion *conf;
@@ -164,6 +167,9 @@ private slots:
     void onBtnMonitorCaducidadesClicked();
     void onMonitorCaducidadesError(QString msg);
     void onBtnAsistenteIAClicked();
+    void comprobarPedidosOnlinePendientes();
+    void onBtnNotifPedidosWebClicked();
+    void abrirPedidoOnlineEnTpv(const PedidoOnlineParaTpv &pedido);
 
 private:
     // sincroVales eliminado: ya no se usa el mecanismo de vales pendientes marcar
@@ -227,7 +233,13 @@ private:
     void limpiarCopiasAntiguas(const QString &directorio);
     NotasWidget *notasWidget;
     QPushButton *btnNotifNotas;
+    QPushButton *btnNotifPedidosWeb = nullptr;
     QPushButton *btnEditorPermisos;
+    WooCommerceClient *m_wcMonitor = nullptr;
+    QTimer *m_timerPedidosWeb = nullptr;
+    QSet<int> m_wcPedidosYaAvisados;
+    void configurarMonitorPedidosWeb();
+    void actualizarBadgePedidosWeb(int pendientes, const QString &tooltip);
     QPushButton *btnVerifactu;
     QPushButton *btnVisorLog;
     QPushButton *btnVerificarBD;

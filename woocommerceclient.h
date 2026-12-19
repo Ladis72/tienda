@@ -46,6 +46,7 @@ struct WooCommerceConfig {
   QString paisDefecto = QStringLiteral("ES"); // ISO 2 letras
   bool notificarPedidosNuevos = true;
   bool descontarStockAlImportar = true;
+  bool permitirPedidosTiendaSecundaria = false; // Por defecto, solo la tienda principal (tiendas.master = 1) ve/gestiona pedidos online
   QString estadoPedidoDefecto = QStringLiteral("processing"); // "processing", "pending", "on-hold", "any"
 
   /// @brief Indica si hay URL y ambas claves API configuradas (no vacías).

@@ -31,6 +31,13 @@ public:
   /// @brief Abre directamente la pestaña de sincronización de clientes.
   void seleccionarPestanaClientes();
 
+  /// @brief Abre directamente la pestaña de pedidos online y refresca el listado.
+  void seleccionarPestanaPedidos();
+
+signals:
+  /// @brief Emitida cuando el usuario pulsa "Pasar Pedido al TPV" sobre un pedido web.
+  void pedidoOnlineSolicitadoParaTpv(const PedidoOnlineParaTpv &pedido);
+
 private slots:
   void on_pushButtonProbarConexion_clicked();
   void on_pushButtonConfigurar_clicked();
@@ -44,6 +51,9 @@ private slots:
   void on_pushButtonSyncCategorias_clicked();
   void on_pushButtonPublicarArticulos_clicked();
   void on_pushButtonRefrescarPedidos_clicked();
+  void on_pushButtonVerDetallePedido_clicked();
+  void on_pushButtonMarcarCompletadoWeb_clicked();
+  void on_pushButtonPasarPedidoTpv_clicked();
   void on_pushButtonCompararClientes_clicked();
   void on_pushButtonMarcarWebATpv_clicked();
   void on_pushButtonMarcarTpvAWeb_clicked();
@@ -182,6 +192,15 @@ private:
   /// @brief Solicita los pedidos online desde WooCommerce según los filtros activos.
   void cargarPedidosWeb();
 
+  /// @brief Busca o crea en `clientes` el cliente asociado a un pedido WooCommerce y devuelve su idCliente.
+  int resolverOCrearClienteDesdePedido(const QJsonObject &orderObj,
+                                       QString *envioTextoOut = nullptr);
+
+  /// @brief Transforma el JSON de un pedido WooCommerce en las líneas listas para el TPV.
+  PedidoOnlineParaTpv construirPedidoParaTpv(const QJsonObject &orderObj,
+                                             int idCliente,
+                                             const QString &envioTexto) const;
+
   /// @brief Descarga los clientes web, carga los locales y ejecuta el cruce por wc_customer_id → email → teléfono.
   void compararClientesWebYLocal();
 
@@ -224,6 +243,8 @@ private:
   QVector<FilaComparacionArticulo> m_filasArticulos;
   bool m_pintandoTablaArticulos = false;
   bool m_catalogoComparado = false;
+
+  QVector<QJsonObject> m_pedidosWebJson;
 
   // Estado de la cola secuencial de subida TPV → Web (clientes)
   QVector<int> m_colaSubidaIndices;

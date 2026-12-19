@@ -92,6 +92,8 @@ bool baseDatos::conectar(QString host, QString puerto, QString baseDatos,
   asegurarColumnasOnlineFamilias(db);
   // Asegurar esquema ampliado y columnas de tienda online (WooCommerce) en 'clientes'
   asegurarColumnasOnlineClientes(db);
+  // Asegurar tabla de control de pedidos online importados
+  asegurarTablaPedidosWoo(db);
 
   return true;
 }
@@ -231,6 +233,12 @@ QStringList baseDatos::verificarEsquemaCatalogoOnline(QSqlDatabase db) {
   if (!existeIdx(QStringLiteral("familias"), QStringLiteral("idx_familias_wc_category_id")))
     discrepancias << QStringLiteral("Falta índice 'idx_familias_wc_category_id' en familias");
 
+  QSqlQuery qTab(db);
+  qTab.prepare("SELECT COUNT(*) FROM information_schema.tables "
+               "WHERE table_schema = DATABASE() AND table_name = 'wc_pedidos_importados'");
+  if (!qTab.exec() || !qTab.next() || qTab.value(0).toInt() == 0)
+    discrepancias << QStringLiteral("Falta tabla 'wc_pedidos_importados'");
+
   return discrepancias;
 }
 
@@ -346,6 +354,205 @@ bool baseDatos::actualizarEstadoMediaWoo(QSqlDatabase db, const QString &cod,
     return false;
   }
   return true;
+}
+
+/**
+ * @brief Crea de forma idempotente la tabla `wc_pedidos_importados` (anti-duplicados y datos para factura web).
+ */
+void baseDatos::asegurarTablaPedidosWoo(QSqlDatabase db) {
+  if (!db.isValid() || !db.isOpen())
+    return;
+  QSqlQuery q(db);
+  const QString sql = QStringLiteral(
+      "CREATE TABLE IF NOT EXISTS `wc_pedidos_importados` ("
+      "  `wc_order_id` INT(11) NOT NULL,"
+      "  `wc_order_number` VARCHAR(32) NOT NULL DEFAULT '',"
+      "  `nticket` VARCHAR(32) NOT NULL DEFAULT '',"
+      "  `id_tienda` INT(11) NOT NULL DEFAULT 1,"
+      "  `id_cliente` INT(11) NOT NULL DEFAULT 1,"
+      "  `fecha_pedido` DATE DEFAULT NULL,"
+      "  `total_web` DECIMAL(10,2) NOT NULL DEFAULT 0.00,"
+      "  `metodo_pago_web` VARCHAR(100) DEFAULT NULL,"
+      "  `envio_texto` TEXT DEFAULT NULL,"
+      "  `estado_wc_final` VARCHAR(32) DEFAULT 'completed',"
+      "  `fecha_importacion` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+      "  PRIMARY KEY (`wc_order_id`),"
+      "  INDEX `idx_wc_pedidos_nticket` (`nticket`)"
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+  if (!q.exec(sql)) {
+    qWarning() << "Error creando tabla wc_pedidos_importados:"
+               << q.lastError().text();
+  }
+}
+
+/**
+ * @brief Registra un pedido WooCommerce como importado/facturado en local y, si está disponible, en la nube.
+ */
+bool baseDatos::registrarPedidoWebImportado(QSqlDatabase dbLocal,
+                                            const DatosPedidoWebTicket &info) {
+  if (!dbLocal.isValid() || !dbLocal.isOpen() || info.wcOrderId <= 0)
+    return false;
+
+  asegurarTablaPedidosWoo(dbLocal);
+  const int idTienda = conf ? conf->getIdTienda() : 1;
+
+  auto insertarEn = [&info, idTienda](QSqlDatabase db) -> bool {
+    QSqlQuery q(db);
+    q.prepare(
+        "INSERT INTO wc_pedidos_importados "
+        "(wc_order_id, wc_order_number, nticket, id_tienda, id_cliente, "
+        "fecha_pedido, total_web, metodo_pago_web, envio_texto, estado_wc_final) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE "
+        "nticket = VALUES(nticket), "
+        "id_cliente = VALUES(id_cliente), "
+        "total_web = VALUES(total_web), "
+        "metodo_pago_web = VALUES(metodo_pago_web), "
+        "envio_texto = VALUES(envio_texto), "
+        "estado_wc_final = VALUES(estado_wc_final)");
+    q.addBindValue(info.wcOrderId);
+    q.addBindValue(info.wcOrderNumber.trimmed());
+    q.addBindValue(info.nticket.trimmed());
+    q.addBindValue(idTienda);
+    q.addBindValue(qMax(1, info.idCliente));
+    const QString fPed = info.fechaPedido.trimmed();
+    q.addBindValue(fPed.isEmpty() ? QVariant() : QVariant(fPed));
+    q.addBindValue(info.totalWeb);
+    q.addBindValue(info.metodoPagoWeb.trimmed().left(100));
+    q.addBindValue(info.envioTexto.trimmed());
+    q.addBindValue(info.estadoWcFinal.trimmed().isEmpty()
+                       ? QStringLiteral("completed")
+                       : info.estadoWcFinal.trimmed().left(32));
+    if (!q.exec()) {
+      qWarning() << "Error registrando pedido web importado #" << info.wcOrderId
+                 << ":" << q.lastError().text();
+      return false;
+    }
+    return true;
+  };
+
+  const bool okLocal = insertarEn(dbLocal);
+
+  if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE)) {
+    QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+    if (dbNube.isValid() && dbNube.isOpen()) {
+      asegurarTablaPedidosWoo(dbNube);
+      insertarEn(dbNube);
+    }
+  }
+  return okLocal;
+}
+
+/**
+ * @brief Comprueba en local (y como respaldo en nube) si un pedido WooCommerce ya fue importado.
+ */
+bool baseDatos::pedidoWebYaImportado(QSqlDatabase dbLocal, int wcOrderId,
+                                     QString *nTicketOut) {
+  if (wcOrderId <= 0)
+    return false;
+
+  auto buscarEn = [wcOrderId, nTicketOut](QSqlDatabase db) -> bool {
+    if (!db.isValid() || !db.isOpen())
+      return false;
+    QSqlQuery q(db);
+    q.prepare("SELECT nticket FROM wc_pedidos_importados WHERE wc_order_id = ? LIMIT 1");
+    q.addBindValue(wcOrderId);
+    if (q.exec() && q.next()) {
+      if (nTicketOut)
+        *nTicketOut = q.value(0).toString().trimmed();
+      return true;
+    }
+    return false;
+  };
+
+  if (buscarEn(dbLocal))
+    return true;
+
+  if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE)) {
+    QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+    if (dbNube.isValid() && dbNube.isOpen() && buscarEn(dbNube))
+      return true;
+  }
+  return false;
+}
+
+/**
+ * @brief Devuelve el mapa `wc_order_id -> nticket` combinando local y nube.
+ */
+QHash<int, QString> baseDatos::obtenerPedidosWebImportados(QSqlDatabase dbLocal) {
+  QHash<int, QString> mapa;
+  auto cargarDe = [&mapa](QSqlDatabase db) {
+    if (!db.isValid() || !db.isOpen())
+      return;
+    QSqlQuery q(db);
+    if (q.exec("SELECT wc_order_id, nticket FROM wc_pedidos_importados")) {
+      while (q.next()) {
+        const int id = q.value(0).toInt();
+        const QString tk = q.value(1).toString().trimmed();
+        if (id > 0 && !mapa.contains(id)) {
+          mapa.insert(id, tk);
+        }
+      }
+    }
+  };
+
+  cargarDe(dbLocal);
+  if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE)) {
+    QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+    if (dbNube.isValid() && dbNube.isOpen()) {
+      cargarDe(dbNube);
+    }
+  }
+  return mapa;
+}
+
+/**
+ * @brief Recupera los datos de pedido web asociados a un ticket/factura concreto.
+ */
+DatosPedidoWebTicket baseDatos::obtenerPedidoWebPorTicket(QSqlDatabase dbLocal,
+                                                          const QString &nTicket) {
+  DatosPedidoWebTicket res;
+  const QString tk = nTicket.trimmed();
+  if (tk.isEmpty())
+    return res;
+
+  auto buscarEn = [&tk, &res](QSqlDatabase db) -> bool {
+    if (!db.isValid() || !db.isOpen())
+      return false;
+    QSqlQuery q(db);
+    q.prepare(
+        "SELECT wc_order_id, wc_order_number, nticket, id_cliente, fecha_pedido, "
+        "total_web, metodo_pago_web, envio_texto, estado_wc_final "
+        "FROM wc_pedidos_importados WHERE nticket = ? LIMIT 1");
+    q.addBindValue(tk);
+    if (q.exec() && q.next()) {
+      res.wcOrderId = q.value(0).toInt();
+      res.wcOrderNumber = q.value(1).toString().trimmed();
+      res.nticket = q.value(2).toString().trimmed();
+      res.idCliente = q.value(3).toInt();
+      const QDate f = q.value(4).toDate();
+      res.fechaPedido = f.isValid()
+                            ? f.toString(QStringLiteral("yyyy-MM-dd"))
+                            : q.value(4).toString().left(10);
+      res.totalWeb = q.value(5).toDouble();
+      res.metodoPagoWeb = q.value(6).toString().trimmed();
+      res.envioTexto = q.value(7).toString().trimmed();
+      res.estadoWcFinal = q.value(8).toString().trimmed();
+      return (res.wcOrderId > 0);
+    }
+    return false;
+  };
+
+  if (buscarEn(dbLocal))
+    return res;
+
+  if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE)) {
+    QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+    if (dbNube.isValid() && dbNube.isOpen()) {
+      buscarEn(dbNube);
+    }
+  }
+  return res;
 }
 
 namespace {

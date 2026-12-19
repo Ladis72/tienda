@@ -22,8 +22,10 @@ private:
     QString uds, producto, precio, dto, totalLinea;
     QString base21, iva21, base10, iva10, base4, iva4, base5, iva5, base0, iva0, totalFactura;
     bool esSerieB;
+    DatosPedidoWebTicket m_datosPedidoWeb;
 
     void facturaPDF();
+    void facturaWebPDF();
 signals:
 
 public slots:

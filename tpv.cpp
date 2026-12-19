@@ -22,6 +22,7 @@
 #include <QPrinter>
 #include <QProcess>
 #include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QSqlRecord>
 #include <QUuid>
@@ -173,8 +174,10 @@ bool Tpv::actualizarLineaTicket(QList<QString> lista)
     query.prepare("INSERT INTO lineasticket_tmp VALUES (NULL,?,?,?,?,?,?,?,?)");
     //query.prepare("INSERT INTO lineasticket_tmp (orden, cod, descripcion, cantidad, precio, descuento, totallinea) VALUES (?,?,?,?,?,?,?)");
     query.bindValue(0, ticketActual);
-    query.bindValue(1, lista.at(0));
-    query.bindValue(2, lista.at(1));
+    // Recortar al límite real de las columnas `cod` (VARCHAR(13)) y `descripcion` (CHAR(50))
+    // para evitar rechazos silenciosos en MariaDB con títulos largos (p. ej. gastos de envío web).
+    query.bindValue(1, lista.at(0).trimmed().left(13));
+    query.bindValue(2, lista.at(1).trimmed().left(50));
     query.bindValue(3, lista.at(2).toInt());
     query.bindValue(4, lista.at(3).toInt());
     query.bindValue(5, lista.at(4).toDouble());
@@ -674,6 +677,85 @@ bool Tpv::cargarEncargoConId(QString codArticulo, double anticipo, int cantidad,
     return true;
 }
 
+/**
+ * @brief Carga un pedido de WooCommerce en el TPV para cobrarlo y generar la factura web.
+ *        Comprueba antes en local y en nube que no haya sido importado previamente.
+ */
+bool Tpv::cargarPedidoOnline(const PedidoOnlineParaTpv &pedido)
+{
+    if (pedido.wcOrderId <= 0 || pedido.lineas.isEmpty()) {
+        QMessageBox::warning(this, tr("Pedido online no válido"),
+                             tr("El pedido seleccionado no contiene líneas válidas para pasar al TPV."));
+        return false;
+    }
+
+    QSqlDatabase dbLoc = QSqlDatabase::database(conf->getConexionLocal());
+    QString ticketPrevio;
+    if (baseDatos::pedidoWebYaImportado(dbLoc, pedido.wcOrderId, &ticketPrevio)) {
+        QMessageBox::warning(
+            this, tr("Pedido ya importado"),
+            tr("El pedido web #%1 ya fue pasado al TPV (Ticket #%2).")
+                .arg(pedido.wcOrderNumber, ticketPrevio.isEmpty() ? QStringLiteral("?") : ticketPrevio));
+        return false;
+    }
+
+    // Si hay una venta abierta con líneas, abrir un nuevo ticket pendiente para no mezclarlas
+    if (modeloTicket && modeloTicket->rowCount() > 0) {
+        ticketNuevo(base.maxTicketPendiente(dbLoc) + 1);
+    }
+
+    // Cargar cliente asociado (fallback Cliente Contado ID 1)
+    ui->lineEdit_cod_cliente->setText(QString::number(qMax(1, pedido.idCliente)));
+    on_lineEdit_cod_cliente_editingFinished();
+
+    // Insertar líneas de productos, gastos de envío y comisiones
+    int lineasFallidas = 0;
+    QStringList detalleFallos;
+    for (const LineaPedidoOnlineTpv &lin : pedido.lineas) {
+        QList<QString> lineaTpv;
+        const QString codSeg = lin.cod.trimmed().isEmpty() ? QStringLiteral("0") : lin.cod.trimmed().left(13);
+        const QString descSeg = lin.descripcion.trimmed().left(50);
+        lineaTpv << codSeg;
+        lineaTpv << descSeg;
+        lineaTpv << QString::number(qMax(1, lin.cantidad));
+        lineaTpv << QString::number(lin.iva);
+        lineaTpv << QString::number(lin.precioUnitarioConIva, 'f', 2);
+        lineaTpv << QStringLiteral("0"); // Descuento ya incluido en el precio neto de línea
+        lineaTpv << QString::number(lin.totalLinea, 'f', 2);
+        if (!actualizarLineaTicket(lineaTpv)) {
+            ++lineasFallidas;
+            detalleFallos << descSeg;
+            qWarning() << "No se pudo insertar línea del pedido web #" << pedido.wcOrderNumber
+                       << ":" << lin.descripcion;
+        }
+    }
+
+    m_pedidoWebPendiente = pedido;
+    actualizarParrillaVentas();
+    setWindowTitle(tr("TPV — Pedido Web #%1").arg(pedido.wcOrderNumber));
+    ui->lineEdit_cod->setFocus();
+
+    if (lineasFallidas > 0) {
+        QMessageBox::warning(
+            this, tr("Líneas no cargadas"),
+            tr("El pedido web #%1 se ha cargado, pero %2 línea(s) no se pudieron insertar:\n• %3\n\n"
+               "Revisa el total antes de cobrar.")
+                .arg(pedido.wcOrderNumber)
+                .arg(lineasFallidas)
+                .arg(detalleFallos.join(QStringLiteral("\n• "))));
+    } else {
+        QMessageBox::information(
+            this, tr("Pedido web cargado en TPV"),
+            tr("Se ha cargado el pedido web #%1 (%2 líneas · Total web: %3 €).\n\n"
+               "Pulsa Cobrar → Factura para registrar la venta, generar la factura con la "
+               "plantilla web y marcar el pedido como Completado en WooCommerce.")
+                .arg(pedido.wcOrderNumber)
+                .arg(pedido.lineas.size())
+                .arg(pedido.totalWeb, 0, 'f', 2));
+    }
+    return true;
+}
+
 void Tpv::keyPressEvent(QKeyEvent *e)
 {
     switch (e->key()) {
@@ -1163,6 +1245,64 @@ void Tpv::on_btn_cobrar_clicked()
             idEncargoPendiente = 0; // Reset para el siguiente ticket
         }
 
+        // Si el ticket procede de un pedido de WooCommerce: registrarlo ANTES de ImprimirFactura
+        // (para que se use la plantilla PDF web) y marcar el pedido como Completado en WooCommerce.
+        if (m_pedidoWebPendiente.wcOrderId > 0) {
+            const PedidoOnlineParaTpv pedCobrado = m_pedidoWebPendiente;
+            DatosPedidoWebTicket regWeb;
+            regWeb.wcOrderId = pedCobrado.wcOrderId;
+            regWeb.wcOrderNumber = pedCobrado.wcOrderNumber;
+            regWeb.nticket = ticketImpresion;
+            regWeb.idCliente = ui->lineEdit_cod_cliente->text().toInt() > 0
+                                   ? ui->lineEdit_cod_cliente->text().toInt()
+                                   : qMax(1, pedCobrado.idCliente);
+            regWeb.fechaPedido = pedCobrado.fechaPedido.isEmpty()
+                                     ? QDate::currentDate().toString("yyyy-MM-dd")
+                                     : pedCobrado.fechaPedido;
+            regWeb.totalWeb = pedCobrado.totalWeb;
+            regWeb.metodoPagoWeb = pedCobrado.metodoPagoWeb;
+            regWeb.envioTexto = pedCobrado.envioTexto;
+            regWeb.estadoWcFinal = QStringLiteral("completed");
+
+            baseDatos::registrarPedidoWebImportado(
+                QSqlDatabase::database(conf->getConexionLocal()), regWeb);
+
+            const WooCommerceConfig cfgWc = WooCommerceClient::cargarConfiguracion();
+            if (cfgWc.habilitado && cfgWc.tieneCredenciales()) {
+                if (!m_wcClient) {
+                    m_wcClient = new WooCommerceClient(cfgWc, this);
+                } else {
+                    m_wcClient->setConfiguracion(cfgWc);
+                }
+                QPointer<Tpv> self(this);
+                const int orderIdWc = pedCobrado.wcOrderId;
+                const QString orderNumWc = pedCobrado.wcOrderNumber;
+                m_wcClient->actualizarEstadoPedido(
+                    orderIdWc, QStringLiteral("completed"),
+                    [self, orderIdWc, orderNumWc](const WooCommerceRespuesta &wcResp) {
+                        if (!wcResp.ok) {
+                            qWarning() << "Error marcando pedido WC #" << orderIdWc
+                                       << "como completed:" << wcResp.error;
+                            if (self) {
+                                QMessageBox::warning(
+                                    self, tr("Aviso WooCommerce"),
+                                    tr("La factura se generó correctamente, pero no se pudo marcar el "
+                                       "pedido web #%1 como Completado:\n%2\n\n"
+                                       "Puedes marcarlo manualmente desde Tienda Online → Pedidos Online.")
+                                        .arg(orderNumWc, wcResp.error));
+                            }
+                        } else {
+                            qDebug() << "Pedido WC #" << orderIdWc
+                                     << "marcado como completed tras cobro en TPV.";
+                        }
+                    });
+            }
+
+            m_pedidoWebPendiente = PedidoOnlineParaTpv();
+            setWindowTitle(tr("TPV"));
+            emit pedidoOnlineFacturado(pedCobrado.wcOrderId, ticketImpresion);
+        }
+
     } catch (const std::exception &e) {
         db.rollback();
         QMessageBox::critical(this, "ERROR", QString::fromStdString(e.what()));
@@ -1263,6 +1403,8 @@ void Tpv::on_pushButtonBorrarTodo_clicked()
         modeloTicket->removeRow(i);
     }
     base.borrarTicketTmp(ticketActual);
+    m_pedidoWebPendiente = PedidoOnlineParaTpv();
+    setWindowTitle(tr("TPV"));
     recuperarTicketsPendientes();
     ui->lineEdit_cod_cliente->setText("1");
     emit on_lineEdit_cod_cliente_editingFinished();

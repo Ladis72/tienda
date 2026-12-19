@@ -398,6 +398,24 @@ Tienda::Tienda(QWidget *parent) : QMainWindow(parent), ui(new Ui::Tienda) {
       "font-weight: bold; color: #558b2f; padding: 0 10px;");
   ui->statusBar->addPermanentWidget(btnNotifNotas);
 
+  // Indicador/notificación de pedidos online (WooCommerce) pendientes de pasar al TPV
+  btnNotifPedidosWeb = new QPushButton(tr("🛒 Pedidos Web: 0"), this);
+  btnNotifPedidosWeb->setFlat(true);
+  btnNotifPedidosWeb->setCursor(Qt::PointingHandCursor);
+  btnNotifPedidosWeb->setStyleSheet(
+      "font-weight: bold; color: #558b2f; padding: 0 10px;");
+  btnNotifPedidosWeb->setVisible(false);
+  ui->statusBar->addPermanentWidget(btnNotifPedidosWeb);
+  connect(btnNotifPedidosWeb, &QPushButton::clicked, this,
+          &Tienda::onBtnNotifPedidosWebClicked);
+
+  m_wcMonitor = new WooCommerceClient(this);
+  m_timerPedidosWeb = new QTimer(this);
+  connect(m_timerPedidosWeb, &QTimer::timeout, this,
+          &Tienda::comprobarPedidosOnlinePendientes);
+  configurarMonitorPedidosWeb();
+  QTimer::singleShot(8000, this, &Tienda::comprobarPedidosOnlinePendientes);
+
   connect(notasWidget, &NotasWidget::pendingCountChanged, this,
           &Tienda::actualizarNotificacionNotas);
 
@@ -952,11 +970,142 @@ void Tienda::on_pushButtonConfiguracion_clicked() {
 void Tienda::on_pushButtonConfigWooCommerce_clicked() {
   DialogConfigWooCommerce dlg(this);
   dlg.exec();
+  configurarMonitorPedidosWeb();
+  comprobarPedidosOnlinePendientes();
 }
 
 void Tienda::on_pushButtonTiendaOnline_clicked() {
   DialogWooCommerce dlg(this);
+  connect(&dlg, &DialogWooCommerce::pedidoOnlineSolicitadoParaTpv, this,
+          &Tienda::abrirPedidoOnlineEnTpv);
   dlg.exec();
+}
+
+void Tienda::configurarMonitorPedidosWeb() {
+  const WooCommerceConfig cfg = WooCommerceClient::cargarConfiguracion();
+  if (m_wcMonitor) {
+    m_wcMonitor->setConfiguracion(cfg);
+  }
+  const bool puedePedidos =
+      (conf && conf->esTiendaPrincipal()) || cfg.permitirPedidosTiendaSecundaria;
+  const bool activo =
+      puedePedidos && cfg.habilitado && cfg.tieneCredenciales() &&
+      cfg.notificarPedidosNuevos;
+  if (btnNotifPedidosWeb) {
+    btnNotifPedidosWeb->setVisible(activo);
+  }
+  if (!m_timerPedidosWeb)
+    return;
+  if (activo) {
+    const int mins = (cfg.intervaloSyncMinutos > 0) ? cfg.intervaloSyncMinutos : 5;
+    m_timerPedidosWeb->start(qMax(1, mins) * 60 * 1000);
+  } else {
+    m_timerPedidosWeb->stop();
+  }
+}
+
+void Tienda::actualizarBadgePedidosWeb(int pendientes, const QString &tooltip) {
+  if (!btnNotifPedidosWeb)
+    return;
+  btnNotifPedidosWeb->setText(tr("🛒 Pedidos Web: %1").arg(pendientes));
+  btnNotifPedidosWeb->setToolTip(tooltip);
+  if (pendientes > 0) {
+    btnNotifPedidosWeb->setStyleSheet(
+        "QPushButton { font-weight: bold; color: white; background-color: #ef6c00; "
+        "border-radius: 10px; padding: 2px 10px; margin: 2px; }"
+        "QPushButton:hover { background-color: #e65100; }");
+  } else {
+    btnNotifPedidosWeb->setStyleSheet(
+        "QPushButton { font-weight: bold; color: #558b2f; background-color: transparent; "
+        "padding: 0 10px; }"
+        "QPushButton:hover { color: #33691e; }");
+  }
+}
+
+void Tienda::comprobarPedidosOnlinePendientes() {
+  if (!conf || conf->getRol() < 0 || !m_wcMonitor)
+    return;
+  const WooCommerceConfig cfg = WooCommerceClient::cargarConfiguracion();
+  m_wcMonitor->setConfiguracion(cfg);
+  const bool puedePedidos =
+      conf->esTiendaPrincipal() || cfg.permitirPedidosTiendaSecundaria;
+  if (!puedePedidos || !cfg.habilitado || !cfg.tieneCredenciales() ||
+      !cfg.notificarPedidosNuevos) {
+    if (btnNotifPedidosWeb)
+      btnNotifPedidosWeb->setVisible(false);
+    return;
+  }
+  if (btnNotifPedidosWeb)
+    btnNotifPedidosWeb->setVisible(true);
+
+  QPointer<Tienda> self(this);
+  m_wcMonitor->listarPedidos(
+      QStringLiteral("pending,on-hold,processing"), QString(), 1, 50,
+      [self](const WooCommerceRespuesta &resp) {
+        if (!self || !resp.ok)
+          return;
+        const QHash<int, QString> importados = baseDatos::obtenerPedidosWebImportados(
+            QSqlDatabase::database(conf->getConexionLocal()));
+        const QJsonArray arr = resp.json.array();
+
+        int pendientes = 0;
+        bool hayNuevo = false;
+        QStringList resumenTip;
+        for (const QJsonValue &v : arr) {
+          const QJsonObject o = v.toObject();
+          const int oid = o.value("id").toInt();
+          if (oid <= 0 || importados.contains(oid))
+            continue;
+          ++pendientes;
+          const QString num = o.value("number").toString(QString::number(oid));
+          const QJsonObject bil = o.value("billing").toObject();
+          const QString cli =
+              (bil.value("first_name").toString() + QLatin1Char(' ') +
+               bil.value("last_name").toString())
+                  .trimmed();
+          resumenTip << QStringLiteral("#%1 — %2 (%3 €)")
+                            .arg(num,
+                                 cli.isEmpty() ? bil.value("email").toString() : cli,
+                                 o.value("total").toString());
+          if (!self->m_wcPedidosYaAvisados.contains(oid)) {
+            self->m_wcPedidosYaAvisados.insert(oid);
+            hayNuevo = true;
+          }
+        }
+
+        const QString tip =
+            (pendientes > 0)
+                ? tr("Pedidos online pendientes de pasar al TPV:\n• %1\n\nHaz clic para abrir el listado.")
+                      .arg(resumenTip.mid(0, 10).join(QStringLiteral("\n• ")))
+                : tr("No hay pedidos online pendientes de pasar al TPV.");
+        self->actualizarBadgePedidosWeb(pendientes, tip);
+
+        if (hayNuevo && pendientes > 0) {
+          QApplication::beep();
+          self->ui->statusBar->showMessage(
+              tr("🛒 ¡Tienes %1 pedido(s) online pendiente(s) de pasar al TPV!")
+                  .arg(pendientes),
+              12000);
+        }
+      });
+}
+
+void Tienda::onBtnNotifPedidosWebClicked() {
+  DialogWooCommerce dlg(this);
+  connect(&dlg, &DialogWooCommerce::pedidoOnlineSolicitadoParaTpv, this,
+          &Tienda::abrirPedidoOnlineEnTpv);
+  dlg.seleccionarPestanaPedidos();
+  dlg.exec();
+  comprobarPedidosOnlinePendientes();
+}
+
+void Tienda::abrirPedidoOnlineEnTpv(const PedidoOnlineParaTpv &pedido) {
+  on_ventasButton_clicked();
+  if (!T)
+    return;
+  connect(T, &Tpv::pedidoOnlineFacturado, this,
+          &Tienda::comprobarPedidosOnlinePendientes, Qt::UniqueConnection);
+  T->cargarPedidoOnline(pedido);
 }
 
 void Tienda::on_pushButtonAlbaranes_clicked() {

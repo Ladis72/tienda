@@ -67,6 +67,12 @@ void DialogConfigWooCommerce::cargarEnFormulario(const WooCommerceConfig &cfg) {
   ui->lineEditPaisDefecto->setText(cfg.paisDefecto.isEmpty() ? QStringLiteral("ES") : cfg.paisDefecto);
   ui->checkBoxNotificarPedidosNuevos->setChecked(cfg.notificarPedidosNuevos);
   ui->checkBoxDescontarStockAlImportar->setChecked(cfg.descontarStockAlImportar);
+  ui->checkBoxPermitirPedidosSecundaria->setChecked(cfg.permitirPedidosTiendaSecundaria);
+  const bool esPrincipal = (conf && conf->esTiendaPrincipal());
+  ui->labelInfoTiendaPrincipalPedidos->setText(
+      esPrincipal
+          ? tr("Estado de esta tienda: Tienda Principal (master = 1). Tiene acceso automático a los pedidos online.")
+          : tr("Estado de esta tienda: Tienda secundaria (master = 0). Solo verá y gestionará pedidos online si marcas la casilla superior."));
   const int idxEstado = ui->comboBoxEstadoPedidoDefecto->findData(cfg.estadoPedidoDefecto);
   ui->comboBoxEstadoPedidoDefecto->setCurrentIndex(idxEstado >= 0 ? idxEstado : 0);
 }
@@ -102,6 +108,7 @@ WooCommerceConfig DialogConfigWooCommerce::recogerDeFormulario() const {
   cfg.paisDefecto = pais.isEmpty() ? QStringLiteral("ES") : pais;
   cfg.notificarPedidosNuevos = ui->checkBoxNotificarPedidosNuevos->isChecked();
   cfg.descontarStockAlImportar = ui->checkBoxDescontarStockAlImportar->isChecked();
+  cfg.permitirPedidosTiendaSecundaria = ui->checkBoxPermitirPedidosSecundaria->isChecked();
   const QString estado = ui->comboBoxEstadoPedidoDefecto->currentData().toString().trimmed();
   cfg.estadoPedidoDefecto = estado.isEmpty() ? QStringLiteral("processing") : estado;
 

@@ -143,6 +143,8 @@ void SyncManager::crearTablasSyncLocal() {
   baseDatos::asegurarColumnasOnlineFamilias(db);
   // Asegurar esquema ampliado y columnas de tienda online en clientes (local)
   baseDatos::asegurarColumnasOnlineClientes(db);
+  // Asegurar tabla de pedidos online importados (local)
+  baseDatos::asegurarTablaPedidosWoo(db);
 
   q.exec("CREATE TABLE IF NOT EXISTS sync_cola ("
          "  id          BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,"
@@ -2523,6 +2525,8 @@ void SyncManager::prepararTablasRemotas() {
   baseDatos::asegurarColumnasOnlineFamilias(dbNube);
   // Asegurar esquema ampliado y columnas de tienda online (WooCommerce) en clientes de la nube
   baseDatos::asegurarColumnasOnlineClientes(dbNube);
+  // Asegurar tabla de pedidos online importados en la nube
+  baseDatos::asegurarTablaPedidosWoo(dbNube);
 
   // ── Tablas de sincronización en la nube ────────────────────────────────
   // sync_unificaciones: recibe las fusiones de maestros de cualquier tienda.
