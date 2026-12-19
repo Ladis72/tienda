@@ -336,28 +336,6 @@ Articulos::~Articulos() {
   if (ui && ui->tableViewAux) {
     ui->tableViewAux->setModel(nullptr);
   }
-  // Conexiones de la pestaña Tienda Online (WooCommerce)
-  connect(ui->doubleSpinBoxPrecioOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->doubleSpinBoxDescuentoOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
-          [this](const QString &) { actualizarPrecioFinalOnline(); });
-  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
-          [this](bool activo) {
-            ui->dateEditInicioOferta->setEnabled(activo);
-            ui->dateEditFinOferta->setEnabled(activo);
-            if (activo &&
-                ui->dateEditFinOferta->date() <
-                    ui->dateEditInicioOferta->date()) {
-              QDate hoy = QDate::currentDate();
-              ui->dateEditInicioOferta->setDate(hoy);
-              ui->dateEditFinOferta->setDate(hoy.addDays(7));
-            }
-          });
-
   if (mapper) {
     mapper->setModel(nullptr);
     mapper->clearMapping();
@@ -685,6 +663,7 @@ DatosOnlineArticulo Articulos::recogerDatosOnlineFormulario() const {
   }
   d.wcProductId = m_wcProductIdActual;
   d.wcMediaId = m_wcMediaIdActual;
+  d.wcMediaHash = m_wcMediaHashActual;
   return d;
 }
 
@@ -702,11 +681,19 @@ void Articulos::cargarDatosOnlineEnFormulario(
   ui->lineEditNombreOnline->setText(online.nombreOnline);
   m_wcProductIdActual = online.wcProductId;
   m_wcMediaIdActual = online.wcMediaId;
+  m_wcMediaHashActual = online.wcMediaHash;
   if (ui->labelEstadoWcArticulo) {
-    ui->labelEstadoWcArticulo->setText(
-        online.wcProductId > 0
-            ? tr("Enlazado en WooCommerce (ID #%1)").arg(online.wcProductId)
-            : tr("Sin enlazar en WooCommerce"));
+    if (online.wcProductId > 0) {
+      ui->labelEstadoWcArticulo->setText(
+          online.wcMediaId > 0
+              ? tr("Enlazado en WooCommerce (ID #%1 · Foto #%2)")
+                    .arg(online.wcProductId)
+                    .arg(online.wcMediaId)
+              : tr("Enlazado en WooCommerce (ID #%1 · Sin foto enlazada)")
+                    .arg(online.wcProductId));
+    } else {
+      ui->labelEstadoWcArticulo->setText(tr("Sin enlazar en WooCommerce"));
+    }
   }
 
   // Asegurar vuelta a vista visual al cargar o limpiar un artículo
@@ -799,7 +786,8 @@ void Articulos::recargarTabla() {
               "a.nombre_online, a.descripcion_online, a.peso_gramos, "
               "a.stock_minimo_online, a.fecha_inicio_oferta, a.fecha_fin_oferta, "
               "a.destacado_online, a.solo_recogida_tienda, a.envio_frio, "
-              "a.permitir_sin_stock "
+              "a.permitir_sin_stock, a.wc_product_id, a.wc_media_id, "
+              "a.wc_media_hash "
               "FROM articulos a "
               "LEFT JOIN precios_tienda pt ON a.cod = pt.cod_articulo")
           .arg(pvpQuery);
@@ -1371,28 +1359,6 @@ void Articulos::borrarFormulario() {
 
 void Articulos::on_pushButtonAnterior_clicked() {
   borrarFormulario();
-  // Conexiones de la pestaña Tienda Online (WooCommerce)
-  connect(ui->doubleSpinBoxPrecioOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->doubleSpinBoxDescuentoOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
-          [this](const QString &) { actualizarPrecioFinalOnline(); });
-  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
-          [this](bool activo) {
-            ui->dateEditInicioOferta->setEnabled(activo);
-            ui->dateEditFinOferta->setEnabled(activo);
-            if (activo &&
-                ui->dateEditFinOferta->date() <
-                    ui->dateEditInicioOferta->date()) {
-              QDate hoy = QDate::currentDate();
-              ui->dateEditInicioOferta->setDate(hoy);
-              ui->dateEditFinOferta->setDate(hoy.addDays(7));
-            }
-          });
-
   if (mapper) {
     mapper->toPrevious();
     refrescarBotones(mapper->currentIndex());
@@ -1401,28 +1367,6 @@ void Articulos::on_pushButtonAnterior_clicked() {
 
 void Articulos::on_pushButtonSiguiente_clicked() {
   borrarFormulario();
-  // Conexiones de la pestaña Tienda Online (WooCommerce)
-  connect(ui->doubleSpinBoxPrecioOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->doubleSpinBoxDescuentoOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
-          [this](const QString &) { actualizarPrecioFinalOnline(); });
-  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
-          [this](bool activo) {
-            ui->dateEditInicioOferta->setEnabled(activo);
-            ui->dateEditFinOferta->setEnabled(activo);
-            if (activo &&
-                ui->dateEditFinOferta->date() <
-                    ui->dateEditInicioOferta->date()) {
-              QDate hoy = QDate::currentDate();
-              ui->dateEditInicioOferta->setDate(hoy);
-              ui->dateEditFinOferta->setDate(hoy.addDays(7));
-            }
-          });
-
   if (mapper) {
     mapper->toNext();
     refrescarBotones(mapper->currentIndex());
@@ -1459,40 +1403,77 @@ void Articulos::on_pushButtonModificar_clicked() {
   msgBox.setButtonText(QMessageBox::Cancel, "Cancelar");
 
   if (msgBox.exec() == QMessageBox::Save) {
+    QSqlDatabase dbLoc = QSqlDatabase::database(conf->getConexionLocal());
+
+    // Capturar instantánea web previa para omitir llamadas HTTP si no hay cambios reales
+    bool habiaAntes = false;
+    DatosOnlineArticulo onlineAntes;
+    QJsonObject payloadWebAntes;
+    {
+      QSqlQuery qAntes(dbLoc);
+      qAntes.prepare(
+          "SELECT a.*, pt.pvp AS pvp_local, f.wc_category_id AS fam_wc_cat_id, "
+          "fab.nombre AS fab_nombre "
+          "FROM articulos a "
+          "LEFT JOIN precios_tienda pt ON a.cod = pt.cod_articulo "
+          "LEFT JOIN familias f ON a.familia = f.id "
+          "LEFT JOIN fabricantes fab ON a.fabricante = fab.id "
+          "WHERE a.cod = ? LIMIT 1");
+      qAntes.addBindValue(cod);
+      if (qAntes.exec() && qAntes.first()) {
+        habiaAntes = true;
+        const QSqlRecord recAntes = qAntes.record();
+        onlineAntes = baseDatos::extraerDatosOnline(recAntes);
+        const double pvpAntes =
+            (conf->getUsarPreciosLocales() && !recAntes.value("pvp_local").isNull())
+                ? recAntes.value("pvp_local").toDouble()
+                : recAntes.value("pvp").toDouble();
+        payloadWebAntes = WooCommerceClient::construirPayloadProducto(
+            cod, recAntes.value("descripcion").toString().trimmed(),
+            recAntes.value("notas").toString(), pvpAntes,
+            recAntes.value("iva").toInt(), 0, recAntes.value("familia").toInt(),
+            recAntes.value("fam_wc_cat_id").toInt(),
+            recAntes.value("fab_nombre").toString().trimmed(), onlineAntes,
+            onlineAntes.disponibleOnline, QString());
+      }
+    }
+
+    QString pvpLocalTxt = ui->lineEditPvp->text().trimmed();
+    pvpLocalTxt.replace(',', '.');
+    const double pvpEfectivoDespues =
+        conf->getUsarPreciosLocales() ? pvpLocalTxt.toDouble()
+                                      : datos.at(2).toDouble();
+
     bool ok = false;
     if (conf->getUsarPreciosLocales()) {
       // 1. Guardar PVP localmente (No sincronizado)
-      QSqlQuery qLocal(QSqlDatabase::database(conf->getConexionLocal()));
+      QSqlQuery qLocal(dbLoc);
       qLocal.prepare(
           "INSERT INTO precios_tienda (cod_articulo, pvp, precio_venta) "
           "VALUES (?,?,?) ON DUPLICATE KEY UPDATE pvp=?, precio_venta=?");
       qLocal.bindValue(0, cod);
-      qLocal.bindValue(1, ui->lineEditPvp->text().toDouble());
-      qLocal.bindValue(2, ui->lineEditPvp->text().toDouble());
-      qLocal.bindValue(3, ui->lineEditPvp->text().toDouble());
-      qLocal.bindValue(4, ui->lineEditPvp->text().toDouble());
+      qLocal.bindValue(1, pvpLocalTxt.toDouble());
+      qLocal.bindValue(2, pvpLocalTxt.toDouble());
+      qLocal.bindValue(3, pvpLocalTxt.toDouble());
+      qLocal.bindValue(4, pvpLocalTxt.toDouble());
       qLocal.exec();
 
       // 2. Guardar el resto de campos globalmente (Sincronizado)
       // Para no alterar el PVP global de otras tiendas, mantenemos el PVP
       // original de 'articulos'
-      QSqlQuery queryOri(QSqlDatabase::database(conf->getConexionLocal()));
+      QSqlQuery queryOri(dbLoc);
       queryOri.prepare("SELECT pvp FROM articulos WHERE cod = ?");
       queryOri.bindValue(0, cod);
       if (queryOri.exec() && queryOri.next()) {
         datos.replace(2, queryOri.value(0).toString());
       }
-      ok = base.modificarArticulo(
-          QSqlDatabase::database(conf->getConexionLocal()), datos, cod,
-          &datosOnline);
+      ok = base.modificarArticulo(dbLoc, datos, cod, &datosOnline);
     } else {
       // Guardar todo de forma global
-      ok = base.modificarArticulo(
-          QSqlDatabase::database(conf->getConexionLocal()), datos, cod,
-          &datosOnline);
+      ok = base.modificarArticulo(dbLoc, datos, cod, &datosOnline);
 
       // Limpiar excepción local si existiera
-      QSqlQuery qDel(QSqlDatabase::database(conf->getConexionLocal()));
+      QSqlQuery qDel(dbLoc);
       qDel.prepare("DELETE FROM precios_tienda WHERE cod_articulo = ?");
       qDel.bindValue(0, cod);
       qDel.exec();
@@ -1510,12 +1491,73 @@ void Articulos::on_pushButtonModificar_clicked() {
       mapper->setCurrentIndex(idx);
       refrescarBotones(mapper->currentIndex());
     }
-    // Tras guardar y refrescar la ficha: subir de inmediato a la nube y sincronizar WooCommerce en segundo plano
+    // Tras guardar y refrescar la ficha: subir a la nube y solo llamar a WooCommerce si hubo cambios web reales
     if (ok) {
       if (auto *sm = SyncManager::instance()) {
         sm->sincronizar();
       }
-      sincronizarArticuloConWooCommerce(cod, datosOnline, true);
+
+      int famDespues = datos.at(11).toInt();
+      int wcCatDespues = 0;
+      if (famDespues > 0) {
+        QSqlQuery qFam(dbLoc);
+        qFam.prepare("SELECT wc_category_id FROM familias WHERE id = ? LIMIT 1");
+        qFam.addBindValue(famDespues);
+        if (qFam.exec() && qFam.first()) {
+          wcCatDespues = qFam.value(0).toInt();
+        }
+      }
+
+      const int fabIdDespues = datos.at(13).toInt();
+      QString fabDespues;
+      if (fabIdDespues > 0) {
+        QSqlQuery qFab(dbLoc);
+        qFab.prepare("SELECT nombre FROM fabricantes WHERE id = ? LIMIT 1");
+        qFab.addBindValue(fabIdDespues);
+        if (qFab.exec() && qFab.first()) {
+          fabDespues = qFab.value(0).toString().trimmed();
+        }
+      }
+
+      const QJsonObject payloadWebDespues =
+          WooCommerceClient::construirPayloadProducto(
+              cod, datos.at(1).trimmed(), datos.at(15), pvpEfectivoDespues,
+              datos.at(3).toInt(), 0, famDespues, wcCatDespues, fabDespues,
+              datosOnline, datosOnline.disponibleOnline, QString());
+
+      bool cambioFoto = false;
+      const QString fotoDespues = datos.at(14).trimmed();
+      if (fotoDespues.isEmpty()) {
+        cambioFoto = (onlineAntes.wcMediaId > 0);
+      } else {
+        const QString rutaDespues = base.resolverRutaImagen(fotoDespues);
+        const QString hashDespues =
+            (!rutaDespues.isEmpty() && QFile::exists(rutaDespues))
+                ? baseDatos::calcularSha256Archivo(rutaDespues)
+                : QString();
+        cambioFoto = (!hashDespues.isEmpty() &&
+                      (onlineAntes.wcMediaId <= 0 ||
+                       hashDespues != onlineAntes.wcMediaHash));
+      }
+
+      const bool cambioPayloadWeb =
+          (!habiaAntes || payloadWebAntes != payloadWebDespues);
+      const bool faltaEnlazarOnline =
+          (datosOnline.disponibleOnline && onlineAntes.wcProductId <= 0);
+      const bool huboCambiosWeb =
+          cambioPayloadWeb || faltaEnlazarOnline || cambioFoto;
+
+      if (huboCambiosWeb) {
+        sincronizarArticuloConWooCommerce(cod, datosOnline, true);
+      } else {
+        qDebug() << "Omitida sincronización WooCommerce para" << cod
+                 << ": sin modificaciones en campos web ni en la imagen.";
+        if (onlineAntes.wcProductId > 0 && ui->labelEstadoWcArticulo) {
+          ui->labelEstadoWcArticulo->setText(
+              tr("Enlazado en WooCommerce (ID #%1 · Sin cambios web)")
+                  .arg(onlineAntes.wcProductId));
+        }
+      }
     }
   }
 }
@@ -1552,29 +1594,7 @@ void Articulos::on_pushButtonBorrar_clicked() {
       QMessageBox::critical(this, "Error", "No se pudo eliminar el artículo.");
     }
     recargarTabla();
-    // Conexiones de la pestaña Tienda Online (WooCommerce)
-  connect(ui->doubleSpinBoxPrecioOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->doubleSpinBoxDescuentoOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
-          [this](const QString &) { actualizarPrecioFinalOnline(); });
-  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
-          [this](bool activo) {
-            ui->dateEditInicioOferta->setEnabled(activo);
-            ui->dateEditFinOferta->setEnabled(activo);
-            if (activo &&
-                ui->dateEditFinOferta->date() <
-                    ui->dateEditInicioOferta->date()) {
-              QDate hoy = QDate::currentDate();
-              ui->dateEditInicioOferta->setDate(hoy);
-              ui->dateEditFinOferta->setDate(hoy.addDays(7));
-            }
-          });
-
-  if (mapper) {
+    if (mapper) {
       mapper->setCurrentIndex(qMax(0, i - 1));
       refrescarBotones(mapper->currentIndex());
     }
@@ -1678,31 +1698,26 @@ void Articulos::on_pushButtonPonerFoto_clicked() {
                              conf->getConexionLocal());
   recargarTabla();
 
-  // Conexiones de la pestaña Tienda Online (WooCommerce)
-  connect(ui->doubleSpinBoxPrecioOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->doubleSpinBoxDescuentoOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
-          [this](const QString &) { actualizarPrecioFinalOnline(); });
-  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
-          [this](bool activo) {
-            ui->dateEditInicioOferta->setEnabled(activo);
-            ui->dateEditFinOferta->setEnabled(activo);
-            if (activo &&
-                ui->dateEditFinOferta->date() <
-                    ui->dateEditInicioOferta->date()) {
-              QDate hoy = QDate::currentDate();
-              ui->dateEditInicioOferta->setDate(hoy);
-              ui->dateEditFinOferta->setDate(hoy.addDays(7));
-            }
-          });
-
   if (mapper) {
     mapper->setCurrentIndex(curr);
     refrescarBotones(mapper->currentIndex());
+  }
+  if (!cod.isEmpty()) {
+    if (auto *sm = SyncManager::instance()) {
+      sm->sincronizar();
+    }
+    const DatosOnlineArticulo onlineAct = recogerDatosOnlineFormulario();
+    const QString hashNuevo = baseDatos::calcularSha256Archivo(
+        base.resolverRutaImagen(relativeFichero));
+    // Solo llamar a WooCommerce si la imagen realmente cambió (SHA-256 distinto) o aún no está enlazada
+    if (!hashNuevo.isEmpty() &&
+        (onlineAct.wcProductId <= 0 || onlineAct.wcMediaId <= 0 ||
+         hashNuevo != onlineAct.wcMediaHash)) {
+      sincronizarArticuloConWooCommerce(cod, onlineAct, true);
+    } else {
+      qDebug() << "Omitida subida de foto WooCommerce para" << cod
+               << ": el contenido de la imagen no ha cambiado.";
+    }
   }
 }
 
@@ -1736,31 +1751,25 @@ void Articulos::on_pushButtonBuscarFotoInternet_clicked() {
                                  conf->getConexionLocal());
       ui->lineEditFoto->setText(relativeFile);
       recargarTabla();
-      // Conexiones de la pestaña Tienda Online (WooCommerce)
-  connect(ui->doubleSpinBoxPrecioOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->doubleSpinBoxDescuentoOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
-          [this](const QString &) { actualizarPrecioFinalOnline(); });
-  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
-          [this](bool activo) {
-            ui->dateEditInicioOferta->setEnabled(activo);
-            ui->dateEditFinOferta->setEnabled(activo);
-            if (activo &&
-                ui->dateEditFinOferta->date() <
-                    ui->dateEditInicioOferta->date()) {
-              QDate hoy = QDate::currentDate();
-              ui->dateEditInicioOferta->setDate(hoy);
-              ui->dateEditFinOferta->setDate(hoy.addDays(7));
-            }
-          });
-
-  if (mapper) {
+      if (mapper) {
         mapper->setCurrentIndex(curr);
         refrescarBotones(mapper->currentIndex());
+      }
+      if (!cod.trimmed().isEmpty()) {
+        if (auto *sm = SyncManager::instance()) {
+          sm->sincronizar();
+        }
+        const DatosOnlineArticulo onlineAct = recogerDatosOnlineFormulario();
+        const QString hashNuevo = baseDatos::calcularSha256Archivo(
+            base.resolverRutaImagen(relativeFile));
+        if (!hashNuevo.isEmpty() &&
+            (onlineAct.wcProductId <= 0 || onlineAct.wcMediaId <= 0 ||
+             hashNuevo != onlineAct.wcMediaHash)) {
+          sincronizarArticuloConWooCommerce(cod.trimmed(), onlineAct, true);
+        } else {
+          qDebug() << "Omitida subida de foto web para" << cod.trimmed()
+                   << ": el contenido de la imagen no ha cambiado.";
+        }
       }
     }
   }
@@ -1775,31 +1784,21 @@ void Articulos::on_pushButtonBorrarFoto_clicked() {
   limpiarFotoObsoletaEnDisco(base.devolverDirectorio("imagenes"), fotoAnterior,
                              "", conf->getConexionLocal());
   recargarTabla();
-  // Conexiones de la pestaña Tienda Online (WooCommerce)
-  connect(ui->doubleSpinBoxPrecioOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->doubleSpinBoxDescuentoOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
-          [this](const QString &) { actualizarPrecioFinalOnline(); });
-  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
-          [this](bool activo) {
-            ui->dateEditInicioOferta->setEnabled(activo);
-            ui->dateEditFinOferta->setEnabled(activo);
-            if (activo &&
-                ui->dateEditFinOferta->date() <
-                    ui->dateEditInicioOferta->date()) {
-              QDate hoy = QDate::currentDate();
-              ui->dateEditInicioOferta->setDate(hoy);
-              ui->dateEditFinOferta->setDate(hoy.addDays(7));
-            }
-          });
-
   if (mapper) {
     mapper->setCurrentIndex(curr);
     refrescarBotones(mapper->currentIndex());
+  }
+  if (!cod.isEmpty()) {
+    if (auto *sm = SyncManager::instance()) {
+      sm->sincronizar();
+    }
+    const DatosOnlineArticulo onlineAct = recogerDatosOnlineFormulario();
+    if (!fotoAnterior.trimmed().isEmpty() || onlineAct.wcMediaId > 0) {
+      sincronizarArticuloConWooCommerce(cod, onlineAct, true);
+    } else {
+      qDebug() << "Omitido borrado de foto WooCommerce para" << cod
+               << ": ya no tenía foto local ni enlazada.";
+    }
   }
 }
 
@@ -1904,29 +1903,7 @@ void Articulos::on_pushButtonFotosLote_clicked() {
   dlg.exec();
   recargarTabla();
   if (curr >= 0 && modeloTabla && curr < modeloTabla->rowCount()) {
-    // Conexiones de la pestaña Tienda Online (WooCommerce)
-  connect(ui->doubleSpinBoxPrecioOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->doubleSpinBoxDescuentoOnline,
-          QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double) { actualizarPrecioFinalOnline(); });
-  connect(ui->lineEditPvp, &QLineEdit::textChanged, this,
-          [this](const QString &) { actualizarPrecioFinalOnline(); });
-  connect(ui->checkBoxProgramarOferta, &QCheckBox::toggled, this,
-          [this](bool activo) {
-            ui->dateEditInicioOferta->setEnabled(activo);
-            ui->dateEditFinOferta->setEnabled(activo);
-            if (activo &&
-                ui->dateEditFinOferta->date() <
-                    ui->dateEditInicioOferta->date()) {
-              QDate hoy = QDate::currentDate();
-              ui->dateEditInicioOferta->setDate(hoy);
-              ui->dateEditFinOferta->setDate(hoy.addDays(7));
-            }
-          });
-
-  if (mapper) {
+    if (mapper) {
       mapper->setCurrentIndex(curr);
       refrescarBotones(mapper->currentIndex());
     }
@@ -2651,12 +2628,6 @@ void Articulos::sincronizarArticuloConWooCommerce(
       return;
     if (cfg.soloPuestoPrincipal && conf && !conf->esPuestoPrincipal())
       return;
-    // Solo enviar en automático si está disponible online, o si ya existía en WooCommerce y debe pasar a borrador
-    const bool debePasarABorrador =
-        (!online.disponibleOnline && cfg.ocultarSiNoDisponible &&
-         online.wcProductId > 0);
-    if (!online.disponibleOnline && !debePasarABorrador)
-      return;
   }
 
   if (!m_wcClient) {
@@ -2685,12 +2656,16 @@ void Articulos::sincronizarArticuloConWooCommerce(
   int wcCategoryId = 0;
   QString fabricanteNombre;
   QString updatedAtStr;
+  QString fotoBd;
   int wcIdActual = online.wcProductId;
+  int wcMediaIdActual = online.wcMediaId;
+  QString wcMediaHashActual = online.wcMediaHash.trimmed();
 
   QSqlQuery qArt(dbLoc);
   qArt.prepare(
       "SELECT a.descripcion, a.notas, a.pvp, a.iva, a.familia, f.wc_category_id, "
-      "fab.nombre, a.updated_at, a.wc_product_id "
+      "fab.nombre, a.updated_at, a.foto, a.wc_product_id, a.wc_media_id, "
+      "a.wc_media_hash "
       "FROM articulos a "
       "LEFT JOIN familias f ON a.familia = f.id "
       "LEFT JOIN fabricantes fab ON a.fabricante = fab.id "
@@ -2709,9 +2684,35 @@ void Articulos::sincronizarArticuloConWooCommerce(
     const QDateTime dt = qArt.value(7).toDateTime();
     if (dt.isValid())
       updatedAtStr = dt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    if (wcIdActual <= 0 && !qArt.value(8).isNull())
-      wcIdActual = qArt.value(8).toInt();
+    fotoBd = qArt.value(8).toString().trimmed();
+    if (wcIdActual <= 0 && !qArt.value(9).isNull())
+      wcIdActual = qArt.value(9).toInt();
+    if (wcMediaIdActual <= 0 && !qArt.value(10).isNull())
+      wcMediaIdActual = qArt.value(10).toInt();
+    if (wcMediaHashActual.isEmpty() && !qArt.value(11).isNull())
+      wcMediaHashActual = qArt.value(11).toString().trimmed();
   }
+
+  // En modo automático: permitir si está disponible online, si debe pasar a borrador
+  // o si se ha borrado explícitamente la foto de un artículo ya enlazado en WooCommerce.
+  if (silencioso) {
+    const bool debePasarABorrador =
+        (!online.disponibleOnline && cfg.ocultarSiNoDisponible &&
+         wcIdActual > 0);
+    const bool debeBorrarFotoWeb =
+        (wcIdActual > 0 && fotoBd.isEmpty() && wcMediaIdActual > 0);
+    if (!online.disponibleOnline && !debePasarABorrador && !debeBorrarFotoWeb)
+      return;
+  }
+
+  // Resolver la imagen local y calcular su huella SHA-256 (detecta cambios aunque conserve el nombre)
+  const QString rutaFotoLocal =
+      fotoBd.isEmpty() ? QString() : base.resolverRutaImagen(fotoBd);
+  const QString hashLocal =
+      (!rutaFotoLocal.isEmpty() && QFile::exists(rutaFotoLocal))
+          ? baseDatos::calcularSha256Archivo(rutaFotoLocal)
+          : QString();
+  const bool fotoBdSinArchivoLocal = (!fotoBd.isEmpty() && hashLocal.isEmpty());
 
   if (cfg.origenStock == QLatin1String("nube_total")) {
     QSqlDatabase dbNube = base.obtenerConexionNube();
@@ -2734,24 +2735,37 @@ void Articulos::sincronizarArticuloConWooCommerce(
             ? tr("actualizar el producto WC #%1").arg(wcIdActual)
             : tr("buscar por SKU '%1' o crear el producto en WooCommerce").arg(cod);
 
+    QString infoImagen;
+    if (fotoBd.isEmpty()) {
+      infoImagen = (wcIdActual > 0 && wcMediaIdActual > 0)
+                       ? tr("Sin foto en TPV → se quitará la imagen en la web.")
+                       : tr("Sin foto en TPV.");
+    } else if (fotoBdSinArchivoLocal) {
+      infoImagen = tr("La foto '%1' no está en este equipo → se conservará la imagen de la web.").arg(fotoBd);
+    } else if (wcMediaIdActual > 0 && wcMediaHashActual == hashLocal) {
+      infoImagen = tr("Foto sin cambios (ID medio #%1).").arg(wcMediaIdActual);
+    } else if (!cfg.tieneCredencialesWpMedia()) {
+      infoImagen = tr("Faltan credenciales de Medios WordPress → se conservará la imagen actual de la web.");
+    } else {
+      infoImagen = tr("Foto nueva o modificada → se subirá a WordPress y se enlazará al producto.");
+    }
+
     if (QMessageBox::question(
             this, tr("Publicar en WooCommerce"),
             tr("Se va a %1:\n\n"
                "• Estado: %2\n"
-               "• Stock web: %3 uds. (%4)\n\n"
+               "• Stock web: %3 uds. (%4)\n"
+               "• Imagen: %5\n\n"
                "Recuerda guardar la ficha si has hecho cambios locales antes de publicar.\n"
-               "No se modificarán las imágenes ni marcas existentes en la web.\n¿Continuar?")
+               "No se modificarán las marcas existentes en la web.\n¿Continuar?")
                 .arg(accionTxt, publicar ? tr("Publicado") : tr("Borrador"))
                 .arg(stockWeb)
-                .arg(cfg.origenStock == QLatin1String("nube_total") ? tr("Nube") : tr("Local")),
+                .arg(cfg.origenStock == QLatin1String("nube_total") ? tr("Nube") : tr("Local"),
+                     infoImagen),
             QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
       return;
     }
   }
-
-  const QJsonObject payload = WooCommerceClient::construirPayloadProducto(
-      cod, descTpv, notas, pvp, iva, stockWeb, familiaId, wcCategoryId,
-      fabricanteNombre, online, publicar, updatedAtStr);
 
   if (!silencioso) {
     ui->pushButtonPublicarWooCommerce->setEnabled(false);
@@ -2761,78 +2775,271 @@ void Articulos::sincronizarArticuloConWooCommerce(
   }
 
   QPointer<Articulos> self(this);
-  auto enviarFinal = [self, cod, silencioso, publicar](int wcIdExistente,
-                                                       const QJsonObject &body) {
-    if (!self)
-      return;
-    auto alTerminar = [self, cod, wcIdExistente, silencioso,
-                       publicar](const WooCommerceRespuesta &resp) {
-      if (!self)
-        return;
-      if (!silencioso) {
-        self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
-      }
-      if (!resp.ok) {
-        qWarning() << "Error sincronizando artículo" << cod << "con WooCommerce:" << resp.error;
-        if (self->ui->labelEstadoWcArticulo) {
-          self->ui->labelEstadoWcArticulo->setText(
-              tr("⚠️ Error WooCommerce: %1").arg(resp.error));
-        }
-        if (!silencioso) {
-          QMessageBox::warning(self, tr("Error WooCommerce"), resp.error);
-        }
-        return;
-      }
-      const int idFinal = resp.json.object().value("id").toInt();
-      if (idFinal > 0) {
-        const bool cambioId = (self->m_wcProductIdActual != idFinal);
-        self->m_wcProductIdActual = idFinal;
-        QSqlDatabase dbSave = QSqlDatabase::database(conf->getConexionLocal());
-        QSqlQuery qUpd(dbSave);
-        qUpd.prepare("UPDATE articulos SET wc_product_id = ? WHERE cod = ?");
-        qUpd.addBindValue(idFinal);
-        qUpd.addBindValue(cod);
-        qUpd.exec();
-        // Propagar el nuevo wc_product_id a nubeCervantes si se acaba de enlazar
-        if (cambioId) {
-          if (auto *sm = SyncManager::instance()) {
-            sm->sincronizar();
-          }
-        }
-        if (self->ui->labelEstadoWcArticulo) {
-          self->ui->labelEstadoWcArticulo->setText(
-              publicar
-                  ? tr("✅ Sincronizado en WooCommerce (ID #%1)").arg(idFinal)
-                  : tr("✅ En borrador en WooCommerce (ID #%1)").arg(idFinal));
-        }
-      }
-      if (!silencioso) {
-        QMessageBox::information(
-            self, tr("WooCommerce"),
-            wcIdExistente > 0
-                ? tr("Producto actualizado correctamente en WooCommerce (ID #%1).").arg(idFinal)
-                : tr("Producto creado correctamente en WooCommerce (ID #%1).").arg(idFinal));
-      }
-    };
+  auto construirBody = [cod, descTpv, notas, pvp, iva, stockWeb, familiaId,
+                        wcCategoryId, fabricanteNombre, online, publicar,
+                        updatedAtStr](AccionImagenWoo accionImg, int mediaId) {
+    return WooCommerceClient::construirPayloadProducto(
+        cod, descTpv, notas, pvp, iva, stockWeb, familiaId, wcCategoryId,
+        fabricanteNombre, online, publicar, updatedAtStr, accionImg, mediaId);
+  };
 
-    if (wcIdExistente > 0) {
-      self->m_wcClient->actualizarProducto(wcIdExistente, body, alTerminar);
-    } else {
-      self->m_wcClient->crearProducto(body, alTerminar);
-    }
+  auto finalizarProducto =
+      [self, cod, silencioso, publicar, cfg, construirBody](
+          int wcIdExistente, AccionImagenWoo accionImg, int mediaIdEnviar,
+          bool actualizarMediaBd, int mediaIdGuardar,
+          const QString &hashGuardar, int mediaIdEliminarSiOk,
+          const QString &avisoExtra) {
+        if (!self)
+          return;
+        const QJsonObject body = construirBody(accionImg, mediaIdEnviar);
+        auto alTerminar = [self, cod, wcIdExistente, silencioso, publicar, cfg,
+                           actualizarMediaBd, mediaIdGuardar, hashGuardar,
+                           mediaIdEliminarSiOk,
+                           avisoExtra](const WooCommerceRespuesta &resp) {
+          if (!self)
+            return;
+          if (!silencioso) {
+            self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
+          }
+          if (!resp.ok) {
+            qWarning() << "Error sincronizando artículo" << cod
+                       << "con WooCommerce:" << resp.error;
+            if (self->ui->labelEstadoWcArticulo) {
+              self->ui->labelEstadoWcArticulo->setText(
+                  tr("⚠️ Error WooCommerce: %1").arg(resp.error));
+            }
+            if (!silencioso) {
+              QMessageBox::warning(self, tr("Error WooCommerce"), resp.error);
+            }
+            return;
+          }
+
+          const int idFinal = resp.json.object().value("id").toInt();
+          if (idFinal > 0) {
+            const bool cambioId = (self->m_wcProductIdActual != idFinal);
+            self->m_wcProductIdActual = idFinal;
+            if (actualizarMediaBd) {
+              self->m_wcMediaIdActual = (mediaIdGuardar > 0) ? mediaIdGuardar : 0;
+              self->m_wcMediaHashActual = hashGuardar.trimmed();
+            }
+
+            QSqlDatabase dbSave = QSqlDatabase::database(conf->getConexionLocal());
+            baseDatos::actualizarEstadoMediaWoo(
+                dbSave, cod, idFinal, actualizarMediaBd, mediaIdGuardar,
+                hashGuardar);
+
+            // Propagar a nubeCervantes si cambió el ID de producto o la imagen enlazada
+            if (cambioId || actualizarMediaBd) {
+              if (auto *sm = SyncManager::instance()) {
+                sm->sincronizar();
+              }
+            }
+
+            // Limpiar el medio anterior/borrado en WordPress solo tras confirmar éxito en WooCommerce
+            if (mediaIdEliminarSiOk > 0 && cfg.tieneCredencialesWpMedia() &&
+                self->m_wcClient) {
+              self->m_wcClient->eliminarImagenWp(
+                  mediaIdEliminarSiOk, [cod](const WooCommerceRespuesta &delResp) {
+                    if (!delResp.ok) {
+                      qWarning() << "No se pudo borrar el medio antiguo WP para"
+                                 << cod << ":" << delResp.error;
+                    }
+                  });
+            }
+
+            if (self->ui->labelEstadoWcArticulo) {
+              QString txt =
+                  publicar
+                      ? tr("✅ Sincronizado en WooCommerce (ID #%1)").arg(idFinal)
+                      : tr("✅ En borrador en WooCommerce (ID #%1)").arg(idFinal);
+              if (self->m_wcMediaIdActual > 0) {
+                txt += tr(" · Foto #%1").arg(self->m_wcMediaIdActual);
+              }
+              if (!avisoExtra.isEmpty()) {
+                txt += QStringLiteral(" · ") + avisoExtra;
+              }
+              self->ui->labelEstadoWcArticulo->setText(txt);
+            }
+          }
+
+          if (!silencioso) {
+            QString msg =
+                wcIdExistente > 0
+                    ? tr("Producto actualizado correctamente en WooCommerce (ID #%1).").arg(idFinal)
+                    : tr("Producto creado correctamente en WooCommerce (ID #%1).").arg(idFinal);
+            if (!avisoExtra.isEmpty()) {
+              msg += QStringLiteral("\n\n") + avisoExtra;
+            }
+            QMessageBox::information(self, tr("WooCommerce"), msg);
+          }
+        };
+
+        if (wcIdExistente > 0) {
+          self->m_wcClient->actualizarProducto(wcIdExistente, body, alTerminar);
+        } else {
+          self->m_wcClient->crearProducto(body, alTerminar);
+        }
+      };
+
+  auto resolverImagenYEnviar =
+      [self, cod, cfg, fotoBd, rutaFotoLocal, hashLocal, fotoBdSinArchivoLocal,
+       wcMediaIdActual, wcMediaHashActual, silencioso,
+       finalizarProducto](int wcIdExistente, int webImageId) {
+        if (!self)
+          return;
+
+        // Regla de seguridad: si la BD indica una foto que no existe en este equipo, no tocar la web
+        if (fotoBdSinArchivoLocal) {
+          const QString aviso = tr("Archivo de foto '%1' no encontrado localmente; imagen web conservada.")
+                                    .arg(fotoBd);
+          qWarning() << aviso << "(cod:" << cod << ")";
+          finalizarProducto(wcIdExistente, AccionImagenWoo::NoTocar, 0, false,
+                            0, QString(), 0, aviso);
+          return;
+        }
+
+        // Caso 4: Foto borrada en el TPV → quitar del producto y borrar el medio en WordPress
+        if (fotoBd.isEmpty()) {
+          if (wcIdExistente > 0 && (wcMediaIdActual > 0 || webImageId > 0)) {
+            const int mediaBorrar =
+                (wcMediaIdActual > 0) ? wcMediaIdActual : webImageId;
+            QString aviso;
+            if (!cfg.tieneCredencialesWpMedia()) {
+              aviso = tr("Foto quitada del producto (sin credenciales WP para borrar el archivo de la biblioteca).");
+            }
+            finalizarProducto(wcIdExistente, AccionImagenWoo::BorrarImagen, 0,
+                              true, 0, QString(), mediaBorrar, aviso);
+          } else {
+            const bool limpiarSucio =
+                (wcMediaIdActual > 0 || !wcMediaHashActual.isEmpty());
+            finalizarProducto(wcIdExistente, AccionImagenWoo::NoTocar, 0,
+                              limpiarSucio, 0, QString(), 0, QString());
+          }
+          return;
+        }
+
+        // Caso 1: Adopción inicial (los 22 artículos ya publicados con foto en la web)
+        if (wcMediaIdActual <= 0 && wcMediaHashActual.isEmpty() &&
+            wcIdExistente > 0 && webImageId > 0) {
+          finalizarProducto(wcIdExistente, AccionImagenWoo::NoTocar, 0, true,
+                            webImageId, hashLocal, 0,
+                            tr("Foto web existente adoptada"));
+          return;
+        }
+
+        // Caso 2: Foto sin cambios (mismo SHA-256)
+        if (wcMediaIdActual > 0 && wcMediaHashActual == hashLocal) {
+          if (wcIdExistente <= 0 || webImageId == 0) {
+            finalizarProducto(wcIdExistente, AccionImagenWoo::AsignarMediaId,
+                              wcMediaIdActual, false, 0, QString(), 0,
+                              QString());
+          } else {
+            finalizarProducto(wcIdExistente, AccionImagenWoo::NoTocar, 0, false,
+                              0, QString(), 0, QString());
+          }
+          return;
+        }
+
+        // Caso 3: Foto nueva o modificada (SHA-256 distinto aunque conserve el nombre)
+        if (!cfg.tieneCredencialesWpMedia()) {
+          finalizarProducto(
+              wcIdExistente, AccionImagenWoo::NoTocar, 0, false, 0, QString(),
+              0, tr("Sin credenciales de Medios WordPress; foto no subida."));
+          return;
+        }
+
+        if (self->ui->labelEstadoWcArticulo) {
+          self->ui->labelEstadoWcArticulo->setText(
+              tr("⏳ Subiendo imagen a WordPress..."));
+        }
+        const QString ext = QFileInfo(rutaFotoLocal).suffix().toLower();
+        const QString nombreDestino =
+            ext.isEmpty() ? (cod + QStringLiteral(".jpg"))
+                          : (cod + QLatin1Char('.') + ext);
+        const int oldMediaId =
+            (wcMediaIdActual > 0) ? wcMediaIdActual : webImageId;
+
+        self->m_wcClient->subirImagenWp(
+            rutaFotoLocal, nombreDestino,
+            [self, cod, wcIdExistente, hashLocal, oldMediaId, silencioso,
+             finalizarProducto](const WooCommerceRespuesta &upResp) {
+              if (!self)
+                return;
+              if (!upResp.ok) {
+                const QString aviso =
+                    tr("Error subiendo foto: %1").arg(upResp.error);
+                qWarning() << "Error subiendo imagen de" << cod
+                           << "a WordPress:" << upResp.error;
+                finalizarProducto(wcIdExistente, AccionImagenWoo::NoTocar, 0,
+                                  false, 0, QString(), 0, aviso);
+                return;
+              }
+              const int nuevoMediaId = upResp.json.object().value("id").toInt();
+              if (nuevoMediaId <= 0) {
+                finalizarProducto(
+                    wcIdExistente, AccionImagenWoo::NoTocar, 0, false, 0,
+                    QString(), 0,
+                    tr("WordPress no devolvió un ID válido para la imagen."));
+                return;
+              }
+              const int eliminarLuego =
+                  (oldMediaId > 0 && oldMediaId != nuevoMediaId) ? oldMediaId
+                                                                 : 0;
+              finalizarProducto(wcIdExistente, AccionImagenWoo::AsignarMediaId,
+                                nuevoMediaId, true, nuevoMediaId, hashLocal,
+                                eliminarLuego, QString());
+            });
+      };
+
+  auto extraerWebImageId = [](const QJsonObject &prodObj) -> int {
+    const QJsonArray imgs = prodObj.value(QStringLiteral("images")).toArray();
+    if (imgs.isEmpty())
+      return 0;
+    return imgs.first().toObject().value(QStringLiteral("id")).toInt();
   };
 
   if (wcIdActual > 0) {
-    enviarFinal(wcIdActual, payload);
+    const bool necesitaConsultarWeb =
+        (!hashLocal.isEmpty() && wcMediaIdActual <= 0 &&
+         wcMediaHashActual.isEmpty()) ||
+        (fotoBd.isEmpty() && wcMediaIdActual <= 0);
+    if (necesitaConsultarWeb) {
+      m_wcClient->obtenerProducto(
+          wcIdActual,
+          [self, cod, wcIdActual, resolverImagenYEnviar, extraerWebImageId,
+           silencioso](const WooCommerceRespuesta &resp) {
+            if (!self)
+              return;
+            if (!resp.ok) {
+              qWarning() << "Error consultando producto WC #" << wcIdActual
+                         << "para" << cod << ":" << resp.error;
+              if (!silencioso) {
+                self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
+                QMessageBox::warning(self, tr("Error WooCommerce"), resp.error);
+              }
+              if (self->ui->labelEstadoWcArticulo) {
+                self->ui->labelEstadoWcArticulo->setText(
+                    tr("⚠️ Error WooCommerce: %1").arg(resp.error));
+              }
+              return;
+            }
+            const int webImgId = extraerWebImageId(resp.json.object());
+            resolverImagenYEnviar(wcIdActual, webImgId);
+          });
+    } else {
+      resolverImagenYEnviar(wcIdActual, 0);
+    }
   } else {
     // Evitar duplicados: comprobar antes por SKU si ya existe en la web
     m_wcClient->listarProductos(
         1, 1, QString(), cod,
-        [self, cod, payload, enviarFinal, silencioso](const WooCommerceRespuesta &resp) {
+        [self, cod, resolverImagenYEnviar, extraerWebImageId,
+         silencioso](const WooCommerceRespuesta &resp) {
           if (!self)
             return;
           if (!resp.ok) {
-            qWarning() << "Error buscando artículo por SKU" << cod << "en WooCommerce:" << resp.error;
+            qWarning() << "Error buscando artículo por SKU" << cod
+                       << "en WooCommerce:" << resp.error;
             if (!silencioso) {
               self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
             }
@@ -2846,11 +3053,14 @@ void Articulos::sincronizarArticuloConWooCommerce(
             return;
           }
           int wcEncontrado = 0;
+          int webImgId = 0;
           const QJsonArray arr = resp.json.array();
           if (!arr.isEmpty()) {
-            wcEncontrado = arr.first().toObject().value("id").toInt();
+            const QJsonObject pObj = arr.first().toObject();
+            wcEncontrado = pObj.value("id").toInt();
+            webImgId = extraerWebImageId(pObj);
           }
-          enviarFinal(wcEncontrado, payload);
+          resolverImagenYEnviar(wcEncontrado, webImgId);
         });
   }
 }

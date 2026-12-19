@@ -145,6 +145,7 @@ private:
     QList<QAction *> m_accionesFormatoDescOnline;
     int m_wcProductIdActual = 0;
     int m_wcMediaIdActual = 0;
+    QString m_wcMediaHashActual;
     WooCommerceClient *m_wcClient = nullptr;
     //Familias *F;
     void cargarDatosGrafico(DatosGrafico nuevosDatos);

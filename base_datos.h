@@ -35,6 +35,7 @@ struct DatosOnlineArticulo
     bool permitirSinStock = false;
     int wcProductId = 0;                // <= 0 indica NULL en BD
     int wcMediaId = 0;                  // <= 0 indica NULL en BD
+    QString wcMediaHash;                // SHA-256 hexadecimal (64 chars) de la última foto subida/enlazada en WooCommerce
 };
 
 /**
@@ -69,6 +70,12 @@ public:
     static QStringList verificarEsquemaCatalogoOnline(QSqlDatabase db);
     /// @brief Extrae de un QSqlRecord los campos de tienda online con valores por defecto seguros.
     static DatosOnlineArticulo extraerDatosOnline(const QSqlRecord &rec);
+    /// @brief Calcula el hash SHA-256 hexadecimal (64 caracteres) del contenido de un archivo local.
+    static QString calcularSha256Archivo(const QString &rutaArchivo);
+    /// @brief Actualiza los identificadores de producto/medio WooCommerce y su hash en la tabla `articulos`.
+    static bool actualizarEstadoMediaWoo(QSqlDatabase db, const QString &cod,
+                                         int wcProductId, bool actualizarMedia,
+                                         int wcMediaId, const QString &wcMediaHash);
     /// @brief Amplía de forma idempotente las columnas existentes y añade los campos de tienda online en `clientes`.
     static void asegurarColumnasOnlineClientes(QSqlDatabase db);
     /// @brief Comprueba si el esquema de `clientes` cumple la estructura ampliada para WooCommerce.

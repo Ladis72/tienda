@@ -2,10 +2,13 @@
 #include "ui_dialogwoocommerce.h"
 #include "configuracion.h"
 #include "dialogconfigwoocommerce.h"
+#include "syncmanager.h"
 
 #include <QColor>
 #include <QDate>
 #include <QDateTime>
+#include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QtMath>
 #include <QHeaderView>
@@ -457,6 +460,7 @@ void DialogWooCommerce::cargarArticulosLocales() {
 
   m_filasArticulos.clear();
   m_catalogoComparado = false;
+  baseDatos bdImagen;
 
   while (q.next()) {
     const QSqlRecord rec = q.record();
@@ -478,6 +482,13 @@ void DialogWooCommerce::cargarArticulosLocales() {
     loc.updatedAtStr = dtUpd.isValid()
                            ? dtUpd.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
                            : QString();
+    loc.fotoBd = rec.value("foto").toString().trimmed();
+    loc.rutaFotoLocal =
+        loc.fotoBd.isEmpty() ? QString() : bdImagen.resolverRutaImagen(loc.fotoBd);
+    loc.hashFotoLocal =
+        (!loc.rutaFotoLocal.isEmpty() && QFile::exists(loc.rutaFotoLocal))
+            ? baseDatos::calcularSha256Archivo(loc.rutaFotoLocal)
+            : QString();
     loc.online = baseDatos::extraerDatosOnline(rec);
 
     QStringList opciones;
@@ -668,12 +679,27 @@ void DialogWooCommerce::compararCatalogoConWeb() {
                 const QJsonValue stVal = p.value("stock_quantity");
                 w.tieneStock = !stVal.isNull() && !stVal.isUndefined();
                 w.stockQty = w.tieneStock ? stVal.toInt() : 0;
+                const QJsonArray imgs = p.value(QStringLiteral("images")).toArray();
+                w.wcImageId = imgs.isEmpty()
+                                  ? 0
+                                  : imgs.first().toObject().value(QStringLiteral("id")).toInt();
+                w.featured = p.value(QStringLiteral("featured")).toBool();
+                w.weightKg = p.value(QStringLiteral("weight")).toString().trimmed().toDouble();
+                const QJsonArray catsArr = p.value(QStringLiteral("categories")).toArray();
+                for (const QJsonValue &cv : catsArr) {
+                  const int cid = cv.toObject().value(QStringLiteral("id")).toInt();
+                  if (cid > 0)
+                    w.categoryIds.append(cid);
+                }
 
                 if (w.wcId > 0) webPorId.insert(w.wcId, w);
                 if (!w.sku.isEmpty()) webPorSku.insert(w.sku, w);
               }
 
               const WooCommerceConfig cfgActual = self->m_wcClient->configuracion();
+              QSqlDatabase dbLocAdopt = conf ? QSqlDatabase::database(conf->getConexionLocal())
+                                             : QSqlDatabase();
+              int nAdoptadas = 0;
               for (auto &fila : self->m_filasArticulos) {
                 // Auto-enlazar en memoria la categoría de WooCommerce por nombre si aún no estaba guardada
                 if (fila.local.wcCategoryId <= 0 && !fila.local.familiaNombre.isEmpty()) {
@@ -748,6 +774,49 @@ void DialogWooCommerce::compararCatalogoConWeb() {
                     fila.web.status != QLatin1String("publish"))
                   diffs << tr("Estado (%1→publish)").arg(fila.web.status);
 
+                const QString nombreLocal =
+                    fila.local.online.nombreOnline.trimmed().isEmpty()
+                        ? fila.local.descripcionTpv.trimmed()
+                        : fila.local.online.nombreOnline.trimmed();
+                if (nombreLocal != fila.web.name.trimmed())
+                  diffs << tr("Nombre");
+                if (fila.local.online.destacadoOnline != fila.web.featured)
+                  diffs << tr("Destacado");
+                if (fila.local.online.pesoGramos > 0 &&
+                    qFabs((fila.local.online.pesoGramos / 1000.0) -
+                          fila.web.weightKg) > 0.001)
+                  diffs << tr("Peso");
+                if (fila.local.wcCategoryId > 0 &&
+                    !fila.web.categoryIds.contains(fila.local.wcCategoryId))
+                  diffs << tr("Categoría");
+
+                // Adopción inicial automática de fotos ya existentes en WooCommerce:
+                // evita resubir los artículos actuales y permite detectar cualquier cambio futuro por SHA-256.
+                if (!fila.local.hashFotoLocal.isEmpty() &&
+                    fila.local.online.wcMediaId <= 0 &&
+                    fila.local.online.wcMediaHash.isEmpty() &&
+                    fila.web.wcImageId > 0) {
+                  if (baseDatos::actualizarEstadoMediaWoo(
+                          dbLocAdopt, fila.local.cod, fila.web.wcId, true,
+                          fila.web.wcImageId, fila.local.hashFotoLocal)) {
+                    fila.local.online.wcProductId = fila.web.wcId;
+                    fila.local.online.wcMediaId = fila.web.wcImageId;
+                    fila.local.online.wcMediaHash = fila.local.hashFotoLocal;
+                    ++nAdoptadas;
+                  }
+                }
+
+                // Detección de diferencias de imagen por contenido (SHA-256) o borrado local
+                if (!fila.local.hashFotoLocal.isEmpty()) {
+                  if (fila.web.wcImageId <= 0) {
+                    diffs << tr("Falta foto en web");
+                  } else if (fila.local.online.wcMediaHash != fila.local.hashFotoLocal) {
+                    diffs << tr("Foto modificada");
+                  }
+                } else if (fila.local.fotoBd.isEmpty() && fila.web.wcImageId > 0) {
+                  diffs << tr("Borrar foto en web");
+                }
+
                 if (diffs.isEmpty()) {
                   fila.estado = EstadoSyncArticulo::EnlazadoAlDia;
                   fila.detalle = tr("Al día en WooCommerce");
@@ -757,11 +826,22 @@ void DialogWooCommerce::compararCatalogoConWeb() {
                 }
               }
 
+              if (nAdoptadas > 0) {
+                if (auto *sm = SyncManager::instance()) {
+                  sm->sincronizar();
+                }
+              }
+
               self->m_catalogoComparado = true;
               self->pintarTablaArticulosSync();
-              self->ui->labelMensajeEstado->setText(
+              QString msgComp =
                   tr("Comparación de catálogo completada (%1 producto(s) en la web).")
-                      .arg(prodsJson.size()));
+                      .arg(prodsJson.size());
+              if (nAdoptadas > 0) {
+                msgComp += tr(" %1 foto(s) existente(s) enlazadas por huella SHA-256.")
+                               .arg(nAdoptadas);
+              }
+              self->ui->labelMensajeEstado->setText(msgComp);
             });
       });
 }
@@ -1009,14 +1089,25 @@ void DialogWooCommerce::on_pushButtonPublicarArticulos_clicked() {
     return;
   }
 
+  const WooCommerceConfig cfg = m_wcClient->configuracion();
+  const bool forzarImagenes = ui->checkBoxForzarImagenes->isChecked();
+  QString infoImgConfirm;
+  if (cfg.tieneCredencialesWpMedia()) {
+    infoImgConfirm = forzarImagenes
+                         ? tr("Imágenes: se FORZARÁ la resubida de todas las fotos locales de los artículos seleccionados.")
+                         : tr("Imágenes: se subirán las fotos nuevas o modificadas (por SHA-256) y se quitarán las borradas en el TPV.");
+  } else {
+    infoImgConfirm = tr("Imágenes: faltan credenciales de Medios WordPress; no se subirán fotos nuevas (solo se quitarán de productos si se borraron localmente).");
+  }
+
   if (QMessageBox::question(
           this, tr("Confirmar publicación en WooCommerce"),
           tr("Se enviarán a WooCommerce:\n"
              "• %1 producto(s) nuevo(s)\n"
-             "• %2 actualización(es) de precio/stock/estado\n"
+             "• %2 actualización(es) de precio/stock/estado/foto\n"
              "• %3 producto(s) a borrador\n\n"
-             "No se modificarán las imágenes ni las marcas ya subidas en la web.\n¿Deseas continuar?")
-              .arg(nCrear).arg(nAct).arg(nBorr),
+             "%4\nNo se modificarán las marcas ya subidas en la web.\n¿Deseas continuar?")
+              .arg(nCrear).arg(nAct).arg(nBorr).arg(infoImgConfirm),
           QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
     return;
   }
@@ -1024,6 +1115,8 @@ void DialogWooCommerce::on_pushButtonPublicarArticulos_clicked() {
   m_artCreados = 0;
   m_artActualizados = 0;
   m_artBorrador = 0;
+  m_artFotosSubidas = 0;
+  m_artFotosBorradas = 0;
   m_artErrores = 0;
   m_artMensajesError.clear();
   m_artPublicacionEnCurso = true;
@@ -1031,6 +1124,7 @@ void DialogWooCommerce::on_pushButtonPublicarArticulos_clicked() {
   ui->pushButtonCompararCatalogo->setEnabled(false);
   ui->pushButtonSyncCategorias->setEnabled(false);
   ui->pushButtonPublicarArticulos->setEnabled(false);
+  ui->checkBoxForzarImagenes->setEnabled(false);
 
   procesarSiguienteArticuloPublicar(0);
 }
@@ -1041,12 +1135,26 @@ void DialogWooCommerce::procesarSiguienteArticuloPublicar(int pos) {
     ui->pushButtonCompararCatalogo->setEnabled(true);
     ui->pushButtonSyncCategorias->setEnabled(true);
     ui->pushButtonPublicarArticulos->setEnabled(true);
+    ui->checkBoxForzarImagenes->setEnabled(true);
 
-    QString resumen = tr("Publicación finalizada.\nCreados: %1\nActualizados: %2\nA borrador: %3\nErrores: %4")
-                          .arg(m_artCreados)
-                          .arg(m_artActualizados)
-                          .arg(m_artBorrador)
-                          .arg(m_artErrores);
+    if (auto *sm = SyncManager::instance()) {
+      sm->sincronizar();
+    }
+
+    QString resumen =
+        tr("Publicación finalizada.\n"
+           "Creados: %1\n"
+           "Actualizados: %2\n"
+           "A borrador: %3\n"
+           "Fotos subidas/actualizadas: %4\n"
+           "Fotos borradas: %5\n"
+           "Errores: %6")
+            .arg(m_artCreados)
+            .arg(m_artActualizados)
+            .arg(m_artBorrador)
+            .arg(m_artFotosSubidas)
+            .arg(m_artFotosBorradas)
+            .arg(m_artErrores);
     if (!m_artMensajesError.isEmpty()) {
       resumen += tr("\n\nDetalles:\n") +
                  m_artMensajesError.mid(0, 10).join(QLatin1Char('\n'));
@@ -1062,11 +1170,8 @@ void DialogWooCommerce::procesarSiguienteArticuloPublicar(int pos) {
   const int stockWeb = qMax(0, loc.stockOrigen - loc.online.stockMinimoOnline);
   const bool publicar = (fila.estado != EstadoSyncArticulo::PasarABorrador) &&
                         loc.online.disponibleOnline;
-
-  const QJsonObject payload = WooCommerceClient::construirPayloadProducto(
-      loc.cod, loc.descripcionTpv, loc.notas, loc.pvp, loc.iva, stockWeb,
-      loc.familiaId, loc.wcCategoryId, loc.fabricanteNombre, loc.online,
-      publicar, loc.updatedAtStr);
+  const WooCommerceConfig cfg = m_wcClient->configuracion();
+  const bool forzarFoto = ui->checkBoxForzarImagenes->isChecked();
 
   ui->labelMensajeEstado->setText(
       tr("Enviando artículo %1/%2: %3...")
@@ -1075,41 +1180,169 @@ void DialogWooCommerce::procesarSiguienteArticuloPublicar(int pos) {
           .arg(loc.cod));
 
   QPointer<DialogWooCommerce> self(this);
-  auto alTerminar = [self, pos, fila](const WooCommerceRespuesta &resp) {
-    if (!self)
-      return;
-    if (!resp.ok) {
-      ++self->m_artErrores;
-      self->m_artMensajesError
-          << tr("%1: %2").arg(fila.local.cod, resp.error);
-    } else {
-      const int wcIdResp = resp.json.object().value("id").toInt();
-      if (fila.estado == EstadoSyncArticulo::NuevoParaPublicar)
-        ++self->m_artCreados;
-      else if (fila.estado == EstadoSyncArticulo::PasarABorrador)
-        ++self->m_artBorrador;
-      else
-        ++self->m_artActualizados;
+  auto enviarProducto =
+      [self, pos, fila, loc, stockWeb, publicar, cfg](
+          AccionImagenWoo accionImg, int mediaIdEnviar, bool actualizarMediaBd,
+          int mediaIdGuardar, const QString &hashGuardar,
+          int mediaIdEliminarSiOk, bool esSubidaFoto, bool esBorradoFoto) {
+        if (!self)
+          return;
+        const QJsonObject payload = WooCommerceClient::construirPayloadProducto(
+            loc.cod, loc.descripcionTpv, loc.notas, loc.pvp, loc.iva, stockWeb,
+            loc.familiaId, loc.wcCategoryId, loc.fabricanteNombre, loc.online,
+            publicar, loc.updatedAtStr, accionImg, mediaIdEnviar);
 
-      if (wcIdResp > 0 && conf) {
-        QSqlDatabase dbLoc = QSqlDatabase::database(conf->getConexionLocal());
-        if (dbLoc.isValid() && dbLoc.isOpen()) {
-          QSqlQuery qLink(dbLoc);
-          qLink.prepare("UPDATE articulos SET wc_product_id = ? WHERE cod = ?");
-          qLink.addBindValue(wcIdResp);
-          qLink.addBindValue(fila.local.cod);
-          qLink.exec();
+        auto alTerminar = [self, pos, fila, cfg, actualizarMediaBd,
+                           mediaIdGuardar, hashGuardar, mediaIdEliminarSiOk,
+                           esSubidaFoto,
+                           esBorradoFoto](const WooCommerceRespuesta &resp) {
+          if (!self)
+            return;
+          if (!resp.ok) {
+            ++self->m_artErrores;
+            self->m_artMensajesError
+                << tr("%1: %2").arg(fila.local.cod, resp.error);
+          } else {
+            const int wcIdResp = resp.json.object().value("id").toInt();
+            if (fila.estado == EstadoSyncArticulo::NuevoParaPublicar)
+              ++self->m_artCreados;
+            else if (fila.estado == EstadoSyncArticulo::PasarABorrador)
+              ++self->m_artBorrador;
+            else
+              ++self->m_artActualizados;
+
+            if (esSubidaFoto)
+              ++self->m_artFotosSubidas;
+            if (esBorradoFoto)
+              ++self->m_artFotosBorradas;
+
+            if (wcIdResp > 0 && conf) {
+              QSqlDatabase dbLoc = QSqlDatabase::database(conf->getConexionLocal());
+              baseDatos::actualizarEstadoMediaWoo(
+                  dbLoc, fila.local.cod, wcIdResp, actualizarMediaBd,
+                  mediaIdGuardar, hashGuardar);
+            }
+
+            if (mediaIdEliminarSiOk > 0 && cfg.tieneCredencialesWpMedia() &&
+                self->m_wcClient) {
+              const QString codLog = fila.local.cod;
+              self->m_wcClient->eliminarImagenWp(
+                  mediaIdEliminarSiOk,
+                  [codLog](const WooCommerceRespuesta &delResp) {
+                    if (!delResp.ok) {
+                      qWarning() << "No se pudo borrar el medio antiguo WP para"
+                                 << codLog << ":" << delResp.error;
+                    }
+                  });
+            }
+          }
+          self->procesarSiguienteArticuloPublicar(pos + 1);
+        };
+
+        if (fila.tieneWeb && fila.web.wcId > 0) {
+          self->m_wcClient->actualizarProducto(fila.web.wcId, payload,
+                                               alTerminar);
+        } else {
+          self->m_wcClient->crearProducto(payload, alTerminar);
         }
-      }
-    }
-    self->procesarSiguienteArticuloPublicar(pos + 1);
-  };
+      };
 
-  if (fila.tieneWeb && fila.web.wcId > 0) {
-    m_wcClient->actualizarProducto(fila.web.wcId, payload, alTerminar);
-  } else {
-    m_wcClient->crearProducto(payload, alTerminar);
+  // Decisión sobre la imagen del producto:
+  const bool fotoBdSinArchivoLocal =
+      (!loc.fotoBd.isEmpty() && loc.hashFotoLocal.isEmpty());
+
+  if (fotoBdSinArchivoLocal) {
+    // Seguridad: si falta el archivo en este disco, conservar la imagen web
+    enviarProducto(AccionImagenWoo::NoTocar, 0, false, 0, QString(), 0, false,
+                   false);
+    return;
   }
+
+  if (loc.fotoBd.isEmpty()) {
+    // Foto borrada localmente → quitar de la web y eliminar el archivo de WordPress
+    if (fila.tieneWeb && (fila.web.wcImageId > 0 || loc.online.wcMediaId > 0)) {
+      const int mediaBorrar =
+          (loc.online.wcMediaId > 0) ? loc.online.wcMediaId : fila.web.wcImageId;
+      if (!cfg.tieneCredencialesWpMedia()) {
+        m_artMensajesError
+            << tr("%1 (foto): quitada del producto, pero faltan credenciales WP para borrar el archivo.")
+                   .arg(loc.cod);
+      }
+      enviarProducto(AccionImagenWoo::BorrarImagen, 0, true, 0, QString(),
+                     mediaBorrar, false, true);
+    } else {
+      const bool limpiarSucio =
+          (loc.online.wcMediaId > 0 || !loc.online.wcMediaHash.isEmpty());
+      enviarProducto(AccionImagenWoo::NoTocar, 0, limpiarSucio, 0, QString(), 0,
+                     false, false);
+    }
+    return;
+  }
+
+  // Hay archivo de foto local con SHA-256 válido
+  const bool fotoYaEnlazadaYSinCambio =
+      (loc.online.wcMediaId > 0 && loc.online.wcMediaHash == loc.hashFotoLocal &&
+       !forzarFoto);
+  if (fotoYaEnlazadaYSinCambio) {
+    if (!fila.tieneWeb || fila.web.wcImageId <= 0) {
+      enviarProducto(AccionImagenWoo::AsignarMediaId, loc.online.wcMediaId,
+                     false, 0, QString(), 0, false, false);
+    } else {
+      enviarProducto(AccionImagenWoo::NoTocar, 0, false, 0, QString(), 0, false,
+                     false);
+    }
+    return;
+  }
+
+  // Necesita subir imagen nueva/modificada o forzada
+  if (!cfg.tieneCredencialesWpMedia()) {
+    m_artMensajesError
+        << tr("%1 (foto): faltan credenciales de Medios WordPress; foto no subida.")
+               .arg(loc.cod);
+    enviarProducto(AccionImagenWoo::NoTocar, 0, false, 0, QString(), 0, false,
+                   false);
+    return;
+  }
+
+  ui->labelMensajeEstado->setText(
+      tr("Subiendo imagen %1/%2: %3...")
+          .arg(pos + 1)
+          .arg(m_colaPublicarIndices.size())
+          .arg(loc.cod));
+  const QString ext = QFileInfo(loc.rutaFotoLocal).suffix().toLower();
+  const QString nombreDestino =
+      ext.isEmpty() ? (loc.cod + QStringLiteral(".jpg"))
+                    : (loc.cod + QLatin1Char('.') + ext);
+  const int oldMediaId =
+      (loc.online.wcMediaId > 0) ? loc.online.wcMediaId : fila.web.wcImageId;
+
+  m_wcClient->subirImagenWp(
+      loc.rutaFotoLocal, nombreDestino,
+      [self, loc, oldMediaId, enviarProducto](const WooCommerceRespuesta &upResp) {
+        if (!self)
+          return;
+        if (!upResp.ok) {
+          self->m_artMensajesError
+              << tr("%1 (foto): %2").arg(loc.cod, upResp.error);
+          enviarProducto(AccionImagenWoo::NoTocar, 0, false, 0, QString(), 0,
+                         false, false);
+          return;
+        }
+        const int nuevoMediaId = upResp.json.object().value("id").toInt();
+        if (nuevoMediaId <= 0) {
+          self->m_artMensajesError
+              << tr("%1 (foto): WordPress no devolvió un ID de medio válido.")
+                     .arg(loc.cod);
+          enviarProducto(AccionImagenWoo::NoTocar, 0, false, 0, QString(), 0,
+                         false, false);
+          return;
+        }
+        const int eliminarLuego =
+            (oldMediaId > 0 && oldMediaId != nuevoMediaId) ? oldMediaId : 0;
+        enviarProducto(AccionImagenWoo::AsignarMediaId, nuevoMediaId, true,
+                       nuevoMediaId, loc.hashFotoLocal, eliminarLuego, true,
+                       false);
+      });
 }
 
 // ── Pestaña 3: Pedidos Online ──

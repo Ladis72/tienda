@@ -302,6 +302,19 @@
           </widget>
          </item>
          <item>
+          <widget class="QCheckBox" name="checkBoxForzarImagenes">
+           <property name="toolTip">
+            <string>Vuelve a subir las imágenes de los artículos seleccionados aunque el archivo local no haya cambiado (útil para reemplazar fotos ya enlazadas en la web).</string>
+           </property>
+           <property name="text">
+            <string>Forzar resubida de imágenes</string>
+           </property>
+           <property name="checked">
+            <bool>false</bool>
+           </property>
+          </widget>
+         </item>
+         <item>
           <spacer name="horizontalSpacerAccionesCatalogo">
            <property name="orientation">
             <enum>Qt::Orientation::Horizontal</enum>

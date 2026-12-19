@@ -114,6 +114,7 @@ void DialogConfigWooCommerce::aplicarPermisos() {
   ui->tabClientesPedidos->setEnabled(m_esAdmin);
   ui->pushButtonGuardar->setEnabled(m_esAdmin);
   ui->checkBoxMostrarClaves->setEnabled(m_esAdmin);
+  ui->pushButtonProbarWpMedia->setEnabled(m_esAdmin);
 
   if (!m_esAdmin) {
     ui->lineEditConsumerKey->setEchoMode(QLineEdit::Password);
@@ -162,6 +163,42 @@ void DialogConfigWooCommerce::on_pushButtonProbarConexion_clicked() {
       self->ui->labelEstadoConexion->setText(detalle);
     } else {
       self->ui->labelEstadoConexion->setText(tr("❌ Error: %1").arg(resp.error));
+    }
+  });
+}
+
+void DialogConfigWooCommerce::on_pushButtonProbarWpMedia_clicked() {
+  const WooCommerceConfig cfg = recogerDeFormulario();
+  if (!cfg.tieneCredencialesWpMedia()) {
+    ui->labelEstadoWpMedia->setText(
+        tr("⚠️ Introduce la URL, el Usuario WordPress y la Contraseña de aplicación antes de probar."));
+    return;
+  }
+
+  ui->pushButtonProbarWpMedia->setEnabled(false);
+  ui->labelEstadoWpMedia->setText(tr("Comprobando acceso a Medios WordPress..."));
+
+  m_wcClient->setConfiguracion(cfg);
+  QPointer<DialogConfigWooCommerce> self(this);
+  m_wcClient->probarConexionWpMedia([self](const WooCommerceRespuesta &resp) {
+    if (!self)
+      return;
+    self->ui->pushButtonProbarWpMedia->setEnabled(self->m_esAdmin);
+
+    if (resp.ok) {
+      const QJsonObject obj = resp.json.object();
+      QString usuario = obj.value(QStringLiteral("name")).toString().trimmed();
+      if (usuario.isEmpty()) {
+        usuario = obj.value(QStringLiteral("slug")).toString().trimmed();
+      }
+      if (usuario.isEmpty()) {
+        usuario = self->ui->lineEditWpUsuario->text().trimmed();
+      }
+      self->ui->labelEstadoWpMedia->setText(
+          tr("✅ Medios WordPress OK (usuario: %1, ruta: %2).")
+              .arg(usuario, resp.rutaApiUsada));
+    } else {
+      self->ui->labelEstadoWpMedia->setText(tr("❌ Error: %1").arg(resp.error));
     }
   });
 }

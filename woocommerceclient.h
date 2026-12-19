@@ -54,6 +54,22 @@ struct WooCommerceConfig {
            !consumerKey.trimmed().isEmpty() &&
            !consumerSecret.trimmed().isEmpty();
   }
+
+  /// @brief Indica si hay URL, usuario WP y contraseña de aplicación para subir/borrar medios.
+  bool tieneCredencialesWpMedia() const {
+    return !urlTienda.trimmed().isEmpty() &&
+           !wpUsuario.trimmed().isEmpty() &&
+           !wpAppPassword.trimmed().isEmpty();
+  }
+};
+
+/**
+ * @brief Política de imagen al construir el payload de un producto para WooCommerce.
+ */
+enum class AccionImagenWoo {
+  NoTocar,        ///< No incluye la clave "images" (conserva la foto actual en la web)
+  AsignarMediaId, ///< Envía "images": [{"id": wcMediaId}]
+  BorrarImagen    ///< Envía "images": [] para quitar la foto del producto en la web
 };
 
 /**
@@ -129,12 +145,15 @@ public:
   static QString mapearClaseIvaWoo(int iva);
 
   /// @brief Construye el JSON de producto compatible con shop.emeicjac.com.
-  /// Nunca incluye 'images' ni 'brands' para no sobrescribir los ya existentes en la web.
+  /// Nunca incluye 'brands' para no sobrescribir las marcas ya existentes en la web.
+  /// La clave 'images' solo se incluye cuando accionImagen != AccionImagenWoo::NoTocar.
   static QJsonObject construirPayloadProducto(
       const QString &cod, const QString &descripcionTpv, const QString &notas,
       double pvp, int iva, int stockWeb, int familiaId, int wcCategoryId,
       const QString &fabricanteNombre, const DatosOnlineArticulo &online,
-      bool publicar, const QString &updatedAtStr = QString());
+      bool publicar, const QString &updatedAtStr = QString(),
+      AccionImagenWoo accionImagen = AccionImagenWoo::NoTocar,
+      int wcMediaId = 0);
 
   /// @brief Construye el JSON de cliente compatible con WooCommerce (/wc/v3/customers).
   static QJsonObject construirPayloadCliente(
@@ -161,6 +180,15 @@ public:
   void actualizarCliente(int customerId, const QJsonObject &datosCliente,
                          Callback cb);
 
+  // ── Medios WordPress (/wp/v2) ──
+  /// @brief Comprueba las credenciales de WordPress (Application Password) llamando a /wp/v2/users/me.
+  void probarConexionWpMedia(Callback cb);
+  /// @brief Sube un archivo de imagen local a la biblioteca de medios de WordPress (/wp/v2/media).
+  void subirImagenWp(const QString &rutaArchivo, const QString &nombreDestino,
+                     Callback cb);
+  /// @brief Elimina permanentemente un medio de WordPress (/wp/v2/media/<id>?force=true).
+  void eliminarImagenWp(int mediaId, Callback cb);
+
 private:
   using QueryParams = QVector<QPair<QString, QString>>;
 
@@ -174,11 +202,24 @@ private:
   QUrl construirUrl(const QString &endpoint, const QueryParams &params,
                     bool usarRestRoute, QString *rutaUsadaOut = nullptr) const;
 
+  /// @brief Construye la URL final de petición para un endpoint de wp/v2.
+  QUrl construirUrlWpV2(const QString &endpoint, const QueryParams &params,
+                        bool usarRestRoute, QString *rutaUsadaOut = nullptr) const;
+
   /// @brief Envía la petición HTTP/HTTPS con soporte de autodetección de ruta API.
   void enviarPeticion(const QString &metodo, const QString &endpoint,
                       const QueryParams &params, const QJsonObject &cuerpo,
                       Callback cb, bool esReintentoAuto = false,
                       bool forzarRestRoute = false);
+
+  /// @brief Envía una petición HTTP/HTTPS a WordPress REST API v2 usando Application Password.
+  void enviarPeticionWpV2(const QString &metodo, const QString &endpoint,
+                          const QueryParams &params,
+                          const QByteArray &cuerpoBinario,
+                          const QString &contentType,
+                          const QString &contentDisposition, Callback cb,
+                          bool esReintentoAuto = false,
+                          bool forzarRestRoute = false);
 
   /// @brief Helper recursivo para descargar todas las páginas de clientes.
   void descargarPaginaClientes(

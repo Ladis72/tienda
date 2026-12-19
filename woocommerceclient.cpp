@@ -1,7 +1,10 @@
 #include "woocommerceclient.h"
 #include "configuracion.h"
 
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonParseError>
+#include <QMimeDatabase>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPointer>
@@ -610,7 +613,8 @@ QJsonObject WooCommerceClient::construirPayloadProducto(
     const QString &cod, const QString &descripcionTpv, const QString &notas,
     double pvp, int iva, int stockWeb, int familiaId, int wcCategoryId,
     const QString &fabricanteNombre, const DatosOnlineArticulo &online,
-    bool publicar, const QString &updatedAtStr) {
+    bool publicar, const QString &updatedAtStr, AccionImagenWoo accionImagen,
+    int wcMediaId) {
   QJsonObject obj;
   const QString nombre = online.nombreOnline.trimmed().isEmpty()
                              ? descripcionTpv.trimmed()
@@ -669,7 +673,18 @@ QJsonObject WooCommerceClient::construirPayloadProducto(
     obj[QStringLiteral("categories")] = cats;
   }
 
-  // Metadatos compatibles con shop.emeicjac.com (sin tocar nunca 'images' ni 'brands')
+  // Gestión explícita de la imagen destacada del producto (nunca se toca 'brands')
+  if (accionImagen == AccionImagenWoo::AsignarMediaId && wcMediaId > 0) {
+    QJsonArray imgs;
+    QJsonObject img;
+    img[QStringLiteral("id")] = wcMediaId;
+    imgs.append(img);
+    obj[QStringLiteral("images")] = imgs;
+  } else if (accionImagen == AccionImagenWoo::BorrarImagen) {
+    obj[QStringLiteral("images")] = QJsonArray();
+  }
+
+  // Metadatos compatibles con shop.emeicjac.com (sin tocar nunca 'brands')
   QJsonArray meta;
   auto addMeta = [&meta](const QString &key, const QString &val) {
     QJsonObject m;
@@ -881,4 +896,294 @@ void WooCommerceClient::actualizarCliente(int customerId,
   enviarPeticion(QStringLiteral("PUT"),
                  QStringLiteral("customers/%1").arg(customerId), QueryParams(),
                  datosCliente, std::move(cb));
+}
+
+// ── Medios WordPress (/wp/v2) ──
+
+/**
+ * @brief Construye la URL final para WordPress REST API v2 según el modo de enlaces permanentes.
+ *        Nunca incluye consumer_key/consumer_secret en query string.
+ */
+QUrl WooCommerceClient::construirUrlWpV2(const QString &endpoint,
+                                          const QueryParams &params,
+                                          bool usarRestRoute,
+                                          QString *rutaUsadaOut) const {
+  const QString base = normalizarUrlBase(m_config.urlTienda);
+  QString ep = endpoint.trimmed();
+  while (ep.startsWith(QLatin1Char('/')))
+    ep.remove(0, 1);
+
+  QUrl url;
+  QUrlQuery query;
+
+  if (usarRestRoute) {
+    url = QUrl(base + QStringLiteral("/"));
+    const QString rutaWp = ep.isEmpty()
+                               ? QStringLiteral("/wp/v2")
+                               : QStringLiteral("/wp/v2/") + ep;
+    query.addQueryItem(QStringLiteral("rest_route"), rutaWp);
+    if (rutaUsadaOut)
+      *rutaUsadaOut = QStringLiteral("/?rest_route=/wp/v2");
+  } else {
+    const QString path = ep.isEmpty()
+                             ? QStringLiteral("/wp-json/wp/v2")
+                             : QStringLiteral("/wp-json/wp/v2/") + ep;
+    url = QUrl(base + path);
+    if (rutaUsadaOut)
+      *rutaUsadaOut = QStringLiteral("/wp-json/wp/v2");
+  }
+
+  for (const auto &par : params) {
+    if (!par.first.isEmpty())
+      query.addQueryItem(par.first, par.second);
+  }
+
+  url.setQuery(query);
+  return url;
+}
+
+/**
+ * @brief Despachador HTTP/HTTPS asíncrono para WordPress REST API v2 con Application Password.
+ *        Incluye la misma autodetección de /wp-json/wp/v2 vs /?rest_route=/wp/v2 que WooCommerce.
+ */
+void WooCommerceClient::enviarPeticionWpV2(
+    const QString &metodo, const QString &endpoint, const QueryParams &params,
+    const QByteArray &cuerpoBinario, const QString &contentType,
+    const QString &contentDisposition, Callback cb, bool esReintentoAuto,
+    bool forzarRestRoute) {
+  if (!m_config.tieneCredencialesWpMedia()) {
+    if (cb) {
+      WooCommerceRespuesta resp;
+      resp.error = tr(
+          "Faltan credenciales de Medios WordPress (URL, Usuario WordPress o Contraseña de aplicación).");
+      cb(resp);
+    }
+    return;
+  }
+
+  const bool usarRestRoute =
+      esReintentoAuto ? forzarRestRoute : usarRestRouteActualmente();
+
+  QString rutaUsada;
+  const QUrl url = construirUrlWpV2(endpoint, params, usarRestRoute, &rutaUsada);
+  if (!url.isValid()) {
+    if (cb) {
+      WooCommerceRespuesta resp;
+      resp.error = tr("La URL de la tienda online no es válida: %1")
+                       .arg(m_config.urlTienda);
+      cb(resp);
+    }
+    return;
+  }
+
+  const QString metodoUpper = metodo.toUpper();
+  QNetworkRequest req(url);
+  const int timeoutSeg = (metodoUpper == QLatin1String("POST") && !cuerpoBinario.isEmpty())
+                             ? qMax(30, qBound(5, m_config.timeoutSegundos, 120))
+                             : qBound(5, m_config.timeoutSegundos, 120);
+  req.setTransferTimeout(timeoutSeg * 1000);
+  req.setRawHeader("Accept", "application/json");
+  req.setRawHeader("User-Agent", "TiendaTPV-WooCommerce/3.0");
+
+  // WordPress muestra las Application Passwords separadas por espacios; los eliminamos al enviar Basic Auth
+  const QString appPassLimpia =
+      m_config.wpAppPassword.simplified().remove(QLatin1Char(' '));
+  const QByteArray credenciales =
+      (m_config.wpUsuario.trimmed() + QLatin1Char(':') + appPassLimpia).toUtf8();
+  req.setRawHeader("Authorization",
+                   QByteArrayLiteral("Basic ") + credenciales.toBase64());
+
+  if (!contentType.isEmpty()) {
+    req.setHeader(QNetworkRequest::ContentTypeHeader, contentType);
+  }
+  if (!contentDisposition.isEmpty()) {
+    req.setRawHeader("Content-Disposition", contentDisposition.toUtf8());
+  }
+
+  QNetworkReply *reply = nullptr;
+  if (metodoUpper == QLatin1String("GET")) {
+    reply = m_nam.get(req);
+  } else if (metodoUpper == QLatin1String("POST")) {
+    reply = m_nam.post(req, cuerpoBinario);
+  } else if (metodoUpper == QLatin1String("DELETE")) {
+    reply = m_nam.deleteResource(req);
+  } else {
+    if (cb) {
+      WooCommerceRespuesta resp;
+      resp.error = tr("Método HTTP no soportado: %1").arg(metodo);
+      cb(resp);
+    }
+    return;
+  }
+
+  QPointer<WooCommerceClient> self(this);
+  connect(reply, &QNetworkReply::finished, this,
+          [self, reply, metodoUpper, endpoint, params, cuerpoBinario,
+           contentType, contentDisposition, cb, esReintentoAuto, usarRestRoute,
+           rutaUsada]() {
+            reply->deleteLater();
+            if (!self)
+              return;
+
+            const int httpStatus =
+                reply->attribute(QNetworkRequest::HttpStatusCodeAttribute)
+                    .toInt();
+            const QByteArray rawBody = reply->readAll();
+            QJsonParseError parseError;
+            const QJsonDocument doc =
+                QJsonDocument::fromJson(rawBody, &parseError);
+
+            // Autodetección de ruta WordPress simple (?rest_route=/wp/v2) si /wp-json/wp/v2 devuelve 404 HTML
+            const bool es404DeRutaWp =
+                (httpStatus == 404) &&
+                (!doc.isObject() || !doc.object().contains(QLatin1String("code")));
+            if (!esReintentoAuto &&
+                self->m_config.modoApi == QLatin1String("auto") &&
+                !usarRestRoute && es404DeRutaWp) {
+              self->m_rutaDetectada = QStringLiteral("rest_route");
+              self->enviarPeticionWpV2(metodoUpper, endpoint, params,
+                                       cuerpoBinario, contentType,
+                                       contentDisposition, cb, true, true);
+              return;
+            }
+
+            WooCommerceRespuesta resp;
+            resp.httpStatus = httpStatus;
+            resp.rutaApiUsada = rutaUsada;
+            resp.totalItems = leerCabeceraEntero(reply, "X-WP-Total");
+            resp.totalPaginas = leerCabeceraEntero(reply, "X-WP-TotalPages");
+            resp.json = doc;
+
+            if (reply->error() == QNetworkReply::NoError &&
+                httpStatus >= 200 && httpStatus < 300) {
+              if (self->m_config.modoApi == QLatin1String("auto")) {
+                self->m_rutaDetectada = usarRestRoute
+                                            ? QStringLiteral("rest_route")
+                                            : QStringLiteral("wp_json");
+              }
+              if (parseError.error == QJsonParseError::NoError) {
+                resp.ok = true;
+              } else {
+                resp.ok = false;
+                resp.error = tr("Respuesta JSON no válida desde WordPress: %1")
+                                 .arg(parseError.errorString());
+              }
+            } else {
+              resp.ok = false;
+              resp.error =
+                  construirMensajeError(reply, httpStatus, rawBody, doc);
+            }
+
+            if (cb)
+              cb(resp);
+          });
+}
+
+void WooCommerceClient::probarConexionWpMedia(Callback cb) {
+  enviarPeticionWpV2(QStringLiteral("GET"), QStringLiteral("users/me"),
+                     QueryParams(), QByteArray(), QString(), QString(),
+                     std::move(cb));
+}
+
+void WooCommerceClient::subirImagenWp(const QString &rutaArchivo,
+                                      const QString &nombreDestino,
+                                      Callback cb) {
+  constexpr qint64 kMaxBytesImagen = 15LL * 1024LL * 1024LL; // 15 MB
+
+  QFile archivo(rutaArchivo);
+  if (!archivo.exists()) {
+    if (cb) {
+      WooCommerceRespuesta resp;
+      resp.error = tr("El archivo de imagen no existe: %1").arg(rutaArchivo);
+      cb(resp);
+    }
+    return;
+  }
+  if (!archivo.open(QIODevice::ReadOnly)) {
+    if (cb) {
+      WooCommerceRespuesta resp;
+      resp.error = tr("No se pudo abrir la imagen: %1").arg(archivo.errorString());
+      cb(resp);
+    }
+    return;
+  }
+  const qint64 tam = archivo.size();
+  if (tam <= 0) {
+    if (cb) {
+      WooCommerceRespuesta resp;
+      resp.error = tr("El archivo de imagen está vacío.");
+      cb(resp);
+    }
+    return;
+  }
+  if (tam > kMaxBytesImagen) {
+    if (cb) {
+      WooCommerceRespuesta resp;
+      resp.error = tr("La imagen supera el límite máximo de 15 MB (%1 MB).")
+                       .arg(tam / (1024.0 * 1024.0), 0, 'f', 1);
+      cb(resp);
+    }
+    return;
+  }
+
+  const QByteArray bytes = archivo.readAll();
+  archivo.close();
+
+  // Detectar MIME de forma segura por extensión y con fallback de QMimeDatabase
+  const QString ext = QFileInfo(rutaArchivo).suffix().toLower();
+  QString mime;
+  if (ext == QLatin1String("jpg") || ext == QLatin1String("jpeg")) {
+    mime = QStringLiteral("image/jpeg");
+  } else if (ext == QLatin1String("png")) {
+    mime = QStringLiteral("image/png");
+  } else if (ext == QLatin1String("webp")) {
+    mime = QStringLiteral("image/webp");
+  } else if (ext == QLatin1String("gif")) {
+    mime = QStringLiteral("image/gif");
+  } else {
+    const QString detectado =
+        QMimeDatabase().mimeTypeForFile(rutaArchivo).name();
+    mime = detectado.startsWith(QLatin1String("image/"))
+               ? detectado
+               : QStringLiteral("image/jpeg");
+  }
+
+  // Sanitizar nombre para cabecera Content-Disposition (solo ASCII seguro [A-Za-z0-9._-])
+  QString nombreLimpio;
+  const QString baseNom = nombreDestino.trimmed().isEmpty()
+                              ? QFileInfo(rutaArchivo).fileName()
+                              : nombreDestino.trimmed();
+  nombreLimpio.reserve(baseNom.size());
+  for (const QChar ch : baseNom) {
+    const ushort u = ch.unicode();
+    const bool esSeguro = (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') ||
+                          (u >= '0' && u <= '9') || u == '.' || u == '_' ||
+                          u == '-';
+    nombreLimpio.append(esSeguro ? ch : QLatin1Char('_'));
+  }
+  if (nombreLimpio.isEmpty() || nombreLimpio == QLatin1String(".")) {
+    nombreLimpio = QStringLiteral("producto.jpg");
+  }
+
+  const QString disposition =
+      QStringLiteral("attachment; filename=\"%1\"").arg(nombreLimpio);
+
+  enviarPeticionWpV2(QStringLiteral("POST"), QStringLiteral("media"),
+                     QueryParams(), bytes, mime, disposition, std::move(cb));
+}
+
+void WooCommerceClient::eliminarImagenWp(int mediaId, Callback cb) {
+  if (mediaId <= 0) {
+    if (cb) {
+      WooCommerceRespuesta resp;
+      resp.error = tr("Identificador de medio WordPress no válido: %1").arg(mediaId);
+      cb(resp);
+    }
+    return;
+  }
+  QueryParams params;
+  params.append({QStringLiteral("force"), QStringLiteral("true")});
+  enviarPeticionWpV2(QStringLiteral("DELETE"),
+                     QStringLiteral("media/%1").arg(mediaId), params,
+                     QByteArray(), QString(), QString(), std::move(cb));
 }

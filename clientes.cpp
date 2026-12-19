@@ -4,8 +4,10 @@
 #include "ui_clientes.h"
 #include "saneadorglobal.h"
 #include "syncmanager.h"
+#include <QJsonObject>
 #include <QMessageBox>
 #include <QPointer>
+#include <QSqlRecord>
 #include <QToolTip>
 #include "gestorencargosdialog.h"
 
@@ -1149,6 +1151,36 @@ void Clientes::on_pushButtonModificar_clicked() {
   msgBox.setDefaultButton(QMessageBox::Ok);
   int resp = msgBox.exec();
   if (resp == QMessageBox::Ok) {
+    const QString idCliTxt = ui->lineEditCod->text().trimmed();
+    const int idCli = idCliTxt.toInt();
+
+    // Capturar instantánea previa del cliente para no llamar a WooCommerce si no cambiaron campos web
+    bool habiaAntes = false;
+    QJsonObject payloadAntes;
+    const WooCommerceConfig cfgWc = WooCommerceClient::cargarConfiguracion();
+    if (datosOnline.wcCustomerId > 0 && idCli > 0) {
+      QSqlQuery qAntes(QSqlDatabase::database(nombreConexionLocal));
+      qAntes.prepare("SELECT * FROM clientes WHERE idCliente = ? LIMIT 1");
+      qAntes.addBindValue(idCli);
+      if (qAntes.exec() && qAntes.first()) {
+        habiaAntes = true;
+        const QSqlRecord recAntes = qAntes.record();
+        const DatosOnlineCliente onlineAntes =
+            baseDatos::extraerDatosOnlineCliente(recAntes);
+        payloadAntes = WooCommerceClient::construirPayloadCliente(
+            idCli, recAntes.value("nombre").toString(),
+            recAntes.value("apellidos").toString(),
+            recAntes.value("direccion").toString(),
+            recAntes.value("cp").toString(),
+            recAntes.value("localidad").toString(),
+            recAntes.value("provincia").toString(),
+            recAntes.value("nif").toString(),
+            recAntes.value("telefono").toString(),
+            recAntes.value("mail").toString(),
+            recAntes.value("descuento").toDouble(), onlineAntes, cfgWc);
+      }
+    }
+
     // Solo modificar en LOCAL: el SyncManager propagará a la nube
     // automáticamente según la cola de sincronización (sync_cola).
     if (base.modificarCliente(QSqlDatabase::database(nombreConexionLocal),
@@ -1167,17 +1199,33 @@ void Clientes::on_pushButtonModificar_clicked() {
       msgBox.exec();
       return;
     }
+    recargarTabla();
+    mapper.setCurrentIndex(i);
+    refrescarBotones(i);
+    if (guardadoOk) {
+      if (auto *sm = SyncManager::instance()) {
+        sm->sincronizar();
+      }
+      if (datosOnline.wcCustomerId > 0 && datos.size() >= 12) {
+        const QJsonObject payloadDespues =
+            WooCommerceClient::construirPayloadCliente(
+                idCli, datos.at(1), datos.at(2), datos.at(3), datos.at(4),
+                datos.at(5), datos.at(6), datos.at(7), datos.at(8),
+                datos.at(10).trimmed(), datos.at(11).toDouble(), datosOnline,
+                cfgWc);
+        if (!habiaAntes || payloadAntes != payloadDespues) {
+          sincronizarClienteConWooCommerceSiEnlazado(idCli, datos, datosOnline);
+        } else {
+          qDebug() << "Omitida sincronización WooCommerce para cliente" << idCli
+                   << ": sin modificaciones en campos web.";
+        }
+      }
+    }
+    return;
   }
   recargarTabla();
   mapper.setCurrentIndex(i);
   refrescarBotones(i);
-  if (guardadoOk) {
-    if (auto *sm = SyncManager::instance()) {
-      sm->sincronizar();
-    }
-    sincronizarClienteConWooCommerceSiEnlazado(ui->lineEditCod->text().toInt(),
-                                               datos, datosOnline);
-  }
 }
 
 void Clientes::sincronizarClienteConWooCommerceSiEnlazado(

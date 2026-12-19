@@ -132,6 +132,9 @@ private:
     int wcCategoryId = 0;
     QString fabricanteNombre;
     QString updatedAtStr;
+    QString fotoBd;
+    QString rutaFotoLocal;
+    QString hashFotoLocal;
     DatosOnlineArticulo online;
   };
 
@@ -145,6 +148,10 @@ private:
     double salePrice = 0.0;
     bool tieneStock = false;
     int stockQty = 0;
+    int wcImageId = 0;
+    bool featured = false;
+    double weightKg = 0.0;
+    QVector<int> categoryIds;
   };
 
   enum class EstadoSyncArticulo {
@@ -238,6 +245,8 @@ private:
   int m_artCreados = 0;
   int m_artActualizados = 0;
   int m_artBorrador = 0;
+  int m_artFotosSubidas = 0;
+  int m_artFotosBorradas = 0;
   int m_artErrores = 0;
   QStringList m_artMensajesError;
   bool m_artPublicacionEnCurso = false;

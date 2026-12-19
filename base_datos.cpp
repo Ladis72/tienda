@@ -5,6 +5,7 @@
 #include "syncmanager.h"
 #include <QApplication>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDate>
 #include <QDebug>
 #include <QDir>
@@ -134,6 +135,7 @@ void baseDatos::asegurarColumnasOnlineArticulos(QSqlDatabase db) {
       {"permitir_sin_stock", "TINYINT(1) NOT NULL DEFAULT 0"},
       {"wc_product_id", "INT(11) DEFAULT NULL"},
       {"wc_media_id", "INT(11) DEFAULT NULL"},
+      {"wc_media_hash", "VARCHAR(64) DEFAULT NULL"},
   };
 
   for (const auto &col : columnas) {
@@ -220,6 +222,8 @@ QStringList baseDatos::verificarEsquemaCatalogoOnline(QSqlDatabase db) {
     discrepancias << QStringLiteral("Falta columna 'articulos.wc_product_id'");
   if (!existeCol(QStringLiteral("articulos"), QStringLiteral("wc_media_id")))
     discrepancias << QStringLiteral("Falta columna 'articulos.wc_media_id'");
+  if (!existeCol(QStringLiteral("articulos"), QStringLiteral("wc_media_hash")))
+    discrepancias << QStringLiteral("Falta columna 'articulos.wc_media_hash'");
   if (!existeIdx(QStringLiteral("articulos"), QStringLiteral("idx_articulos_wc_product_id")))
     discrepancias << QStringLiteral("Falta índice 'idx_articulos_wc_product_id' en articulos");
   if (!existeCol(QStringLiteral("familias"), QStringLiteral("wc_category_id")))
@@ -278,8 +282,70 @@ DatosOnlineArticulo baseDatos::extraerDatosOnline(const QSqlRecord &rec) {
     const int val = rec.value("wc_media_id").toInt();
     d.wcMediaId = val > 0 ? val : 0;
   }
+  if (rec.indexOf("wc_media_hash") >= 0 && !rec.value("wc_media_hash").isNull()) {
+    d.wcMediaHash = rec.value("wc_media_hash").toString().trimmed();
+  }
 
   return d;
+}
+
+/**
+ * @brief Calcula la huella SHA-256 en hexadecimal (64 caracteres) del contenido de un archivo.
+ *        Permite detectar cambios reales de imagen aunque conserve el mismo nombre (<cod>.jpg).
+ */
+QString baseDatos::calcularSha256Archivo(const QString &rutaArchivo) {
+  if (rutaArchivo.trimmed().isEmpty())
+    return QString();
+  QFile f(rutaArchivo);
+  if (!f.exists() || !f.open(QIODevice::ReadOnly))
+    return QString();
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  if (!hash.addData(&f))
+    return QString();
+  return QString::fromLatin1(hash.result().toHex());
+}
+
+/**
+ * @brief Actualiza en la tabla `articulos` el enlace WooCommerce y, si procede,
+ *        el identificador de medio WordPress (`wc_media_id`) y su huella (`wc_media_hash`).
+ */
+bool baseDatos::actualizarEstadoMediaWoo(QSqlDatabase db, const QString &cod,
+                                         int wcProductId, bool actualizarMedia,
+                                         int wcMediaId,
+                                         const QString &wcMediaHash) {
+  const QString codLimpio = cod.trimmed();
+  if (!db.isValid() || !db.isOpen() || codLimpio.isEmpty())
+    return false;
+
+  QStringList asignaciones;
+  QVariantList valores;
+  if (wcProductId > 0) {
+    asignaciones << QStringLiteral("wc_product_id = ?");
+    valores << wcProductId;
+  }
+  if (actualizarMedia) {
+    asignaciones << QStringLiteral("wc_media_id = ?");
+    valores << ((wcMediaId > 0) ? QVariant(wcMediaId) : QVariant());
+    asignaciones << QStringLiteral("wc_media_hash = ?");
+    const QString h = wcMediaHash.trimmed();
+    valores << (h.isEmpty() ? QVariant() : QVariant(h));
+  }
+  if (asignaciones.isEmpty())
+    return true;
+
+  QSqlQuery q(db);
+  q.prepare(QStringLiteral("UPDATE articulos SET %1 WHERE cod = ?")
+                .arg(asignaciones.join(QStringLiteral(", "))));
+  for (const QVariant &v : valores) {
+    q.addBindValue(v);
+  }
+  q.addBindValue(codLimpio);
+  if (!q.exec()) {
+    qWarning() << "Error actualizando estado WooCommerce/media en articulos para"
+               << codLimpio << ":" << q.lastError().text();
+    return false;
+  }
+  return true;
 }
 
 namespace {

@@ -26,6 +26,7 @@ public:
 
 private slots:
   void on_pushButtonProbarConexion_clicked();
+  void on_pushButtonProbarWpMedia_clicked();
   void on_pushButtonAbrirPanelTienda_clicked();
   void on_pushButtonGuardar_clicked();
   void on_pushButtonCancelar_clicked();

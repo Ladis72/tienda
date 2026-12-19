@@ -372,7 +372,7 @@
           <item>
            <widget class="QCheckBox" name="checkBoxSyncAutoAlGuardar">
             <property name="text">
-             <string>Sincronizar automáticamente con WooCommerce al pulsar Modificar/Nuevo en Artículos y Clientes</string>
+             <string>Sincronizar automáticamente con WooCommerce al guardar (solo si hay modificaciones web)</string>
             </property>
             <property name="checked">
              <bool>true</bool>
@@ -422,6 +422,34 @@
              </widget>
             </item>
            </layout>
+          </item>
+          <item>
+           <layout class="QHBoxLayout" name="horizontalLayoutProbarWpMedia">
+            <item>
+             <widget class="QPushButton" name="pushButtonProbarWpMedia">
+              <property name="text">
+               <string>Probar Medios WordPress</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <spacer name="horizontalSpacerProbarWpMedia">
+              <property name="orientation">
+               <enum>Qt::Orientation::Horizontal</enum>
+              </property>
+             </spacer>
+            </item>
+           </layout>
+          </item>
+          <item>
+           <widget class="QLabel" name="labelEstadoWpMedia">
+            <property name="text">
+             <string>Estado Medios WP: Sin comprobar</string>
+            </property>
+            <property name="wordWrap">
+             <bool>true</bool>
+            </property>
+           </widget>
           </item>
           <item>
            <widget class="QLabel" name="labelAyudaWpMedia">
