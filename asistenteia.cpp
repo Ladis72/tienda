@@ -3065,8 +3065,9 @@ corregirYEnriquecerEnlacesArticulos(const QString &textoOriginal,
     QRegularExpression rxNom(QRegularExpression::escape(nom),
                              QRegularExpression::CaseInsensitiveOption);
     if (textoConPlaceholders.contains(rxNom)) {
-      QString replacement = QString("[%1](articulo://%2)").arg(nom, cod);
-      textoConPlaceholders.replace(rxNom, replacement);
+      const QString placeholder = QString("@@@LINK_PLACEHOLDER_%1@@@").arg(phIndex++);
+      placeholders.append(QString("[%1](articulo://%2)").arg(nom, cod));
+      textoConPlaceholders.replace(rxNom, placeholder);
     }
   }
 
@@ -3307,7 +3308,17 @@ void AsistenteIA::onChatReplyFinished(QNetworkReply *reply) {
       QJsonObject tc = tcVal.toObject();
       QJsonObject func = tc.value("function").toObject();
       QString funcName = func.value("name").toString();
-      QJsonObject args = func.value("arguments").toObject();
+      QJsonValue argsVal = func.value("arguments");
+      QJsonObject args;
+      if (argsVal.isString()) {
+        const QJsonDocument docArgs =
+            QJsonDocument::fromJson(argsVal.toString().toUtf8());
+        if (docArgs.isObject()) {
+          args = docArgs.object();
+        }
+      } else {
+        args = argsVal.toObject();
+      }
 
       // Si es la misma herramienta con argumentos idénticos, omitir duplicado
       QString firma =

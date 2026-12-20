@@ -101,6 +101,8 @@ QStringList conexionesRemotas::listaOnLine()
 
 QString conexionesRemotas::conexionMaster()
 {
-    QString nombreConexionMaster = base->nombreConexionMaster();
-    return nombreConexionMaster;
+    if (!base) {
+        return QString();
+    }
+    return base->nombreConexionMaster();
 }

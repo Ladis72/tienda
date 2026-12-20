@@ -179,9 +179,21 @@ void GestorPermisos::inicializar(const QString &conexion) {
     return;
   }
 
-  // Insertar permisos por defecto para los 5 roles (usando INSERT IGNORE de
-  // forma idempotente) Esto asegura que nuevas claves de permisos se añadan
-  // automáticamente a BD existentes.
+  // Tabla de control para recordar qué permisos por defecto ya fueron sembrados
+  // alguna vez y no volver a reinsertarlos si el administrador los revoca.
+  const QString crearSembrados =
+      "CREATE TABLE IF NOT EXISTS permisos_sembrados ("
+      "  rol   INT NOT NULL,"
+      "  clave VARCHAR(64) NOT NULL,"
+      "  PRIMARY KEY (rol, clave)"
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
+  if (!query.exec(crearSembrados)) {
+    qDebug() << "GestorPermisos: error creando tabla permisos_sembrados:"
+             << query.lastError().text();
+    return;
+  }
+
+  // Insertar permisos por defecto solo para entradas nunca sembradas antes
   insertarPermisosPorDefecto(conexion);
   qDebug()
       << "GestorPermisos: permisos inicializados/actualizados correctamente";
@@ -227,6 +239,7 @@ void GestorPermisos::insertarPermisosPorDefecto(const QString &conexion) {
   QList<PermisoDefault> catalogo = {
       // ── Ventas / TPV ──
       {"ventas", {0, 1, 2, 3}},
+      {"promociones", {0}},
 
       // ── Artículos ──
       {"articulos", {0, 1, 2, 4}},
@@ -443,17 +456,59 @@ void GestorPermisos::insertarPermisosPorDefecto(const QString &conexion) {
     }
   }
 
-  // Insertar todas las filas con INSERT IGNORE (idempotente)
+  // Cargar entradas ya sembradas previamente para respetar revocaciones
+  QSet<QString> yaSembrados;
+  QSqlQuery qSem(db);
+  if (qSem.exec("SELECT rol, clave FROM permisos_sembrados")) {
+    while (qSem.next()) {
+      yaSembrados.insert(
+          QString("%1:%2").arg(qSem.value(0).toInt()).arg(qSem.value(1).toString()));
+    }
+  }
+
+  // Si permisos_sembrados está vacía pero permisos ya tiene datos (BD existente),
+  // registrar como ya sembradas las claves que ya existan en permisos para no
+  // deshacer revocaciones históricas realizadas antes de esta mejora.
+  QSet<QString> clavesExistentes;
+  if (yaSembrados.isEmpty()) {
+    QSqlQuery qExist(db);
+    if (qExist.exec("SELECT DISTINCT clave FROM permisos")) {
+      while (qExist.next()) {
+        clavesExistentes.insert(qExist.value(0).toString());
+      }
+    }
+  }
+
   QSqlQuery query(db);
   query.prepare("INSERT IGNORE INTO permisos (rol, clave) VALUES (?, ?)");
+  QSqlQuery qMarcar(db);
+  qMarcar.prepare("INSERT IGNORE INTO permisos_sembrados (rol, clave) VALUES (?, ?)");
 
   for (const auto &p : catalogo) {
+    const QString claveStr(p.clave);
+    const bool claveYaExistia = clavesExistentes.contains(claveStr);
+
     for (int rol : p.roles) {
-      query.bindValue(0, rol);
-      query.bindValue(1, QString(p.clave));
-      if (!query.exec()) {
-        qDebug() << "GestorPermisos: error insertando" << p.clave << "para rol"
-                 << rol << ":" << query.lastError().text();
+      const QString par = QString("%1:%2").arg(rol).arg(claveStr);
+      if (yaSembrados.contains(par)) {
+        continue;
+      }
+
+      if (!claveYaExistia) {
+        query.bindValue(0, rol);
+        query.bindValue(1, claveStr);
+        if (!query.exec()) {
+          qDebug() << "GestorPermisos: error insertando" << claveStr << "para rol"
+                   << rol << ":" << query.lastError().text();
+          continue;
+        }
+      }
+
+      qMarcar.bindValue(0, rol);
+      qMarcar.bindValue(1, claveStr);
+      if (!qMarcar.exec()) {
+        qDebug() << "GestorPermisos: error marcando sembrado" << claveStr
+                 << "para rol" << rol << ":" << qMarcar.lastError().text();
       }
     }
   }

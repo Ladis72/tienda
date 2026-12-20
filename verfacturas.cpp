@@ -815,10 +815,12 @@ void VerFacturas::actualizarTextoBotonPagar()
             "QPushButton:hover { background-color: #1b5e20; }");
     }
 
-    // Mantener activos todos los botones de gestión tanto en modo Local como en modo Nube
-    ui->pushButtonEditar->setEnabled(true);
-    ui->pushButtonCambiarProveedor->setEnabled(true);
-    ui->pushButtonConvertir->setEnabled(true);
+    // Respetar permisos de edición tanto en modo Local como en modo Nube
+    const bool puedeEditar =
+        !conf || !conf->permisos() || conf->permisos()->tiene("facturas.editar");
+    ui->pushButtonEditar->setEnabled(puedeEditar);
+    ui->pushButtonCambiarProveedor->setEnabled(puedeEditar);
+    ui->pushButtonConvertir->setEnabled(puedeEditar);
     ui->pushButtonCambiarProveedor->setToolTip(tr("Cambia el proveedor del documento seleccionado"));
     ui->pushButtonConvertir->setToolTip(tipoDocumento == "facturas"
                                             ? tr("Convierte la factura seleccionada en un albarán")

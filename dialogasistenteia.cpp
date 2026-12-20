@@ -132,7 +132,7 @@ void DialogAsistenteIA::inicializarAutocompletado()
 
     QStringList listaCompletar;
     QSqlQuery q(db);
-    if (q.exec("SELECT DISTINCT `desc` FROM articulos WHERE `desc` IS NOT NULL AND `desc` != '' ORDER BY `desc` ASC")) {
+    if (q.exec("SELECT DISTINCT descripcion FROM articulos WHERE descripcion IS NOT NULL AND descripcion != '' ORDER BY descripcion ASC")) {
         while (q.next()) {
             QString desc = q.value(0).toString().trimmed();
             if (!desc.isEmpty()) {
@@ -166,6 +166,7 @@ static QString convertirMarkdownAHtml(const QString &markdown)
     static const QRegularExpression regexArtDirect("\\[(?:art|articulo):\\s*([a-zA-Z0-9_-]+)\\]", QRegularExpression::CaseInsensitiveOption);
 
     auto formatearTexto = [&](QString txt) -> QString {
+        txt = txt.toHtmlEscaped();
         txt.replace(regexBold, "<b>\\1</b>");
         txt.replace(regexItalic, "<i>\\1</i>");
         txt.replace(regexLink, "<a href='\\2' style='color:#1565c0;font-weight:bold;text-decoration:underline;'>\\1</a>");
@@ -273,7 +274,7 @@ void DialogAsistenteIA::agregarBurbuja(const QString &remitente, const QString &
         "%4"
         "%5"
         "</div>"
-    ).arg(clase, icono, remitente, textoHtml, feedbackHtml);
+    ).arg(clase, icono, remitente.toHtmlEscaped(), textoHtml, feedbackHtml);
 
     m_htmlChat += fragmento;
     ui->textBrowserChat->setHtml(m_htmlChat + "</body></html>");
@@ -287,7 +288,7 @@ void DialogAsistenteIA::agregarNotificacionTool(const QString &resumen)
 {
     QString fragmento = QString(
         "<div class='msg-tool'>⚙️ <i>%1</i></div>"
-    ).arg(resumen);
+    ).arg(resumen.toHtmlEscaped());
 
     m_htmlChat += fragmento;
     ui->textBrowserChat->setHtml(m_htmlChat + "</body></html>");

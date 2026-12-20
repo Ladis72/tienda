@@ -183,7 +183,7 @@ QString verifactuClass::generarXmlAlta(const VeriFactuConfig &config,
         writer.writeTextElement("sum1:Impuesto", "01"); // 01 = IVA
         writer.writeTextElement("sum1:ClaveRegimen", "01"); // 01 = Régimen común
         writer.writeTextElement("sum1:CalificacionOperacion", "S1"); // S1 = Sujeta y no exenta, sin inversión
-        writer.writeTextElement("sum1:TipoImpositivo", totalIva > 0 ? "21" : "0");
+        writer.writeTextElement("sum1:TipoImpositivo", qAbs(totalIva) > 0.005 ? "21" : "0");
         writer.writeTextElement("sum1:BaseImponibleOimporteNoSujeto", formatearDecimalAEAT(totalBase));
         writer.writeTextElement("sum1:CuotaRepercutida", formatearDecimalAEAT(totalIva));
         writer.writeEndElement(); // sum1:DetalleDesglose
@@ -206,11 +206,17 @@ QString verifactuClass::generarXmlAlta(const VeriFactuConfig &config,
     writer.writeTextElement("sum1:CuotaTotal", formatearDecimalAEAT(totalIva));
     writer.writeTextElement("sum1:ImporteTotal", formatearDecimalAEAT(totalImporte));
 
+    // Normalizar la huella anterior (también el sentinela de 64 ceros equivale a primer registro)
+    QString huellaAntNorm = huellaAnterior.trimmed();
+    if (huellaAntNorm == QString(64, '0')) {
+        huellaAntNorm.clear();
+    }
+
     // Criterio de Encadenamiento criptográfico
     writer.writeStartElement("sum1:Encadenamiento");
     // Si la huella anterior está vacía, es el primer registro de la serie.
     // (obtenerUltimoHash* devuelve cadena vacía cuando no hay registros).
-    if (huellaAnterior.isEmpty()) {
+    if (huellaAntNorm.isEmpty()) {
         writer.writeTextElement("sum1:PrimerRegistro", "S");
     } else {
         writer.writeStartElement("sum1:RegistroAnterior");
@@ -219,7 +225,7 @@ QString verifactuClass::generarXmlAlta(const VeriFactuConfig &config,
         // PREVIO, no las del registro actual.
         writer.writeTextElement("sum1:NumSerieFactura", numSerieAnterior);
         writer.writeTextElement("sum1:FechaExpedicionFactura", fechaExpedicionAnterior);
-        writer.writeTextElement("sum1:Huella", huellaAnterior);
+        writer.writeTextElement("sum1:Huella", huellaAntNorm);
         writer.writeEndElement(); // sum1:RegistroAnterior
     }
     writer.writeEndElement(); // sum1:Encadenamiento
@@ -263,13 +269,13 @@ int verifactuClass::enviarAEAT(const QString &xmlContent, const VeriFactuConfig 
     // Validar parámetros del certificado
     if (config.certificadoRuta.isEmpty()) {
         errStr = tr("Ruta del certificado digital no configurada.");
-        return false;
+        return EstadoPendiente;
     }
 
     QFile certFile(config.certificadoRuta);
     if (!certFile.open(QIODevice::ReadOnly)) {
         errStr = tr("No se pudo abrir el archivo de certificado en: %1").arg(config.certificadoRuta);
-        return false;
+        return EstadoPendiente;
     }
 
     QSslKey privateKey;
@@ -282,11 +288,15 @@ int verifactuClass::enviarAEAT(const QString &xmlContent, const VeriFactuConfig 
 
     if (!ok) {
         errStr = tr("Error al importar el certificado PKCS#12 (compruebe la contraseña).");
-        return false;
+        return EstadoPendiente;
     }
 
-    // Configurar protocolo TLS seguro con el certificado cliente
+    // Configurar protocolo TLS seguro con el certificado cliente y su cadena intermedia
     QSslConfiguration sslConfig = QSslConfiguration::defaultConfiguration();
+    QList<QSslCertificate> chain;
+    chain.append(localCert);
+    chain.append(caCerts);
+    sslConfig.setLocalCertificateChain(chain);
     sslConfig.setLocalCertificate(localCert);
     sslConfig.setPrivateKey(privateKey);
     // Para entornos de pre-producción/pruebas, AEAT a veces usa certificados autofirmados
@@ -360,6 +370,11 @@ int verifactuClass::enviarAEAT(const QString &xmlContent, const VeriFactuConfig 
             if (!codigoError.isEmpty() || !descError.isEmpty()) {
                 errStr = QString("[%1] %2").arg(codigoError, descError).trimmed();
             }
+        } else if (codigoError == QLatin1String("3000")) {
+            // Código 3000 = registro duplicado (ya aceptado previamente en AEAT tras un timeout local).
+            // Se marca como EstadoAceptadoConErrores para no bloquear indefinidamente la cola de reintentos.
+            resultado = EstadoAceptadoConErrores;
+            errStr = tr("Registro ya existente en AEAT ([3000] %1).").arg(descError).trimmed();
         } else {
             if (!codigoError.isEmpty() || !descError.isEmpty()) {
                 errStr = tr("AEAT rechazó el registro (%1): [%2] %3")

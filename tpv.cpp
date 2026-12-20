@@ -136,27 +136,10 @@ double Tpv::calcularPrecioTotal()
 
 double Tpv::redondear(double num, int dec)
 {
-    if (num == 0)
-        return 0;
-    double z;
-    int a, c, b, cont = 1;
-    c = dec;
-
-    for (int i = 0; i <= dec; i++)
-        cont = cont * 10;
-
-    if (c != num) {
-        a = num * cont;
-        z = a / 10;
-        b = a % 10;
-        cont = cont / 10;
-        if (b >= 5) {
-            z = z + 1;
-        }
-        num = z / cont;
-    }
-
-    return num;
+    if (qFuzzyIsNull(num))
+        return 0.0;
+    const double factor = std::pow(10.0, qMax(0, dec));
+    return std::round(num * factor) / factor;
 }
 
 void Tpv::calcularNumProductos()
@@ -241,6 +224,14 @@ void Tpv::cambiarTicket(int i)
     ui->tableView->hideColumn(1);
     ui->tableView->resizeColumnsToContents();
 
+    if (m_pedidosWebPorTicketTmp.contains(ticketActual)) {
+        setWindowTitle(
+            tr("TPV — Pedido Web #%1")
+                .arg(m_pedidosWebPorTicketTmp.value(ticketActual).wcOrderNumber));
+    } else {
+        setWindowTitle(tr("TPV"));
+    }
+
     calcularPrecioTotal();
     calcularNumProductos();
 }
@@ -284,30 +275,14 @@ QStringList Tpv::recopilarDatosTicket()
 QStringList Tpv::recopilarBasesIvas()
 {
     QStringList basesIvas;
+    // Calcular a partir de los tramos ya redondeados al céntimo para garantizar
+    // que CuotaTotal == sum(CuotaRepercutida) en el XML de Veri*Factu.
+    const QList<verifactuClass::DesgloseIva> desgloses = recopilarDesglosesIva();
     double TotalBase = 0.0;
     double TotalIva = 0.0;
-
-    // Calcular proporción entre el total final cobrado (tras descuento global y/o vale) y la suma bruta de líneas
-    double sumaBrutaLineas = 0.0;
-    for (int i = 0; i < modeloTicket->rowCount(); ++i) {
-        sumaBrutaLineas += modeloTicket->record(i).value(8).toDouble();
-    }
-    double factorGlobal = 1.0;
-    if (totalizacion) {
-        if (qAbs(sumaBrutaLineas) > 0.0001) {
-            factorGlobal = totalizacion->total / sumaBrutaLineas;
-        } else if (totalizacion->descuento > 0.0) {
-            factorGlobal = (100.0 - totalizacion->descuento) / 100.0;
-        }
-    }
-
-    for (int i = 0; i < modeloTicket->rowCount(); ++i) {
-        double totalLinea = modeloTicket->record(i).value(8).toDouble() * factorGlobal;
-        double base = totalLinea
-                      / (1.0 + (modeloTicket->record(i).value(5).toDouble() / 100.0));
-        double iva = totalLinea - base;
-        TotalBase += base;
-        TotalIva += iva;
+    for (const verifactuClass::DesgloseIva &tramo : desgloses) {
+        TotalBase += tramo.baseImponible;
+        TotalIva += tramo.cuota;
     }
     basesIvas.append(QString::number(TotalBase, 'f', 2));
     basesIvas.append(QString::number(TotalIva, 'f', 2));
@@ -317,8 +292,8 @@ QStringList Tpv::recopilarBasesIvas()
 
 QList<verifactuClass::DesgloseIva> Tpv::recopilarDesglosesIva()
 {
-    // Agrupar bases imponibles y cuotas por tipo impositivo real (ej: 4%, 10%, 21%, 0%)
-    QMap<double, QPair<double, double>> mapaTramos;
+    // Agrupar totales brutos (IVA incluido) por tipo impositivo real (ej: 4%, 10%, 21%, 0%)
+    QMap<double, double> totalBrutoPorTramo;
     double sumaBrutaLineas = 0.0;
     for (int i = 0; i < modeloTicket->rowCount(); ++i) {
         sumaBrutaLineas += modeloTicket->record(i).value(8).toDouble();
@@ -333,24 +308,45 @@ QList<verifactuClass::DesgloseIva> Tpv::recopilarDesglosesIva()
     }
 
     for (int i = 0; i < modeloTicket->rowCount(); ++i) {
-        double tipoIva = modeloTicket->record(i).value(5).toDouble();
-        double totalLinea = modeloTicket->record(i).value(8).toDouble() * factorDescuento;
-        double baseLinea = totalLinea / (1.0 + (tipoIva / 100.0));
-        double cuotaLinea = totalLinea - baseLinea;
+        const double tipoIva = modeloTicket->record(i).value(5).toDouble();
+        const double totalLinea = modeloTicket->record(i).value(8).toDouble() * factorDescuento;
+        totalBrutoPorTramo[tipoIva] += totalLinea;
+    }
 
-        if (!mapaTramos.contains(tipoIva)) {
-            mapaTramos[tipoIva] = qMakePair(0.0, 0.0);
+    // Redondear cada tramo por separado al céntimo y ajustar residuo en el mayor tramo
+    QMap<double, double> totalesTramoRedondeados;
+    double sumaTramos = 0.0;
+    double tipoMayorImporte = 0.0;
+    double maxImporteAbs = -1.0;
+    for (auto it = totalBrutoPorTramo.constBegin(); it != totalBrutoPorTramo.constEnd(); ++it) {
+        const double totalTramo = std::round(it.value() * 100.0) / 100.0;
+        totalesTramoRedondeados.insert(it.key(), totalTramo);
+        sumaTramos += totalTramo;
+        if (qAbs(totalTramo) > maxImporteAbs) {
+            maxImporteAbs = qAbs(totalTramo);
+            tipoMayorImporte = it.key();
         }
-        mapaTramos[tipoIva].first += baseLinea;
-        mapaTramos[tipoIva].second += cuotaLinea;
+    }
+
+    if (totalizacion && !totalesTramoRedondeados.isEmpty()) {
+        const double residuo = std::round((totalizacion->total - sumaTramos) * 100.0) / 100.0;
+        if (qAbs(residuo) >= 0.005 && qAbs(residuo) <= 0.05) {
+            totalesTramoRedondeados[tipoMayorImporte] =
+                std::round((totalesTramoRedondeados[tipoMayorImporte] + residuo) * 100.0) / 100.0;
+        }
     }
 
     QList<verifactuClass::DesgloseIva> lista;
-    for (auto it = mapaTramos.begin(); it != mapaTramos.end(); ++it) {
+    for (auto it = totalesTramoRedondeados.constBegin(); it != totalesTramoRedondeados.constEnd(); ++it) {
+        const double tipoIva = it.key();
+        const double totalTramo = it.value();
+        const double baseRedondeada = std::round((totalTramo / (1.0 + (tipoIva / 100.0))) * 100.0) / 100.0;
+        const double cuotaRedondeada = std::round((totalTramo - baseRedondeada) * 100.0) / 100.0;
+
         verifactuClass::DesgloseIva d;
-        d.tipoImpositivo = it.key();
-        d.baseImponible = it.value().first;
-        d.cuota = it.value().second;
+        d.tipoImpositivo = tipoIva;
+        d.baseImponible = baseRedondeada;
+        d.cuota = cuotaRedondeada;
         lista.append(d);
     }
     return lista;
@@ -371,7 +367,20 @@ QString Tpv::formatearCadena(QString cadena, int tamano)
 
 void Tpv::datosProducto(QString IdProducto)
 {
-    ui->labelStock->setText(base.sumarStockArticulo(IdProducto, conf->getConexionLocal()));
+    const bool esPack =
+        MotorPromociones::esArticuloPack(conf->getConexionLocal(), IdProducto);
+    QList<MotorPromociones::ComponentePack> compsPack;
+    if (esPack) {
+        compsPack =
+            MotorPromociones::obtenerComponentesPack(conf->getConexionLocal(), IdProducto);
+    }
+    if (esPack && !compsPack.isEmpty()) {
+        const int stockPack =
+            MotorPromociones::calcularStockDisponiblePack(conf->getConexionLocal(), IdProducto);
+        ui->labelStock->setText(QString("%1 (Pack)").arg(stockPack));
+    } else {
+        ui->labelStock->setText(base.sumarStockArticulo(IdProducto, conf->getConexionLocal()));
+    }
     QSqlQuery tmp(QSqlDatabase::database(conf->getConexionLocal()));
     // Buscamos la fecha de caducidad más cercana con stock disponible (cantidad > 0)
     // y descartamos la fecha comodín "2000-01-01" de lotes genéricos.
@@ -393,7 +402,42 @@ void Tpv::datosProducto(QString IdProducto)
     QPixmap imagen = QPixmap::fromImage(foto);
     ui->labelFoto->setPixmap(imagen.scaled(200, 200));
 
-    ui->textInfo->setText(registro.value("notas").toString());
+    if (esPack && !compsPack.isEmpty()) {
+        QString infoPack = tr("<b>PACK COMPUESTO POR:</b><br>");
+        for (const auto &c : std::as_const(compsPack)) {
+            infoPack += QString("• %1 x %2 (%3) [Stock: %4]<br>")
+                            .arg(QString::number(c.cantidad, 'g', 6),
+                                 c.descripcion.toHtmlEscaped(),
+                                 c.codComponente.toHtmlEscaped(),
+                                 QString::number(c.stockActual, 'g', 6));
+        }
+        const QString notas = registro.value("notas").toString();
+        if (!notas.trimmed().isEmpty()) {
+            infoPack += "<hr>" + notas;
+        }
+        ui->textInfo->setHtml(infoPack);
+    } else {
+        ui->textInfo->setText(registro.value("notas").toString());
+    }
+}
+
+void Tpv::aplicarPromocionesTicketActual()
+{
+    // Evitar recursión y no alterar los precios/descuentos de pedidos web importados
+    if (m_recalculandoPromos || ticketActual <= 0
+        || m_pedidosWebPorTicketTmp.contains(ticketActual)) {
+        return;
+    }
+    m_recalculandoPromos = true;
+    const int idCli = ui->lineEdit_cod_cliente->text().toInt();
+    MotorPromociones::recalcularTicket(conf->getConexionLocal(), ticketActual, idCli);
+    if (modeloTicket) {
+        modeloTicket->select();
+        ui->tableView->resizeColumnsToContents();
+    }
+    calcularPrecioTotal();
+    calcularNumProductos();
+    m_recalculandoPromos = false;
 }
 
 QString Tpv::generarDatosFactura(const QStringList datos, const QString ultimoHash)
@@ -410,7 +454,8 @@ QString Tpv::generarHashFactura(const QString &datosFactura)
 }
 
 bool Tpv::grabarLineasTicket(const QString serie,
-                             const QMap<int, QPair<QString, QString>> &fechasDevolucion)
+                             const QMap<int, QPair<QString, QString>> &fechasDevolucion,
+                             bool descontarStock)
 {
     QStringList lineaTicket;
     for (int i = 0; i < modeloTicket->rowCount(); i++) {
@@ -442,31 +487,36 @@ bool Tpv::grabarLineasTicket(const QString serie,
             throw std::runtime_error("Error grabando llinea de ticktes:");
             return false;
         }
-        const QString codArticulo = lineaTicket.at(1);
+        const QString codArticulo = lineaTicket.at(1).trimmed();
         const int cantLinea = lineaTicket.at(3).toInt();
+        // Códigos ficticios/reservados (0 = envíos/comisiones/anticipos/sin SKU, 9999999999999 = vales)
+        // no deben descontar stock ni crear lotes en BD.
+        const bool esCodigoFicticio =
+            (codArticulo == QLatin1String("0") || codArticulo == QLatin1String("9999999999999"));
 
-        if (cantLinea < 0) {
-            // Devolución en el ticket: primero compensar cualquier lote negativo existente
-            // (incluyendo negativos generados previamente o en una línea anterior del mismo ticket)
-            int udsDevueltas = qAbs(cantLinea);
-            int udsRestantes = base.compensarStockNegativo(conf->getConexionLocal(), codArticulo, udsDevueltas);
+        if (!descontarStock || esCodigoFicticio) {
+            continue;
+        }
 
+        // Helper reutilizable para restaurar stock de devolución en un artículo o componente de pack
+        auto devolverStockArticulo = [&](const QString &codTarget, int udsDevueltas) {
+            int udsRestantes = base.compensarStockNegativo(conf->getConexionLocal(), codTarget, udsDevueltas);
             if (udsRestantes > 0) {
                 QString fecha;
                 QString lote;
-                if (fechasDevolucion.contains(i)) {
+                if (fechasDevolucion.contains(i) && codTarget == codArticulo) {
                     fecha = fechasDevolucion.value(i).first;
                     lote = fechasDevolucion.value(i).second;
                 } else {
                     fecha = QDate::currentDate().addYears(1).toString("yyyy-MM-dd");
                 }
-                QString idLote = base.idLote(conf->getConexionLocal(), codArticulo, lote, fecha);
+                QString idLote = base.idLote(conf->getConexionLocal(), codTarget, lote, fecha);
 
                 // Si no se especificó código de lote y existe ya un lote positivo en esa fecha, reutilizarlo
                 if (idLote == "0" && lote.isEmpty()) {
                     QSqlQuery qCheck(QSqlDatabase::database(conf->getConexionLocal()));
                     qCheck.prepare("SELECT id FROM lotes WHERE ean = ? AND fecha = ? AND cantidad > 0 LIMIT 1");
-                    qCheck.bindValue(0, codArticulo);
+                    qCheck.bindValue(0, codTarget);
                     qCheck.bindValue(1, fecha);
                     if (qCheck.exec() && qCheck.next()) {
                         idLote = qCheck.value(0).toString();
@@ -477,19 +527,55 @@ bool Tpv::grabarLineasTicket(const QString serie,
                     base.aumentarLote(conf->getConexionLocal(), idLote, udsRestantes);
                 } else {
                     base.crearLote(conf->getConexionLocal(),
-                                   codArticulo,
+                                   codTarget,
                                    lote,
                                    fecha,
                                    QString::number(udsRestantes));
                 }
             }
+        };
+
+        const bool esPack =
+            MotorPromociones::esArticuloPack(conf->getConexionLocal(), codArticulo);
+        const QList<MotorPromociones::ComponentePack> compsPack =
+            esPack ? MotorPromociones::obtenerComponentesPack(conf->getConexionLocal(), codArticulo)
+                   : QList<MotorPromociones::ComponentePack>();
+        const QString hoyStr = QDate::currentDate().toString("yyyy-MM-dd");
+
+        if (esPack && !compsPack.isEmpty()) {
+            // Si es un pack compuesto, descontar/devolver el stock de cada uno de sus componentes
+            if (cantLinea < 0) {
+                for (const auto &comp : compsPack) {
+                    const int udsComp = qMax(1, int(std::round(qAbs(cantLinea) * comp.cantidad)));
+                    devolverStockArticulo(comp.codComponente, udsComp);
+                }
+            } else if (cantLinea > 0) {
+                for (const auto &comp : compsPack) {
+                    const int udsComp = qMax(1, int(std::round(cantLinea * comp.cantidad)));
+                    if (!base.descontarArticulo(conf->getConexionLocal(), comp.codComponente, udsComp)) {
+                        throw std::runtime_error("Error descontando stock de un componente del pack");
+                    }
+                    base.actualizarFechaVentaArticulo(conf->getConexionLocal(),
+                                                      comp.codComponente,
+                                                      hoyStr);
+                }
+                base.actualizarFechaVentaArticulo(conf->getConexionLocal(),
+                                                  codArticulo,
+                                                  hoyStr);
+            }
+            continue;
+        }
+
+        if (cantLinea < 0) {
+            // Devolución en el ticket: primero compensar cualquier lote negativo existente
+            devolverStockArticulo(codArticulo, qAbs(cantLinea));
         } else if (cantLinea > 0) {
             if (!base.descontarArticulo(conf->getConexionLocal(), codArticulo, cantLinea)) {
                 throw std::runtime_error("Error descontando stock del artículo");
             }
             base.actualizarFechaVentaArticulo(conf->getConexionLocal(),
                                               codArticulo,
-                                              QDate::currentDate().toString("yyyy-MM-dd"));
+                                              hoyStr);
         }
     }
     return true;
@@ -556,6 +642,7 @@ void Tpv::on_lineEdit_cod_returnPressed()
         }
         actualizarLineaTicket(linea);
         actualizarParrillaVentas();
+        aplicarPromocionesTicketActual();
 
         ui->lineEdit_Uds->setText("1");
         ui->lineEdit_descuento->setText("0");
@@ -700,14 +787,17 @@ bool Tpv::cargarPedidoOnline(const PedidoOnlineParaTpv &pedido)
         return false;
     }
 
+    // Asignar cliente ANTES de abrir ticketNuevo() para que ticket_tmp guarde su idCliente real
+    ui->lineEdit_cod_cliente->setText(QString::number(qMax(1, pedido.idCliente)));
+    on_lineEdit_cod_cliente_editingFinished();
+
     // Si hay una venta abierta con líneas, abrir un nuevo ticket pendiente para no mezclarlas
     if (modeloTicket && modeloTicket->rowCount() > 0) {
         ticketNuevo(base.maxTicketPendiente(dbLoc) + 1);
+    } else {
+        base.actualizarClienteTicketTmp(ticketActual, qMax(1, pedido.idCliente));
+        recuperarTicketsPendientes();
     }
-
-    // Cargar cliente asociado (fallback Cliente Contado ID 1)
-    ui->lineEdit_cod_cliente->setText(QString::number(qMax(1, pedido.idCliente)));
-    on_lineEdit_cod_cliente_editingFinished();
 
     // Insertar líneas de productos, gastos de envío y comisiones
     int lineasFallidas = 0;
@@ -731,7 +821,7 @@ bool Tpv::cargarPedidoOnline(const PedidoOnlineParaTpv &pedido)
         }
     }
 
-    m_pedidoWebPendiente = pedido;
+    m_pedidosWebPorTicketTmp.insert(ticketActual, pedido);
     actualizarParrillaVentas();
     setWindowTitle(tr("TPV — Pedido Web #%1").arg(pedido.wcOrderNumber));
     ui->lineEdit_cod->setFocus();
@@ -829,8 +919,21 @@ void Tpv::on_btn_anadir_clicked()
 
 void Tpv::on_btn_borrar_clicked()
 {
-    modeloTicket->removeRow(ui->tableView->currentIndex().row());
+    const QModelIndex idx = ui->tableView->currentIndex();
+    if (!idx.isValid()) {
+        return;
+    }
+    const int idLineaTmp = modeloTicket->record(idx.row()).value(0).toInt();
+    const bool eraAuto =
+        MotorPromociones::esLineaAutoPromo(conf->getConexionLocal(), idLineaTmp);
+    modeloTicket->removeRow(idx.row());
+    MotorPromociones::eliminarRegistroLinea(conf->getConexionLocal(), idLineaTmp);
     actualizarParrillaVentas();
+    // Si el cajero borra una línea automática (regalo o dto), respetar su decisión
+    // sin reinsertarla inmediatamente; si borra un producto normal, recalcular promos.
+    if (!eraAuto) {
+        aplicarPromocionesTicketActual();
+    }
 }
 
 void Tpv::on_lineEdit_desc_returnPressed()
@@ -839,9 +942,9 @@ void Tpv::on_lineEdit_desc_returnPressed()
                                    "articulos",
                                    ui->lineEdit_desc->text());
     consulta.first();
-    BuscarProducto *buscar = new BuscarProducto(this, consulta);
-    buscar->exec();
-    ui->lineEdit_cod->setText(buscar->resultado);
+    BuscarProducto buscarDlg(this, consulta);
+    buscarDlg.exec();
+    ui->lineEdit_cod->setText(buscarDlg.resultado);
     emit on_lineEdit_cod_returnPressed();
 }
 
@@ -932,6 +1035,15 @@ void Tpv::on_btn_cobrar_clicked()
 
     QString serie = QString::number(ticket);
 
+    const bool esPedidoWebActual =
+        m_pedidosWebPorTicketTmp.contains(ticketActual)
+        && m_pedidosWebPorTicketTmp.value(ticketActual).wcOrderId > 0;
+
+    if (totalizacion->valeUsado || esPedidoWebActual) {
+        // Un ticket con vale o procedente de un pedido web nunca puede ir a Serie B
+        totalizacion->facturacion = "0";
+    }
+
     if (totalizacion->facturacion == "1"
         && base.existeDatoEnTabla(QSqlDatabase::database(conf->getConexionLocal()),
                                   "ticketss",
@@ -949,12 +1061,21 @@ void Tpv::on_btn_cobrar_clicked()
     VeriFactuConfig vfConfigPendiente;
     int vfModoPendiente = 0;
 
+    bool descontarStockTicket = true;
+    if (esPedidoWebActual) {
+        descontarStockTicket = WooCommerceClient::cargarConfiguracion().descontarStockAlImportar;
+    }
+
     try {
-        if (!grabarLineasTicket(serie, fechasDevolucion)) {
+        if (!grabarLineasTicket(serie, fechasDevolucion, descontarStockTicket)) {
             throw std::runtime_error("Error al grabar las lineas del ticket");
         }
+        // Confirmar el consumo global de cupos/unidades de promociones aplicadas
+        if (!esPedidoWebActual) {
+            MotorPromociones::confirmarConsumoTicket(conf->getConexionLocal(), ticketActual);
+        }
         if (totalizacion->valeUsado) {
-            usarVale(ticket, idVale, vale);
+            usarVale(serie, idVale, vale);
         }
         totalTicket.append(recopilarDatosTicket());
         totalTicket.append(QString::number(totalizacion->descuento));
@@ -1002,8 +1123,8 @@ void Tpv::on_btn_cobrar_clicked()
             QDate dateExp = QDate::fromString(totalTicket.at(3), "yyyy-MM-dd");
             QString fechaExpAEAT = dateExp.isValid() ? dateExp.toString("dd-MM-yyyy") : QDate::currentDate().toString("dd-MM-yyyy");
             
-            // Tipo de factura
-            QString tipoFacturaAEAT = (tabla == "ticketss") ? "F1" : "F2";
+            // Tipo de factura: F2 (factura simplificada / ticket sin bloque Destinatarios)
+            const QString tipoFacturaAEAT = QStringLiteral("F2");
             
             // Formatear bases e importes para el hash de la AEAT
             QString baseStr = verifactuClass::formatearDecimalAEAT(totalTicket.at(5).toDouble());
@@ -1248,8 +1369,9 @@ void Tpv::on_btn_cobrar_clicked()
 
         // Si el ticket procede de un pedido de WooCommerce: registrarlo ANTES de ImprimirFactura
         // (para que se use la plantilla PDF web) y marcar el pedido como Completado en WooCommerce.
-        if (m_pedidoWebPendiente.wcOrderId > 0) {
-            const PedidoOnlineParaTpv pedCobrado = m_pedidoWebPendiente;
+        if (m_pedidosWebPorTicketTmp.contains(ticketActual)
+            && m_pedidosWebPorTicketTmp.value(ticketActual).wcOrderId > 0) {
+            const PedidoOnlineParaTpv pedCobrado = m_pedidosWebPorTicketTmp.take(ticketActual);
             DatosPedidoWebTicket regWeb;
             regWeb.wcOrderId = pedCobrado.wcOrderId;
             regWeb.wcOrderNumber = pedCobrado.wcOrderNumber;
@@ -1265,8 +1387,14 @@ void Tpv::on_btn_cobrar_clicked()
             regWeb.envioTexto = pedCobrado.envioTexto;
             regWeb.estadoWcFinal = QStringLiteral("completed");
 
-            baseDatos::registrarPedidoWebImportado(
-                QSqlDatabase::database(conf->getConexionLocal()), regWeb);
+            if (!baseDatos::registrarPedidoWebImportado(
+                    QSqlDatabase::database(conf->getConexionLocal()), regWeb)) {
+                QMessageBox::warning(
+                    this, tr("Aviso pedido web"),
+                    tr("El ticket #%1 se grabó correctamente, pero no se pudo registrar el "
+                       "pedido web #%2 en la tabla de control local.")
+                        .arg(ticketImpresion, pedCobrado.wcOrderNumber));
+            }
 
             const WooCommerceConfig cfgWc = WooCommerceClient::cargarConfiguracion();
             if (cfgWc.habilitado && cfgWc.tieneCredenciales()) {
@@ -1299,7 +1427,6 @@ void Tpv::on_btn_cobrar_clicked()
                     });
             }
 
-            m_pedidoWebPendiente = PedidoOnlineParaTpv();
             setWindowTitle(tr("TPV"));
             emit pedidoOnlineFacturado(pedCobrado.wcOrderId, ticketImpresion);
         }
@@ -1400,16 +1527,36 @@ void Tpv::on_tableViewTicketsPendientes_clicked(const QModelIndex &index)
 
 void Tpv::on_pushButtonBorrarTodo_clicked()
 {
-    for (int i = 0; i < modeloTicket->rowCount(); ++i) {
+    for (int i = modeloTicket->rowCount() - 1; i >= 0; --i) {
         modeloTicket->removeRow(i);
     }
     base.borrarTicketTmp(ticketActual);
-    m_pedidoWebPendiente = PedidoOnlineParaTpv();
-    setWindowTitle(tr("TPV"));
+    MotorPromociones::limpiarRegistrosTicket(conf->getConexionLocal(), ticketActual);
+    m_pedidosWebPorTicketTmp.remove(ticketActual);
     recuperarTicketsPendientes();
-    ui->lineEdit_cod_cliente->setText("1");
-    emit on_lineEdit_cod_cliente_editingFinished();
     cambiarTicket(ticketActualizado());
+
+    // Restaurar cliente y vendedor del ticket pendiente que quede activo (o Cliente Contado 1)
+    QString codCliActivo = QStringLiteral("1");
+    QString idVendedorActivo;
+    for (int r = 0; r < modeloTicketPendiente->rowCount(); ++r) {
+        if (modeloTicketPendiente->data(modeloTicketPendiente->index(r, 0), Qt::EditRole).toInt()
+            == ticketActual) {
+            codCliActivo =
+                modeloTicketPendiente->data(modeloTicketPendiente->index(r, 3), Qt::EditRole).toString();
+            idVendedorActivo =
+                modeloTicketPendiente->data(modeloTicketPendiente->index(r, 4), Qt::EditRole).toString();
+            break;
+        }
+    }
+    ui->lineEdit_cod_cliente->setText(codCliActivo.isEmpty() ? QStringLiteral("1") : codCliActivo);
+    emit on_lineEdit_cod_cliente_editingFinished();
+    if (!idVendedorActivo.isEmpty()) {
+        int idxCombo = ui->comboBox_vendedor->findData(idVendedorActivo);
+        if (idxCombo >= 0) {
+            ui->comboBox_vendedor->setCurrentIndex(idxCombo);
+        }
+    }
 
     actualizarParrillaVentas();
 }
@@ -1428,14 +1575,14 @@ void Tpv::on_lineEdit_cod_cliente_editingFinished() {
     QString nombreCliente;
     nombreCliente = base.nombreCliente(ui->lineEdit_cod_cliente->text());
     if (nombreCliente == "Sin asignar") {
-        QMessageBox *msgbox = new QMessageBox(this);
-        msgbox->setText("Crear cliente");
-        msgbox->setInformativeText("Ese cliente no existe. \n¿Desea Crearlo?");
-        msgbox->setStandardButtons(QMessageBox::Ok | QMessageBox::Cancel);
-        msgbox->setDefaultButton(QMessageBox::Cancel);
-        if (msgbox->exec() == QMessageBox::Ok) {
-            clien = new Clientes(this, ui->lineEdit_cod_cliente->text());
-            clien->exec();
+        QMessageBox msgbox(this);
+        msgbox.setText("Crear cliente");
+        msgbox.setInformativeText("Ese cliente no existe. \n¿Desea Crearlo?");
+        msgbox.setStandardButtons(QMessageBox::Ok | QMessageBox::Cancel);
+        msgbox.setDefaultButton(QMessageBox::Cancel);
+        if (msgbox.exec() == QMessageBox::Ok) {
+            Clientes clienDlg(this, ui->lineEdit_cod_cliente->text());
+            clienDlg.exec();
             ui->lineEdit_nobre_cliente->setText(
                 base.nombreCliente(ui->lineEdit_cod_cliente->text()));
 
@@ -1456,6 +1603,18 @@ void Tpv::on_lineEdit_cod_cliente_editingFinished() {
     } else {
         ui->labelVale->setNum(0);
         idVale = 0;
+    }
+
+    // Persistir el cambio de cliente en ticket_tmp para que se conserve al cambiar entre tickets
+    const int idCliActual = ui->lineEdit_cod_cliente->text().toInt();
+    if (ticketActual > 0 && idCliActual > 0
+        && base.actualizarClienteTicketTmp(ticketActual, idCliActual)) {
+        recuperarTicketsPendientes();
+    }
+
+    // Reevaluar promociones exclusivas de fidelidad al cambiar de cliente
+    if (modeloTicket && modeloTicket->rowCount() > 0) {
+        aplicarPromocionesTicketActual();
     }
 
     ui->lineEdit_cod->setFocus();
@@ -1481,8 +1640,16 @@ void Tpv::on_lineEdit_precio_returnPressed() {}
 
 void Tpv::on_tableView_doubleClicked(const QModelIndex &index)
 {
+    if (!index.isValid()) {
+        return;
+    }
     QModelIndex indice = modeloTicket->index(index.row(), 0);
     int idModeloTicket = indice.row();
+    const int idLineaTmp = modeloTicket->record(idModeloTicket).value(0).toInt();
+    // Ignorar doble clic en líneas automáticas de descuento o regalo
+    if (MotorPromociones::esLineaAutoPromo(conf->getConexionLocal(), idLineaTmp)) {
+        return;
+    }
     ui->lineEdit_cod->setText(modeloTicket->data(modeloTicket->index(idModeloTicket, 2)).toString());
     ui->lineEdit_desc->setText(
         modeloTicket->data(modeloTicket->index(idModeloTicket, 3)).toString());
@@ -1492,7 +1659,10 @@ void Tpv::on_tableView_doubleClicked(const QModelIndex &index)
     ui->lineEdit_descuento->setText(
         modeloTicket->data(modeloTicket->index(idModeloTicket, 7)).toString());
     ui->lineEdit_6->setText(modeloTicket->data(modeloTicket->index(idModeloTicket, 8)).toString());
-    modeloTicket->removeRow(ui->tableView->currentIndex().row());
+    modeloTicket->removeRow(idModeloTicket);
+    MotorPromociones::eliminarRegistroLinea(conf->getConexionLocal(), idLineaTmp);
+    actualizarParrillaVentas();
+    aplicarPromocionesTicketActual();
 }
 
 void Tpv::on_tableView_clicked(const QModelIndex &index)
@@ -2090,43 +2260,41 @@ void Tpv::on_btn_encargo_clicked()
         
         if (!query.exec()) {
             QMessageBox::critical(this, "Error", "No se pudo guardar el encargo:\n" + query.lastError().text());
-        } else {
-            int idNuevoEncargo = query.lastInsertId().toInt();
+            return;
+        }
+        int idNuevoEncargo = query.lastInsertId().toInt();
 
-            // Insertar las líneas de productos en encargos_lineas
-            QSqlQuery qLin(QSqlDatabase::database(conf->getConexionLocal()));
-            qLin.prepare("INSERT INTO encargos_lineas (id_encargo, cod_articulo, descripcion, cantidad, pvp) VALUES (?, ?, ?, ?, ?)");
-            for (const LineaEncargo &l : lineasDialog) {
-                qLin.bindValue(0, idNuevoEncargo);
-                qLin.bindValue(1, l.codArticulo);
-                qLin.bindValue(2, l.descripcion);
-                qLin.bindValue(3, l.cantidad);
-                qLin.bindValue(4, l.pvp);
-                qLin.exec();
-            }
+        // Insertar las líneas de productos en encargos_lineas
+        QSqlQuery qLin(QSqlDatabase::database(conf->getConexionLocal()));
+        qLin.prepare("INSERT INTO encargos_lineas (id_encargo, cod_articulo, descripcion, cantidad, pvp) VALUES (?, ?, ?, ?, ?)");
+        for (const LineaEncargo &l : lineasDialog) {
+            qLin.bindValue(0, idNuevoEncargo);
+            qLin.bindValue(1, l.codArticulo);
+            qLin.bindValue(2, l.descripcion);
+            qLin.bindValue(3, l.cantidad);
+            qLin.bindValue(4, l.pvp);
+            qLin.exec();
+        }
 
-            baseDatos base;
-            base.crearNota(conf->getConexionLocal(),
-                           QString("Encargo #%1: %2").arg(QString::number(idNuevoEncargo), dialog.getDescArticulo()),
-                           QString("Encargo #%1\nCliente ID: %2\nProductos: %3\nForma Pago Anticipo: %4\nNotas: %5").arg(QString::number(idNuevoEncargo), finalCodCliente, QString::number(lineasDialog.size()), formaPago, notas),
-                           usuarioSistema,
-                           "",
-                           "Alta");
-            
-            QMessageBox::information(this, "Éxito", "Encargo creado y guardado.");
+        baseDatos base;
+        base.crearNota(conf->getConexionLocal(),
+                       QString("Encargo #%1: %2").arg(QString::number(idNuevoEncargo), dialog.getDescArticulo()),
+                       QString("Encargo #%1\nCliente ID: %2\nProductos: %3\nForma Pago Anticipo: %4\nNotas: %5").arg(QString::number(idNuevoEncargo), finalCodCliente, QString::number(lineasDialog.size()), formaPago, notas),
+                       usuarioSistema,
+                       "",
+                       "Alta");
 
-            // Si el usuario indicó que se imprima comprobante por la impresora de tickets
-            if (dialog.getImprimirTicket()) {
-                ImprimirTicket::imprimirComprobanteEncargo(idNuevoEncargo,
-                                                          finalCodCliente,
-                                                          finalCodArticulo,
-                                                          dialog.getDescArticulo(),
-                                                          cantidad,
-                                                          anticipo,
-                                                          formaPago,
-                                                          notas,
-                                                          usuarioSistema);
-            }
+        // Si el usuario indicó que se imprima comprobante por la impresora de tickets
+        if (dialog.getImprimirTicket()) {
+            ImprimirTicket::imprimirComprobanteEncargo(idNuevoEncargo,
+                                                      finalCodCliente,
+                                                      finalCodArticulo,
+                                                      dialog.getDescArticulo(),
+                                                      cantidad,
+                                                      anticipo,
+                                                      formaPago,
+                                                      notas,
+                                                      usuarioSistema);
         }
         
         // Si hay un anticipo, registrarlo en los movimientos de caja en efectivo solo si la forma de pago es en EFECTIVO.
@@ -2139,9 +2307,10 @@ void Tpv::on_btn_encargo_clicked()
                 QStringList datosES;
                 datosES.append(QDate::currentDate().toString("yyyy-MM-dd"));
                 datosES.append(QTime::currentTime().toString("hh:mm:ss"));
-                datosES.append(QString::number(anticipo));
+                datosES.append(QString::number(anticipo, 'f', 2));
                 datosES.append("1"); // ID motivo ingreso en caja
-                datosES.append(QString("Anticipo Encargo (Efectivo) [Cliente %1] - %2").arg(codCliente, codArticulo));
+                datosES.append(QString("Anticipo Encargo (Efectivo) [Cliente %1] - %2")
+                                   .arg(finalCodCliente, finalCodArticulo));
                 
                 if (!base.insertarES(datosES, conf->getConexionLocal(), conf->getUsuario())) {
                     QMessageBox::warning(this, "Aviso", "El encargo se guardó, pero no se pudo registrar el anticipo en el cajón de efectivo.");
@@ -2174,11 +2343,11 @@ void Tpv::on_btn_encargo_clicked()
  * @param idVale   ID del vale a marcar como usado
  * @param cantVale Importe del vale (se descuenta en el ticket)
  */
-void Tpv::usarVale(int ticket, int idVale, double cantVale)
+void Tpv::usarVale(const QString &serie, int idVale, double cantVale)
 {
     // --- 1. Grabar línea negativa de descuento en el ticket ---
     QStringList lineaTicket;
-    lineaTicket.append(QString::number(ticket));
+    lineaTicket.append(serie);
     lineaTicket.append("9999999999999");          // código reservado para vales
     lineaTicket.append("Vale fidelidad");
     lineaTicket.append("1");                       // cantidad

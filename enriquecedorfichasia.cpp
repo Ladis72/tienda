@@ -146,9 +146,22 @@ void EnriquecedorFichasIA::guardarClaveTavily(const QString &apiKey)
 /**
  * @brief Cancela cualquier operación de red en curso.
  */
+void EnriquecedorFichasIA::abortarRepliesActivos()
+{
+    const auto copia = m_repliesActivos;
+    m_repliesActivos.clear();
+    for (const QPointer<QNetworkReply> &r : copia) {
+        if (r && r->isRunning()) {
+            r->abort();
+        }
+    }
+}
+
 void EnriquecedorFichasIA::cancelar()
 {
     m_cancelado = true;
+    ++m_generacion;
+    abortarRepliesActivos();
 }
 
 /**
@@ -161,6 +174,8 @@ void EnriquecedorFichasIA::procesarArticulo(const QString &ean,
                                             const QString &formato,
                                             const QString &notasPrevias)
 {
+    ++m_generacion;
+    abortarRepliesActivos();
     m_cancelado = false;
     m_ean = ean.trimmed();
     m_descripcion = descripcion.trimmed();
@@ -207,10 +222,16 @@ void EnriquecedorFichasIA::paso1_consultarOpenFacts()
         req.setTransferTimeout(10000); // 10 segundos timeout
 
         QNetworkReply *reply = m_netManager->get(req);
+        m_repliesActivos.append(reply);
+        const quint64 gen = m_generacion;
         bool esBeauty = urlStr.contains("openbeautyfacts");
 
-        connect(reply, &QNetworkReply::finished, this, [this, reply, esBeauty]() {
+        connect(reply, &QNetworkReply::finished, this, [this, reply, esBeauty, gen]() {
             reply->deleteLater();
+            m_repliesActivos.removeAll(reply);
+            if (m_cancelado || gen != m_generacion) {
+                return;
+            }
             m_openFactsPendientes--;
 
             if (reply->error() == QNetworkReply::NoError) {
@@ -350,9 +371,15 @@ void EnriquecedorFichasIA::paso2_consultarSerper()
 
     QByteArray jsonData = QJsonDocument(body).toJson();
     QNetworkReply *reply = m_netManager->post(req, jsonData);
+    m_repliesActivos.append(reply);
+    const quint64 gen = m_generacion;
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply, slugFab, consulta]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, slugFab, consulta, gen]() {
         reply->deleteLater();
+        m_repliesActivos.removeAll(reply);
+        if (m_cancelado || gen != m_generacion) {
+            return;
+        }
         m_serperPendientes--;
 
         bool exitoSerper = false;
@@ -440,9 +467,15 @@ void EnriquecedorFichasIA::consultarTavily(const QString &consulta, const QStrin
 
     QByteArray jsonData = QJsonDocument(body).toJson();
     QNetworkReply *reply = m_netManager->post(req, jsonData);
+    m_repliesActivos.append(reply);
+    const quint64 gen = m_generacion;
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply, slugFab]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, slugFab, gen]() {
         reply->deleteLater();
+        m_repliesActivos.removeAll(reply);
+        if (m_cancelado || gen != m_generacion) {
+            return;
+        }
 
         if (reply->error() == QNetworkReply::NoError) {
             QByteArray data = reply->readAll();
@@ -537,7 +570,14 @@ void EnriquecedorFichasIA::paso3_descargarPaginasWeb()
         req.setTransferTimeout(12000); // 12s máximo por web
 
         QNetworkReply *reply = m_netManager->get(req);
-        connect(reply, &QNetworkReply::finished, this, [this, reply, idx]() {
+        m_repliesActivos.append(reply);
+        const quint64 gen = m_generacion;
+        connect(reply, &QNetworkReply::finished, this, [this, reply, idx, gen]() {
+            m_repliesActivos.removeAll(reply);
+            if (m_cancelado || gen != m_generacion) {
+                reply->deleteLater();
+                return;
+            }
             onPaginaWebDescargada(reply, idx);
         });
     }
@@ -721,7 +761,14 @@ void EnriquecedorFichasIA::paso4_extraerConOllama()
     req.setTransferTimeout(180000); // 3 minutos timeout
 
     QNetworkReply *reply = m_netManager->post(req, QJsonDocument(payload).toJson());
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    m_repliesActivos.append(reply);
+    const quint64 gen = m_generacion;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, gen]() {
+        m_repliesActivos.removeAll(reply);
+        if (m_cancelado || gen != m_generacion) {
+            reply->deleteLater();
+            return;
+        }
         onOllamaTerminado(reply);
     });
 }

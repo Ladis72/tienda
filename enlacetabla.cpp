@@ -72,7 +72,7 @@ public:
         std::function<QString(const QModelIndex &)> extractor;
         QPointer<QWidget> parentDialog;
         QPointer<EnlaceTablaDelegate> delegate;
-        QAbstractItemDelegate *prevDelegate = nullptr;
+        QPointer<QAbstractItemDelegate> prevDelegate;
     };
 
     explicit EnlaceTablaController(QTableView *view)

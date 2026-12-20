@@ -116,6 +116,9 @@ void Clientes::inicializarComponentes() {
       ui->comboBoxAgrupacion->setItemData(2, "semana");
       ui->comboBoxAgrupacion->setItemData(3, "dia");
     }
+
+    // Inicializar desplegable de ámbito / tiendas (Local, Nube o conexiones directas)
+    inicializarOrigenes();
   }
 
   // Mostrar/ocultar el bloque de dirección de envío alternativa según el checkbox
@@ -407,47 +410,10 @@ void Clientes::cargarCompras() {
 
   QSqlDatabase dbNube;
   bool usarNubeParaRemotas = false;
-  if (ui->checkBoxTiendasConectadas->isChecked()) {
-    dbNube = base.obtenerConexionNube();
-    if (dbNube.isValid() && dbNube.isOpen()) {
-      usarNubeParaRemotas = true;
-    }
-  }
-
-  int idTiendaLocal = conf ? conf->getIdTienda() : 1;
-  QList<int> idsTiendasReales;
-  QStringList idsTiendasStr;
-  {
-    QSqlQuery qT(QSqlDatabase::database(nombreConexionLocal));
-    if (qT.exec("SELECT id FROM tiendas WHERE id > 0 AND LOWER(COALESCE(nombre, '')) NOT LIKE '%ladiscasa%' AND LOWER(COALESCE(nombre, '')) NOT LIKE '%sucursal%' AND LOWER(COALESCE(nombre, '')) NOT LIKE '%prueba%'")) {
-      while (qT.next()) {
-        int idT = qT.value(0).toInt();
-        idsTiendasReales << idT;
-        idsTiendasStr << QString::number(idT);
-      }
-    }
-    if (idsTiendasStr.isEmpty()) {
-      idsTiendasReales = {1, 2, 3};
-      idsTiendasStr = {"1", "2", "3"};
-    }
-  }
-  const bool esTiendaComercialLocal = idsTiendasReales.contains(idTiendaLocal);
-  const QString inTiendasSql = idsTiendasStr.join(", ");
-
   QStringList conexionesConsultar;
-  // Si estamos en PC de desarrollo (no registrado como tienda comercial) con tiendas conectadas y Nube activa,
-  // consultamos las tiendas comerciales directamente desde la Nube.
-  if (!(usarNubeParaRemotas && !esTiendaComercialLocal)) {
-    conexionesConsultar << nombreConexionLocal;
-  }
-  if (ui->checkBoxTiendasConectadas->isChecked() && !usarNubeParaRemotas) {
-    QStringList activas = conf ? conf->getNombreConexionesActivas() : listaConexionesRemotas;
-    for (const QString &c : activas) {
-      if (c != nombreConexionLocal && !conexionesConsultar.contains(c)) {
-        conexionesConsultar << c;
-      }
-    }
-  }
+  QString condTiendaNube;
+  resolverAmbitoConsulta(usarNubeParaRemotas, dbNube, conexionesConsultar,
+                         condTiendaNube, "t.id_tienda");
 
   QDate desde = ui->dateEditDesde->date();
   QDate hasta = ui->dateEditHasta->date();
@@ -546,14 +512,10 @@ void Clientes::cargarCompras() {
     }
   }
 
-  // 2. Si la Nube está disponible y se seleccionó ver todas las tiendas, consultar agregaciones en Nube
+  // 2. Si la Nube está disponible y el ámbito seleccionado incluye Nube, consultar agregaciones en Nube
   if (usarNubeParaRemotas) {
     QSqlQuery qNube(dbNube);
     qNube.setForwardOnly(true);
-
-    QString condTiendaNube = esTiendaComercialLocal
-                                 ? QString("t.id_tienda IN (%1) AND t.id_tienda != %2").arg(inTiendasSql).arg(idTiendaLocal)
-                                 : QString("t.id_tienda IN (%1)").arg(inTiendasSql);
 
     QString sqlNube;
     if (mostrarVentasB) {
@@ -713,44 +675,10 @@ void Clientes::cargarTicketsPorRango(const QString &rangoMapeado) {
 
   QSqlDatabase dbNube;
   bool usarNubeParaRemotas = false;
-  if (ui->checkBoxTiendasConectadas->isChecked()) {
-    dbNube = base.obtenerConexionNube();
-    if (dbNube.isValid() && dbNube.isOpen()) {
-      usarNubeParaRemotas = true;
-    }
-  }
-
-  int idTiendaLocal = conf ? conf->getIdTienda() : 1;
-  QList<int> idsTiendasReales;
-  QStringList idsTiendasStr;
-  {
-    QSqlQuery qT(QSqlDatabase::database(nombreConexionLocal));
-    if (qT.exec("SELECT id FROM tiendas WHERE id > 0 AND LOWER(COALESCE(nombre, '')) NOT LIKE '%ladiscasa%' AND LOWER(COALESCE(nombre, '')) NOT LIKE '%sucursal%' AND LOWER(COALESCE(nombre, '')) NOT LIKE '%prueba%'")) {
-      while (qT.next()) {
-        int idT = qT.value(0).toInt();
-        idsTiendasReales << idT;
-        idsTiendasStr << QString::number(idT);
-      }
-    }
-    if (idsTiendasStr.isEmpty()) {
-      idsTiendasReales = {1, 2, 3};
-      idsTiendasStr = {"1", "2", "3"};
-    }
-  }
-  const bool esTiendaComercialLocal = idsTiendasReales.contains(idTiendaLocal);
-  const QString inTiendasSql = idsTiendasStr.join(", ");
-
   QStringList conexionesConsultar;
-  if (!(usarNubeParaRemotas && !esTiendaComercialLocal)) {
-    conexionesConsultar << nombreConexionLocal;
-  }
-  if (ui->checkBoxTiendasConectadas->isChecked() && !usarNubeParaRemotas) {
-    for (const QString &c : listaConexionesRemotas) {
-      if (!conexionesConsultar.contains(c)) {
-        conexionesConsultar << c;
-      }
-    }
-  }
+  QString condTiendaNube;
+  resolverAmbitoConsulta(usarNubeParaRemotas, dbNube, conexionesConsultar,
+                         condTiendaNube, "t.id_tienda");
 
   QString agrupacion = ui->comboBoxAgrupacion->currentData().toString();
   if (agrupacion.isEmpty()) {
@@ -938,9 +866,6 @@ void Clientes::cargarTicketsPorRango(const QString &rangoMapeado) {
     QSqlQuery qNube(dbNube);
     qNube.setForwardOnly(true);
 
-    QString condTiendaNube = esTiendaComercialLocal
-                                 ? QString("t.id_tienda IN (%1) AND t.id_tienda != %2").arg(inTiendasSql).arg(idTiendaLocal)
-                                 : QString("t.id_tienda IN (%1)").arg(inTiendasSql);
     QString filtroRangoNubeSql = rangoMapeado.isEmpty()
                                      ? QString()
                                      : QString(" AND DATE_FORMAT(t.fecha, '%1') = :rango").arg(fmtPeriodoSql);
@@ -1277,8 +1202,10 @@ void Clientes::sincronizarClienteConWooCommerceSiEnlazado(
 
   QPointer<Clientes> self(this);
   m_wcClient->actualizarCliente(
-      wcId, payload, [self, wcId](const WooCommerceRespuesta &resp) {
+      wcId, payload, [self, wcId, idCliente](const WooCommerceRespuesta &resp) {
         if (!self)
+          return;
+        if (self->ui->lineEditCod->text().trimmed().toInt() != idCliente)
           return;
         if (resp.ok) {
           self->ui->labelWcCustomerId->setText(tr("WC ID: #%1 ✓").arg(wcId));
@@ -1372,8 +1299,144 @@ void Clientes::on_lineEditCod_editingFinished() {
   }
 }
 
-// Slot del checkbox unificado de tiendas: recarga ventas y productos
-void Clientes::on_checkBoxTiendasConectadas_clicked() {
+/**
+ * @brief Configura el desplegable de ámbito / tienda (Local, Nube o remoto directo).
+ */
+void Clientes::inicializarOrigenes() {
+  ui->comboBoxOrigen->blockSignals(true);
+  ui->comboBoxOrigen->clear();
+
+  // Opción local por defecto
+  ui->comboBoxOrigen->addItem(tr("💾 Tienda Local"), QVariant(-1));
+  ui->comboBoxOrigen->setItemData(0, QStringLiteral("local"), Qt::UserRole + 1);
+
+  // Asegurar conexión a la nube si está configurada
+  QSqlDatabase dbNube = base.obtenerConexionNube();
+  bool nubeLista = dbNube.isValid() && dbNube.isOpen();
+
+  if (nubeLista) {
+    int idxTodas = ui->comboBoxOrigen->count();
+    ui->comboBoxOrigen->addItem(tr("☁️ Nube: Todas las tiendas"), QVariant(0));
+    ui->comboBoxOrigen->setItemData(idxTodas, QStringLiteral("nube"), Qt::UserRole + 1);
+
+    QSqlQuery qT(dbNube);
+    if (qT.exec("SELECT id, nombre FROM tiendas ORDER BY id")) {
+      while (qT.next()) {
+        int idT = qT.value(0).toInt();
+        QString nomT = qT.value(1).toString().trimmed();
+        if (!nomT.isEmpty()) {
+          int idx = ui->comboBoxOrigen->count();
+          ui->comboBoxOrigen->addItem(tr("☁️ Nube: %1").arg(nomT), QVariant(idT));
+          ui->comboBoxOrigen->setItemData(idx, QStringLiteral("nube"), Qt::UserRole + 1);
+        }
+      }
+    }
+  } else {
+    // Fallback: si no hay nube, listar conexiones remotas directas activas
+    QStringList activas = conf ? conf->getNombreConexionesActivas() : listaConexionesRemotas;
+    QStringList remotas;
+    for (const QString &c : activas) {
+      if (c != nombreConexionLocal && !remotas.contains(c)) {
+        remotas << c;
+      }
+    }
+    if (!remotas.isEmpty()) {
+      int idxTodas = ui->comboBoxOrigen->count();
+      ui->comboBoxOrigen->addItem(tr("🔗 Todas las tiendas (Directo)"), QVariant(0));
+      ui->comboBoxOrigen->setItemData(idxTodas, QStringLiteral("remoto_todas"), Qt::UserRole + 1);
+      for (const QString &c : remotas) {
+        int idx = ui->comboBoxOrigen->count();
+        ui->comboBoxOrigen->addItem(tr("🔗 %1 [Directo]").arg(c), QVariant(0));
+        ui->comboBoxOrigen->setItemData(idx, QStringLiteral("remoto:") + c, Qt::UserRole + 1);
+      }
+    }
+  }
+
+  ui->comboBoxOrigen->blockSignals(false);
+}
+
+int Clientes::idTiendaSeleccionada() const {
+  return ui->comboBoxOrigen->currentData(Qt::UserRole).toInt();
+}
+
+QString Clientes::tipoOrigenSeleccionado() const {
+  return ui->comboBoxOrigen->currentData(Qt::UserRole + 1).toString();
+}
+
+/**
+ * @brief Resuelve las conexiones locales/remotas y la condición SQL de la Nube
+ *        según la opción elegida en comboBoxOrigen.
+ */
+void Clientes::resolverAmbitoConsulta(bool &usarNubeParaRemotas,
+                                      QSqlDatabase &dbNube,
+                                      QStringList &conexionesConsultar,
+                                      QString &condTiendaNube,
+                                      const QString &aliasIdTienda) {
+  usarNubeParaRemotas = false;
+  conexionesConsultar.clear();
+  condTiendaNube.clear();
+
+  const QString tipoOrigen = tipoOrigenSeleccionado();
+  const int idTiendaSel = idTiendaSeleccionada();
+  const QString colTienda = aliasIdTienda.isEmpty() ? QStringLiteral("id_tienda") : aliasIdTienda;
+
+  if (tipoOrigen == QStringLiteral("nube")) {
+    dbNube = base.obtenerConexionNube();
+    if (dbNube.isValid() && dbNube.isOpen()) {
+      usarNubeParaRemotas = true;
+      if (idTiendaSel > 0) {
+        // Tienda concreta seleccionada en la nube: consultar únicamente esa tienda
+        condTiendaNube = QString("%1 = %2").arg(colTienda).arg(idTiendaSel);
+        return;
+      }
+
+      // Todas las tiendas: reutilizar el filtro de tiendas comerciales reales
+      int idTiendaLocal = conf ? conf->getIdTienda() : 1;
+      QList<int> idsTiendasReales;
+      QStringList idsTiendasStr;
+      {
+        QSqlQuery qT(QSqlDatabase::database(nombreConexionLocal));
+        if (qT.exec("SELECT id FROM tiendas WHERE id > 0 AND LOWER(COALESCE(nombre, '')) NOT LIKE '%ladiscasa%' AND LOWER(COALESCE(nombre, '')) NOT LIKE '%sucursal%' AND LOWER(COALESCE(nombre, '')) NOT LIKE '%prueba%'")) {
+          while (qT.next()) {
+            int idT = qT.value(0).toInt();
+            idsTiendasReales << idT;
+            idsTiendasStr << QString::number(idT);
+          }
+        }
+        if (idsTiendasStr.isEmpty()) {
+          idsTiendasReales = {1, 2, 3};
+          idsTiendasStr = {"1", "2", "3"};
+        }
+      }
+      const bool esTiendaComercialLocal = idsTiendasReales.contains(idTiendaLocal);
+      const QString inTiendasSql = idsTiendasStr.join(", ");
+      if (esTiendaComercialLocal) {
+        conexionesConsultar << nombreConexionLocal;
+        condTiendaNube = QString("%1 IN (%2) AND %1 != %3").arg(colTienda, inTiendasSql).arg(idTiendaLocal);
+      } else {
+        condTiendaNube = QString("%1 IN (%2)").arg(colTienda, inTiendasSql);
+      }
+      return;
+    }
+  }
+
+  if (tipoOrigen == QStringLiteral("remoto_todas")) {
+    conexionesConsultar << nombreConexionLocal;
+    QStringList activas = conf ? conf->getNombreConexionesActivas() : listaConexionesRemotas;
+    for (const QString &c : activas) {
+      if (c != nombreConexionLocal && !conexionesConsultar.contains(c)) {
+        conexionesConsultar << c;
+      }
+    }
+  } else if (tipoOrigen.startsWith(QStringLiteral("remoto:"))) {
+    conexionesConsultar << tipoOrigen.mid(7);
+  } else {
+    conexionesConsultar << nombreConexionLocal;
+  }
+}
+
+// Slot del desplegable unificado de tiendas: recarga ventas y productos
+void Clientes::on_comboBoxOrigen_currentIndexChanged(int /*index*/) {
   cargarCompras();
   if (ui->radioButtonCantidad->isChecked())
     on_radioButtonCantidad_clicked();
@@ -1452,45 +1515,10 @@ void Clientes::on_radioButtonCantidad_clicked() {
 
   QSqlDatabase dbNube;
   bool usarNubeParaRemotas = false;
-  if (ui->checkBoxTiendasConectadas->isChecked()) {
-    dbNube = base.obtenerConexionNube();
-    if (dbNube.isValid() && dbNube.isOpen()) {
-      usarNubeParaRemotas = true;
-    }
-  }
-
-  int idTiendaLocal = conf ? conf->getIdTienda() : 1;
-  QList<int> idsTiendasReales;
-  QStringList idsTiendasStr;
-  {
-    QSqlQuery qT(QSqlDatabase::database(nombreConexionLocal));
-    if (qT.exec("SELECT id FROM tiendas WHERE id > 0 AND LOWER(COALESCE(nombre, '')) NOT LIKE '%ladiscasa%' AND LOWER(COALESCE(nombre, '')) NOT LIKE '%sucursal%' AND LOWER(COALESCE(nombre, '')) NOT LIKE '%prueba%'")) {
-      while (qT.next()) {
-        int idT = qT.value(0).toInt();
-        idsTiendasReales << idT;
-        idsTiendasStr << QString::number(idT);
-      }
-    }
-    if (idsTiendasStr.isEmpty()) {
-      idsTiendasReales = {1, 2, 3};
-      idsTiendasStr = {"1", "2", "3"};
-    }
-  }
-  const bool esTiendaComercialLocal = idsTiendasReales.contains(idTiendaLocal);
-  const QString inTiendasSql = idsTiendasStr.join(", ");
-
   QStringList conexiones;
-  if (!(usarNubeParaRemotas && !esTiendaComercialLocal)) {
-    conexiones << nombreConexionLocal;
-  }
-  if (ui->checkBoxTiendasConectadas->isChecked() && !usarNubeParaRemotas) {
-    QStringList activas = conf ? conf->getNombreConexionesActivas() : listaConexionesRemotas;
-    for (const QString &c : activas) {
-      if (c != nombreConexionLocal && !conexiones.contains(c)) {
-        conexiones << c;
-      }
-    }
-  }
+  QString condTiendaNube;
+  resolverAmbitoConsulta(usarNubeParaRemotas, dbNube, conexiones,
+                         condTiendaNube, "t.id_tienda");
 
   QMap<QString, QPair<QString, double>> totales; // cod -> (desc, cant)
 
@@ -1516,10 +1544,6 @@ void Clientes::on_radioButtonCantidad_clicked() {
   if (usarNubeParaRemotas) {
     QSqlQuery qNube(dbNube);
     qNube.setForwardOnly(true);
-
-    QString condTiendaNube = esTiendaComercialLocal
-                                 ? QString("t.id_tienda IN (%1) AND t.id_tienda != %2").arg(inTiendasSql).arg(idTiendaLocal)
-                                 : QString("t.id_tienda IN (%1)").arg(inTiendasSql);
 
     QString sqlNube;
     if (mostrarVentasB) {
@@ -1615,45 +1639,10 @@ void Clientes::on_radioButtonFecha_clicked() {
 
   QSqlDatabase dbNube;
   bool usarNubeParaRemotas = false;
-  if (ui->checkBoxTiendasConectadas->isChecked()) {
-    dbNube = base.obtenerConexionNube();
-    if (dbNube.isValid() && dbNube.isOpen()) {
-      usarNubeParaRemotas = true;
-    }
-  }
-
-  int idTiendaLocal = conf ? conf->getIdTienda() : 1;
-  QList<int> idsTiendasReales;
-  QStringList idsTiendasStr;
-  {
-    QSqlQuery qT(QSqlDatabase::database(nombreConexionLocal));
-    if (qT.exec("SELECT id FROM tiendas WHERE id > 0 AND LOWER(COALESCE(nombre, '')) NOT LIKE '%ladiscasa%' AND LOWER(COALESCE(nombre, '')) NOT LIKE '%sucursal%' AND LOWER(COALESCE(nombre, '')) NOT LIKE '%prueba%'")) {
-      while (qT.next()) {
-        int idT = qT.value(0).toInt();
-        idsTiendasReales << idT;
-        idsTiendasStr << QString::number(idT);
-      }
-    }
-    if (idsTiendasStr.isEmpty()) {
-      idsTiendasReales = {1, 2, 3};
-      idsTiendasStr = {"1", "2", "3"};
-    }
-  }
-  const bool esTiendaComercialLocal = idsTiendasReales.contains(idTiendaLocal);
-  const QString inTiendasSql = idsTiendasStr.join(", ");
-
   QStringList conexiones;
-  if (!(usarNubeParaRemotas && !esTiendaComercialLocal)) {
-    conexiones << nombreConexionLocal;
-  }
-  if (ui->checkBoxTiendasConectadas->isChecked() && !usarNubeParaRemotas) {
-    QStringList activas = conf ? conf->getNombreConexionesActivas() : listaConexionesRemotas;
-    for (const QString &c : activas) {
-      if (c != nombreConexionLocal && !conexiones.contains(c)) {
-        conexiones << c;
-      }
-    }
-  }
+  QString condTiendaNube;
+  resolverAmbitoConsulta(usarNubeParaRemotas, dbNube, conexiones,
+                         condTiendaNube, "t.id_tienda");
 
   const int LIMITE_LINEAS_FECHA = 1000;
 
@@ -1699,10 +1688,6 @@ void Clientes::on_radioButtonFecha_clicked() {
   if (usarNubeParaRemotas) {
     QSqlQuery qNube(dbNube);
     qNube.setForwardOnly(true);
-
-    QString condTiendaNube = esTiendaComercialLocal
-                                 ? QString("t.id_tienda IN (%1) AND t.id_tienda != %2").arg(inTiendasSql).arg(idTiendaLocal)
-                                 : QString("t.id_tienda IN (%1)").arg(inTiendasSql);
 
     QString sqlNube;
     if (mostrarVentasB) {

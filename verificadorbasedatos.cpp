@@ -528,58 +528,79 @@ void VerificadorBaseDatos::on_pushButtonCorregir_clicked()
             // eliminando únicamente los lotes que queden a 0 sin alterar el stock neto del artículo.
             if (c.id == "stock_negativo_lotes") {
                 QSqlQuery qEans(db);
-                if (qEans.exec("SELECT DISTINCT l1.ean FROM lotes l1 WHERE l1.cantidad < 0 "
-                               "AND EXISTS (SELECT 1 FROM lotes l2 WHERE l2.ean = l1.ean AND l2.cantidad > 0)")) {
-                    while (qEans.next()) {
-                        const QString ean = qEans.value(0).toString();
-                        QSqlQuery qNeg(db);
-                        qNeg.prepare("SELECT id, cantidad FROM lotes WHERE ean = ? AND cantidad < 0 ORDER BY fecha ASC, id ASC");
-                        qNeg.addBindValue(ean);
-                        if (!qNeg.exec()) continue;
+                if (!qEans.exec("SELECT DISTINCT l1.ean FROM lotes l1 WHERE l1.cantidad < 0 "
+                                "AND EXISTS (SELECT 1 FROM lotes l2 WHERE l2.ean = l1.ean AND l2.cantidad > 0)")) {
+                    todoOk = false;
+                    break;
+                }
+                while (qEans.next() && todoOk) {
+                    const QString ean = qEans.value(0).toString();
+                    QSqlQuery qNeg(db);
+                    qNeg.prepare("SELECT id, cantidad FROM lotes WHERE ean = ? AND cantidad < 0 ORDER BY fecha ASC, id ASC");
+                    qNeg.addBindValue(ean);
+                    if (!qNeg.exec()) {
+                        todoOk = false;
+                        break;
+                    }
 
-                        while (qNeg.next()) {
-                            const int idNeg = qNeg.value(0).toInt();
-                            double faltaCompensar = qAbs(qNeg.value(1).toDouble());
+                    while (qNeg.next() && todoOk) {
+                        const int idNeg = qNeg.value(0).toInt();
+                        double faltaCompensar = qAbs(qNeg.value(1).toDouble());
 
-                            QSqlQuery qPos(db);
-                            qPos.prepare("SELECT id, cantidad FROM lotes WHERE ean = ? AND cantidad > 0 ORDER BY fecha ASC, id ASC");
-                            qPos.addBindValue(ean);
-                            if (!qPos.exec()) break;
+                        QSqlQuery qPos(db);
+                        qPos.prepare("SELECT id, cantidad FROM lotes WHERE ean = ? AND cantidad > 0 ORDER BY fecha ASC, id ASC");
+                        qPos.addBindValue(ean);
+                        if (!qPos.exec()) {
+                            todoOk = false;
+                            break;
+                        }
 
-                            while (qPos.next() && faltaCompensar > 0.0001) {
-                                const int idPos = qPos.value(0).toInt();
-                                const double dispPos = qPos.value(1).toDouble();
-                                const double descontar = qMin(dispPos, faltaCompensar);
+                        while (qPos.next() && faltaCompensar > 0.0001) {
+                            const int idPos = qPos.value(0).toInt();
+                            const double dispPos = qPos.value(1).toDouble();
+                            const double descontar = qMin(dispPos, faltaCompensar);
 
-                                QSqlQuery qUpPos(db);
-                                if (qFuzzyIsNull(dispPos - descontar)) {
-                                    qUpPos.prepare("DELETE FROM lotes WHERE id = ?");
-                                    qUpPos.addBindValue(idPos);
-                                } else {
-                                    qUpPos.prepare("UPDATE lotes SET cantidad = cantidad - ? WHERE id = ?");
-                                    qUpPos.addBindValue(descontar);
-                                    qUpPos.addBindValue(idPos);
-                                }
-                                qUpPos.exec();
-                                faltaCompensar -= descontar;
-                            }
-
-                            QSqlQuery qUpNeg(db);
-                            if (faltaCompensar <= 0.0001) {
-                                qUpNeg.prepare("DELETE FROM lotes WHERE id = ?");
-                                qUpNeg.addBindValue(idNeg);
+                            QSqlQuery qUpPos(db);
+                            if (qFuzzyIsNull(dispPos - descontar)) {
+                                qUpPos.prepare("DELETE FROM lotes WHERE id = ?");
+                                qUpPos.addBindValue(idPos);
                             } else {
-                                qUpNeg.prepare("UPDATE lotes SET cantidad = ? WHERE id = ?");
-                                qUpNeg.addBindValue(-faltaCompensar);
-                                qUpNeg.addBindValue(idNeg);
+                                qUpPos.prepare("UPDATE lotes SET cantidad = cantidad - ? WHERE id = ?");
+                                qUpPos.addBindValue(descontar);
+                                qUpPos.addBindValue(idPos);
                             }
-                            qUpNeg.exec();
+                            if (!qUpPos.exec()) {
+                                todoOk = false;
+                                break;
+                            }
+                            faltaCompensar -= descontar;
+                        }
+                        if (!todoOk) break;
+
+                        QSqlQuery qUpNeg(db);
+                        if (faltaCompensar <= 0.0001) {
+                            qUpNeg.prepare("DELETE FROM lotes WHERE id = ?");
+                            qUpNeg.addBindValue(idNeg);
+                        } else {
+                            qUpNeg.prepare("UPDATE lotes SET cantidad = ? WHERE id = ?");
+                            qUpNeg.addBindValue(-faltaCompensar);
+                            qUpNeg.addBindValue(idNeg);
+                        }
+                        if (!qUpNeg.exec()) {
+                            todoOk = false;
+                            break;
                         }
                     }
                 }
-                QSqlQuery qCleanZero(db);
-                qCleanZero.exec("DELETE FROM lotes WHERE cantidad = 0");
-                correccionesRealizadas.append(QString("%1 (%2 artículos compensados)").arg(c.titulo).arg(c.totalErrores));
+                if (todoOk) {
+                    QSqlQuery qCleanZero(db);
+                    if (!qCleanZero.exec("DELETE FROM lotes WHERE cantidad = 0")) {
+                        todoOk = false;
+                    } else {
+                        correccionesRealizadas.append(QString("%1 (%2 artículos compensados)").arg(c.titulo).arg(c.totalErrores));
+                    }
+                }
+                if (!todoOk) break;
                 continue;
             }
 

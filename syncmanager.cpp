@@ -19,6 +19,8 @@
 #include <QTcpSocket>
 #include <QTimeZone>
 #include <QTimer>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QUuid>
 #include <QtConcurrent>
 
@@ -40,6 +42,14 @@ static QString escaparSql(QString s) {
 /// Instancia singleton global
 SyncManager *SyncManager::s_instance = nullptr;
 
+static QMutex s_mutexParamsNube;
+static SyncManager::ParamsConexionNube s_paramsNube;
+
+SyncManager::ParamsConexionNube SyncManager::obtenerParamsNube() {
+  QMutexLocker locker(&s_mutexParamsNube);
+  return s_paramsNube;
+}
+
 /// Nombre de la conexión Qt para la BD en la nube (no "DB", que es la local)
 const QString SyncManager::CONEXION_NUBE = "NUBE";
 
@@ -48,9 +58,11 @@ const QStringList SyncManager::TABLAS_MAESTRAS = {
     "familias",  "fabricantes",    "proveedores",    "fpago",
     "impuestos", "formatos",       "motivosEntrada",
     "articulos", // depende de familias y fabricantes
+    "articulo_packs", // depende de articulos
     "clientes",
     "codaux", // depende de articulos
     "tiendas",   "usuarios",       "permisos",
+    "promociones", "promocion_articulos", "promocion_tiendas",
     "vales", // vales de fidelidad (estado se propaga via nube)
     "ia_config", "ia_conocimiento"};
 
@@ -78,8 +90,8 @@ const QMap<QString, QStringList> SyncManager::CAMPOS_EXCLUIDOS = {
 
 SyncManager::SyncManager(QObject *parent)
     : QObject(parent), m_timerPing(new QTimer(this)),
-      m_timerSync(new QTimer(this)), m_hayConexion(false), m_idTiendaLocal(0),
-      m_syncActivo(false) {
+      m_timerSync(new QTimer(this)), m_hayConexion(false),
+      m_syncActivo(false), m_idTiendaLocal(0) {
   s_instance = this;
 
   // Comprobación de conexión cada 30 segundos
@@ -443,6 +455,18 @@ bool SyncManager::conectarNube() {
     return false;
   }
 
+  // Guardar una copia thread-safe de los parámetros para hilos secundarios (sin clonar QSqlDatabase)
+  {
+    QMutexLocker locker(&s_mutexParamsNube);
+    s_paramsNube.host = dbNube.hostName();
+    s_paramsNube.port = dbNube.port();
+    s_paramsNube.dbName = dbNube.databaseName();
+    s_paramsNube.user = dbNube.userName();
+    s_paramsNube.pass = dbNube.password();
+    s_paramsNube.connectOptions = dbNube.connectOptions();
+    s_paramsNube.valido = true;
+  }
+
   // Forzar zona horaria UTC para que los updated_at sean universales
   QSqlQuery qTZ(dbNube);
   qTZ.exec("SET time_zone = '+00:00'");
@@ -762,68 +786,68 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
         if (tabla == "tickets") {
           del.prepare("DELETE FROM `tickets_nube` WHERE `id_tienda` = ? AND "
                       "`ticket` = ?");
-          del.addBindValue(m_idTiendaLocal);
+          del.addBindValue(m_idTiendaLocal.load());
           del.addBindValue(idReg);
         } else if (tabla == "ticketss") {
           del.prepare("DELETE FROM `ticketss_nube` WHERE `id_tienda` = ? AND "
                       "`ticket` = ?");
-          del.addBindValue(m_idTiendaLocal);
+          del.addBindValue(m_idTiendaLocal.load());
           del.addBindValue(idReg);
         } else if (tabla == "lineasticket") {
           del.prepare("DELETE FROM `lineasticket_nube` WHERE `id_tienda` = ? "
                       "AND `id_local` = ?");
-          del.addBindValue(m_idTiendaLocal);
+          del.addBindValue(m_idTiendaLocal.load());
           del.addBindValue(idReg);
         } else if (tabla == "arqueos") {
           del.prepare("DELETE FROM `arqueos_nube` WHERE `id_tienda` = ? AND "
                       "`id_local` = ?");
-          del.addBindValue(m_idTiendaLocal);
+          del.addBindValue(m_idTiendaLocal.load());
           del.addBindValue(idReg);
         } else if (tabla == "pedidos") {
           del.prepare("DELETE FROM `pedidos_nube` WHERE `id_tienda` = ? AND "
                       "`id_local` = ?");
-          del.addBindValue(m_idTiendaLocal);
+          del.addBindValue(m_idTiendaLocal.load());
           del.addBindValue(idReg);
         } else if (tabla == "lineaspedido") {
           del.prepare("DELETE FROM `lineaspedido_nube` WHERE `id_tienda` = ? "
                       "AND `id_local` = ?");
-          del.addBindValue(m_idTiendaLocal);
+          del.addBindValue(m_idTiendaLocal.load());
           del.addBindValue(idReg);
         } else if (tabla == "facturas") {
           del.prepare("DELETE FROM `facturas_nube` WHERE `id_tienda` = ? "
                       "AND `id_local` = ?");
-          del.addBindValue(m_idTiendaLocal);
+          del.addBindValue(m_idTiendaLocal.load());
           del.addBindValue(idReg);
         } else if (tabla == "albaranes") {
           del.prepare("DELETE FROM `albaranes_nube` WHERE `id_tienda` = ? "
                       "AND `id_local` = ?");
-          del.addBindValue(m_idTiendaLocal);
+          del.addBindValue(m_idTiendaLocal.load());
           del.addBindValue(idReg);
         } else if (tabla == "salidaGenero") {
           del.prepare("DELETE FROM `salidas_nube` WHERE `id_tienda_origen` = ? "
                       "AND `id_local` = ?");
-          del.addBindValue(m_idTiendaLocal);
+          del.addBindValue(m_idTiendaLocal.load());
           del.addBindValue(idReg);
         } else if (tabla == "entradasSalidas") {
           del.prepare("DELETE FROM `entradasalida_nube` WHERE `id_tienda` = ? "
                       "AND `id_local` = ?");
-          del.addBindValue(m_idTiendaLocal);
+          del.addBindValue(m_idTiendaLocal.load());
           del.addBindValue(idReg);
         } else if (tabla == "lotes") {
           del.prepare("DELETE FROM `stock_tiendas_nube` WHERE `id_tienda` = ? "
                       "AND `id_local` = ?");
-          del.addBindValue(m_idTiendaLocal);
+          del.addBindValue(m_idTiendaLocal.load());
           del.addBindValue(idReg);
         } else if (tabla == "ia_logs_peticiones") {
           del.prepare("DELETE FROM `ia_logs_peticiones` WHERE `id_tienda` = ? "
                       "AND `id_local` = ?");
-          del.addBindValue(m_idTiendaLocal);
+          del.addBindValue(m_idTiendaLocal.load());
           del.addBindValue(idReg);
         } else if (tabla == "historico_stock") {
           del.prepare(
               "DELETE FROM `historico_stock_nube` WHERE `id_tienda` = ? "
               "AND `id_local` = ?");
-          del.addBindValue(m_idTiendaLocal);
+          del.addBindValue(m_idTiendaLocal.load());
           del.addBindValue(idReg);
         }
         ok = del.exec();
@@ -848,7 +872,7 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
                 "descuento=VALUES(descuento), total=VALUES(total), "
                 "fpago=VALUES(fpago), cobrado=VALUES(cobrado), "
                 "entrega=VALUES(entrega), cambio=VALUES(cambio)");
-            ins.addBindValue(m_idTiendaLocal);
+            ins.addBindValue(m_idTiendaLocal.load());
             ins.addBindValue(rec.value("ticket"));
             ins.addBindValue(
                 rec.value("usuario").toInt() > 0 ? rec.value("usuario") : 1);
@@ -877,7 +901,7 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
                 "descuento=VALUES(descuento), total=VALUES(total), "
                 "fpago=VALUES(fpago), cobrado=VALUES(cobrado), "
                 "entrega=VALUES(entrega), cambio=VALUES(cambio)");
-            ins.addBindValue(m_idTiendaLocal);
+            ins.addBindValue(m_idTiendaLocal.load());
             ins.addBindValue(rec.value("ticket"));
             ins.addBindValue(
                 rec.value("usuario").toInt() > 0 ? rec.value("usuario") : 1);
@@ -905,7 +929,7 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
                         "precio=VALUES(precio), descuento=VALUES(descuento), "
                         "totallinea=VALUES(totallinea), fecha=VALUES(fecha), "
                         "hora=VALUES(hora)");
-            ins.addBindValue(m_idTiendaLocal);
+            ins.addBindValue(m_idTiendaLocal.load());
             ins.addBindValue(rec.value("id"));
             ins.addBindValue(rec.value("nticket"));
             ins.addBindValue(rec.value("cod"));
@@ -931,7 +955,7 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
                 "descuadre=VALUES(descuadre), "
                 "efectivoContado=VALUES(efectivoContado), "
                 "usuario=VALUES(usuario)");
-            ins.addBindValue(m_idTiendaLocal);
+            ins.addBindValue(m_idTiendaLocal.load());
             ins.addBindValue(rec.value("id"));
             ins.addBindValue(rec.value("fecha"));
             ins.addBindValue(rec.value("hora"));
@@ -956,7 +980,7 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
                 "totaliva=VALUES(totaliva), totalre=VALUES(totalre), "
                 "total=VALUES(total), nFactura=VALUES(nFactura), "
                 "notas=VALUES(notas)");
-            ins.addBindValue(m_idTiendaLocal);
+            ins.addBindValue(m_idTiendaLocal.load());
             ins.addBindValue(rec.value("id"));
             ins.addBindValue(rec.value("idProveedor"));
             ins.addBindValue(rec.value("npedido"));
@@ -986,7 +1010,7 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
                 "descuento1=VALUES(descuento1), base=VALUES(base), "
                 "tipoIva=VALUES(tipoIva), totalbase=VALUES(totalbase), "
                 "iva=VALUES(iva), re=VALUES(re), pvp=VALUES(pvp)");
-            ins.addBindValue(m_idTiendaLocal);
+            ins.addBindValue(m_idTiendaLocal.load());
             ins.addBindValue(rec.value("id"));
             ins.addBindValue(rec.value("nDocumento"));
             ins.addBindValue(rec.value("idProveedor"));
@@ -1018,7 +1042,7 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
                 "totalIva=VALUES(totalIva), totalRe=VALUES(totalRe), "
                 "total=VALUES(total), vencimiento=VALUES(vencimiento), "
                 "pagada=VALUES(pagada), notas=VALUES(notas)");
-            ins.addBindValue(m_idTiendaLocal);
+            ins.addBindValue(m_idTiendaLocal.load());
             ins.addBindValue(rec.value("id"));
             ins.addBindValue(rec.value("nFactura"));
             ins.addBindValue(rec.value("fechaFactura"));
@@ -1044,7 +1068,7 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
                 "totalIva=VALUES(totalIva), totalRe=VALUES(totalRe), "
                 "total=VALUES(total), facturada=VALUES(facturada), "
                 "idFactura=VALUES(idFactura), notas=VALUES(notas)");
-            ins.addBindValue(m_idTiendaLocal);
+            ins.addBindValue(m_idTiendaLocal.load());
             ins.addBindValue(rec.value("id"));
             ins.addBindValue(rec.value("nFactura"));
             ins.addBindValue(rec.value("fechaFactura"));
@@ -1068,7 +1092,7 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
                 "descripcion=VALUES(descripcion), cantidad=VALUES(cantidad), "
                 "fechaCaducidad=VALUES(fechaCaducidad), pvp=VALUES(pvp), "
                 "idTienda_destino=VALUES(idTienda_destino)");
-            ins.addBindValue(m_idTiendaLocal);
+            ins.addBindValue(m_idTiendaLocal.load());
             ins.addBindValue(rec.value("id"));
             ins.addBindValue(rec.value("cod"));
             ins.addBindValue(rec.value("fechaEntrada"));
@@ -1087,7 +1111,7 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
                 "hora=VALUES(hora), cantidad=VALUES(cantidad), "
                 "idTiposRentrada=VALUES(idTiposRentrada), "
                 "descripcion=VALUES(descripcion), usuario=VALUES(usuario)");
-            ins.addBindValue(m_idTiendaLocal);
+            ins.addBindValue(m_idTiendaLocal.load());
             ins.addBindValue(rec.value("identradasSalidas"));
             ins.addBindValue(rec.value("fecha"));
             ins.addBindValue(rec.value("hora"));
@@ -1103,7 +1127,7 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
                 "VALUES (?, ?, ?, ?, ?, ?) "
                 "ON DUPLICATE KEY UPDATE cod=VALUES(cod), lote=VALUES(lote), "
                 "fecha=VALUES(fecha), cantidad=VALUES(cantidad)");
-            ins.addBindValue(m_idTiendaLocal);
+            ins.addBindValue(m_idTiendaLocal.load());
             ins.addBindValue(rec.value("id"));
             ins.addBindValue(rec.value("ean"));
             ins.addBindValue(rec.value("lote"));
@@ -1169,7 +1193,7 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
                 "motivo=VALUES(motivo), notas=VALUES(notas), "
                 "usuario=VALUES(usuario), "
                 "fecha_hora=VALUES(fecha_hora)");
-            ins.addBindValue(m_idTiendaLocal);
+            ins.addBindValue(m_idTiendaLocal.load());
             ins.addBindValue(rec.value("id"));
             ins.addBindValue(rec.value("ean"));
             ins.addBindValue(rec.value("lote"));
@@ -1250,15 +1274,19 @@ int SyncManager::subirCambios(const QString &connLocal, const QString &connNube,
                  rec.value(i).toInt() == 0);
             campos << "`id_tienda_origen`";
             valores << (esClienteWeb ? QStringLiteral("0")
-                                     : QString::number(m_idTiendaLocal));
+                                     : QString::number(m_idTiendaLocal.load()));
             updates << "`id_tienda_origen` = VALUES(`id_tienda_origen`)";
             continue;
           }
           QVariant val = rec.value(i);
           QString vStr = "NULL";
           if (!val.isNull()) {
-            if (val.userType() == QMetaType::QDateTime ||
-                val.userType() == QMetaType::QDate) {
+            if (val.userType() == QMetaType::QDate) {
+              QDate d = val.toDate();
+              if (d.isValid()) {
+                vStr = "'" + d.toString("yyyy-MM-dd") + "'";
+              }
+            } else if (val.userType() == QMetaType::QDateTime) {
               QDateTime dt = val.toDateTime();
               // Si la fecha no es válida (p.ej. '0000-00-00'), la enviamos como
               // NULL para evitar errores de sintaxis/formato incorrecto en la
@@ -1377,6 +1405,15 @@ int SyncManager::subirUnificaciones(const QString &connLocal,
     QString perdedor = cola.value(2).toString();
     QString ganador = cola.value(3).toString();
 
+    if (!dbNube.transaction()) {
+      QString err = QString("Error iniciando transacción en nube para unificación %1: %2")
+                        .arg(tabla, dbNube.lastError().text());
+      qDebug() << "SyncManager:" << err;
+      registrarLog(connLocal, "SyncError", usuario, err);
+      continue;
+    }
+
+    bool okUnif = true;
     QSqlQuery ins(dbNube);
     ins.prepare(
         "INSERT INTO sync_unificaciones (tabla, id_perdedor, id_ganador) "
@@ -1430,12 +1467,15 @@ int SyncManager::subirUnificaciones(const QString &connLocal,
                   .arg(dep.tabla, dep.campo));
           qNube.addBindValue(valGanador);
           qNube.addBindValue(valPerdedor);
-          qNube.exec();
+          if (!qNube.exec()) {
+            okUnif = false;
+            break;
+          }
         }
 
         // Actualizar tablas transaccionales consolidadas (*_nube) según la
         // tabla maestra unificada
-        if (tabla == "articulos") {
+        if (okUnif && tabla == "articulos") {
           const QList<QPair<QString, QString>> depsNube = {
               {"lineasticket_nube", "cod"},
               {"lineaspedido_nube", "cod"},
@@ -1447,87 +1487,90 @@ int SyncManager::subirUnificaciones(const QString &connLocal,
                               .arg(par.first, par.second));
             qNube.addBindValue(ganador);
             qNube.addBindValue(perdedor);
-            qNube.exec();
+            if (!qNube.exec()) {
+              okUnif = false;
+              break;
+            }
           }
-        } else if (tabla == "proveedores") {
-          qNube.prepare("UPDATE `pedidos_nube` SET `idProveedor` = ? WHERE "
-                        "`idProveedor` = ?");
-          qNube.addBindValue(ganador);
-          qNube.addBindValue(perdedor);
-          qNube.exec();
-          qNube.prepare("UPDATE `lineaspedido_nube` SET `idProveedor` = ? "
-                        "WHERE `idProveedor` = ?");
-          qNube.addBindValue(ganador);
-          qNube.addBindValue(perdedor);
-          qNube.exec();
-          qNube.prepare("UPDATE `facturas_nube` SET `idProveedor` = ? WHERE "
-                        "`idProveedor` = ?");
-          qNube.addBindValue(ganador);
-          qNube.addBindValue(perdedor);
-          qNube.exec();
-          qNube.prepare("UPDATE `albaranes_nube` SET `idProveedor` = ? WHERE "
-                        "`idProveedor` = ?");
-          qNube.addBindValue(ganador);
-          qNube.addBindValue(perdedor);
-          qNube.exec();
-        } else if (tabla == "clientes") {
-          qNube.prepare(
-              "UPDATE `tickets_nube` SET `cliente` = ? WHERE `cliente` = ?");
-          qNube.addBindValue(ganador);
-          qNube.addBindValue(perdedor);
-          qNube.exec();
-          qNube.prepare(
-              "UPDATE `ticketss_nube` SET `cliente` = ? WHERE `cliente` = ?");
-          qNube.addBindValue(ganador);
-          qNube.addBindValue(perdedor);
-          qNube.exec();
-        } else if (tabla == "fpago") {
-          qNube.prepare(
-              "UPDATE `tickets_nube` SET `fpago` = ? WHERE `fpago` = ?");
-          qNube.addBindValue(ganador);
-          qNube.addBindValue(perdedor);
-          qNube.exec();
-          qNube.prepare(
-              "UPDATE `ticketss_nube` SET `fpago` = ? WHERE `fpago` = ?");
-          qNube.addBindValue(ganador);
-          qNube.addBindValue(perdedor);
-          qNube.exec();
-        } else if (tabla == "usuarios") {
-          qNube.prepare(
-              "UPDATE `tickets_nube` SET `usuario` = ? WHERE `usuario` = ?");
-          qNube.addBindValue(ganador);
-          qNube.addBindValue(perdedor);
-          qNube.exec();
-          qNube.prepare(
-              "UPDATE `ticketss_nube` SET `usuario` = ? WHERE `usuario` = ?");
-          qNube.addBindValue(ganador);
-          qNube.addBindValue(perdedor);
-          qNube.exec();
+        } else if (okUnif && tabla == "proveedores") {
+          const QStringList tablasProv = {"pedidos_nube", "lineaspedido_nube",
+                                          "facturas_nube", "albaranes_nube"};
+          for (const QString &tNube : tablasProv) {
+            qNube.prepare(QString("UPDATE `%1` SET `idProveedor` = ? WHERE `idProveedor` = ?").arg(tNube));
+            qNube.addBindValue(ganador);
+            qNube.addBindValue(perdedor);
+            if (!qNube.exec()) {
+              okUnif = false;
+              break;
+            }
+          }
+        } else if (okUnif && tabla == "clientes") {
+          for (const QString &tNube : {QStringLiteral("tickets_nube"), QStringLiteral("ticketss_nube")}) {
+            qNube.prepare(QString("UPDATE `%1` SET `cliente` = ? WHERE `cliente` = ?").arg(tNube));
+            qNube.addBindValue(ganador);
+            qNube.addBindValue(perdedor);
+            if (!qNube.exec()) {
+              okUnif = false;
+              break;
+            }
+          }
+        } else if (okUnif && tabla == "fpago") {
+          for (const QString &tNube : {QStringLiteral("tickets_nube"), QStringLiteral("ticketss_nube")}) {
+            qNube.prepare(QString("UPDATE `%1` SET `fpago` = ? WHERE `fpago` = ?").arg(tNube));
+            qNube.addBindValue(ganador);
+            qNube.addBindValue(perdedor);
+            if (!qNube.exec()) {
+              okUnif = false;
+              break;
+            }
+          }
+        } else if (okUnif && tabla == "usuarios") {
+          for (const QString &tNube : {QStringLiteral("tickets_nube"), QStringLiteral("ticketss_nube")}) {
+            qNube.prepare(QString("UPDATE `%1` SET `usuario` = ? WHERE `usuario` = ?").arg(tNube));
+            qNube.addBindValue(ganador);
+            qNube.addBindValue(perdedor);
+            if (!qNube.exec()) {
+              okUnif = false;
+              break;
+            }
+          }
         }
 
         // Eliminar el registro perdedor en la nube (o renombrarlo si el ganador
         // aún no existía en la nube)
-        QSqlQuery qCheckG(dbNube);
-        qCheckG.prepare(QString("SELECT COUNT(*) FROM `%1` WHERE `%2` = ?")
-                            .arg(cfg.tablaMaestra, cfg.campoId));
-        qCheckG.addBindValue(ganador);
-        if (qCheckG.exec() && qCheckG.next() && qCheckG.value(0).toInt() == 0) {
-          qNube.prepare(QString("UPDATE `%1` SET `%2` = ? WHERE `%2` = ?")
-                            .arg(cfg.tablaMaestra, cfg.campoId));
-          qNube.addBindValue(ganador);
-          qNube.addBindValue(perdedor);
-          qNube.exec();
-        } else {
-          qNube.prepare(QString("DELETE FROM `%1` WHERE `%2` = ?")
-                            .arg(cfg.tablaMaestra, cfg.campoId));
-          qNube.addBindValue(perdedor);
-          qNube.exec();
+        if (okUnif) {
+          QSqlQuery qCheckG(dbNube);
+          qCheckG.prepare(QString("SELECT COUNT(*) FROM `%1` WHERE `%2` = ?")
+                              .arg(cfg.tablaMaestra, cfg.campoId));
+          qCheckG.addBindValue(ganador);
+          if (qCheckG.exec() && qCheckG.next() && qCheckG.value(0).toInt() == 0) {
+            qNube.prepare(QString("UPDATE `%1` SET `%2` = ? WHERE `%2` = ?")
+                              .arg(cfg.tablaMaestra, cfg.campoId));
+            qNube.addBindValue(ganador);
+            qNube.addBindValue(perdedor);
+            okUnif = qNube.exec();
+          } else {
+            qNube.prepare(QString("DELETE FROM `%1` WHERE `%2` = ?")
+                              .arg(cfg.tablaMaestra, cfg.campoId));
+            qNube.addBindValue(perdedor);
+            okUnif = qNube.exec();
+          }
         }
       }
 
-      procesados << idCola;
-      subidos++;
+      if (okUnif && dbNube.commit()) {
+        procesados << idCola;
+        subidos++;
+      } else {
+        const QString errTxt = dbNube.lastError().text();
+        dbNube.rollback();
+        QString err = QString("Error aplicando unificación en nube %1 (%2 -> %3): %4")
+                          .arg(tabla, perdedor, ganador, errTxt);
+        qDebug() << "SyncManager:" << err;
+        registrarLog(connLocal, "SyncError", usuario, err);
+      }
     } else {
+      dbNube.rollback();
       QString err = QString("Error subiendo unificación %1 (%2 -> %3): %4")
                         .arg(tabla, perdedor, ganador, ins.lastError().text());
       qDebug() << "SyncManager:" << err;
@@ -1765,7 +1808,11 @@ int SyncManager::bajarCambios(const QString &connLocal, const QString &connNube,
         continue;
 
       const QStringList tablasLocales = dbLocal.tables();
-      dbLocal.transaction();
+      if (!dbLocal.transaction()) {
+        qWarning() << "SyncManager: no se pudo iniciar transacción en sync_unificaciones:"
+                   << dbLocal.lastError().text();
+        break;
+      }
       QSqlQuery qL(dbLocal);
       qL.exec("SET FOREIGN_KEY_CHECKS = 0");
       bool ok = true;
@@ -1785,10 +1832,13 @@ int SyncManager::bajarCambios(const QString &connLocal, const QString &connNube,
                        .arg(cfg.tablaMaestra, cfg.campoId));
         qL.addBindValue(g);
         qL.addBindValue(p);
-        qL.exec();
+        if (!qL.exec()) {
+          ok = false;
+        }
       }
 
-      for (const auto &dep : cfg.dependencias) {
+      if (ok) {
+        for (const auto &dep : cfg.dependencias) {
         if (!tablasLocales.contains(dep.tabla, Qt::CaseInsensitive))
           continue;
 
@@ -1841,9 +1891,13 @@ int SyncManager::bajarCambios(const QString &connLocal, const QString &connNube,
           qL.prepare(QString("DELETE FROM `%1` WHERE `%2` = ?")
                          .arg(dep.tabla, dep.campo));
           qL.bindValue(0, valPerdedor);
-          qL.exec();
+          if (!qL.exec()) {
+            ok = false;
+            break;
+          }
         }
       }
+      } // if (ok)
       if (ok && existeGanadorLocal) {
         QString sqlD = QString("DELETE FROM `%1` WHERE `%2` = ?")
                            .arg(cfg.tablaMaestra, cfg.campoId);
@@ -1853,13 +1907,15 @@ int SyncManager::bajarCambios(const QString &connLocal, const QString &connNube,
       }
       qL.exec("SET FOREIGN_KEY_CHECKS = 1");
 
-      if (ok)
-        dbLocal.commit();
-      else
+      if (ok && dbLocal.commit()) {
+        if (f > maxUpdate)
+          maxUpdate = f;
+      } else {
         dbLocal.rollback();
-
-      if (f > maxUpdate)
-        maxUpdate = f;
+        qWarning() << "SyncManager: error aplicando unificación" << t << p << "->" << g
+                   << "; se detiene sync_unificaciones para reintentar.";
+        break;
+      }
     }
     actualizarUltimaSync("sync_unificaciones", maxUpdate, connLocal);
   }
@@ -1899,10 +1955,15 @@ int SyncManager::bajarCambios(const QString &connLocal, const QString &connNube,
     // Consultas preparadas para la resolución de conflictos local.
     // Devuelven enteros (UNIX_TIMESTAMP y COUNT), inmunes al bug de
     // parseo de fechas de los prepared statements.
+    const bool esPermisos = (tabla == "permisos");
     QSqlQuery qTsLocal(dbLocal);
-    qTsLocal.prepare(
-        QString("SELECT UNIX_TIMESTAMP(updated_at) FROM `%1` WHERE `%2` = ?")
-            .arg(tabla, pk));
+    if (esPermisos) {
+      qTsLocal.prepare("SELECT UNIX_TIMESTAMP(updated_at) FROM `permisos` WHERE rol = ? AND clave = ?");
+    } else {
+      qTsLocal.prepare(
+          QString("SELECT UNIX_TIMESTAMP(updated_at) FROM `%1` WHERE `%2` = ?")
+              .arg(tabla, pk));
+    }
     QSqlQuery qPendiente(dbLocal);
     qPendiente.prepare("SELECT COUNT(*) FROM sync_cola WHERE tabla = ? AND "
                        "id_registro = ? AND subido = 0");
@@ -1913,7 +1974,11 @@ int SyncManager::bajarCambios(const QString &connLocal, const QString &connNube,
       SkipSyncGuard guard(connLocal);
       while (qN.next()) {
         QSqlRecord rec = qN.record();
-        QString idReg = rec.value(pk).toString();
+        QString idReg = esPermisos
+                            ? QString("%1:%2")
+                                  .arg(rec.value("rol").toInt())
+                                  .arg(rec.value("clave").toString())
+                            : rec.value(pk).toString();
         qint64 recUpdTs = rec.value("up_ts").toLongLong();
         QDateTime recUpd =
             QDateTime::fromSecsSinceEpoch(recUpdTs, QTimeZone::utc());
@@ -1924,7 +1989,12 @@ int SyncManager::bajarCambios(const QString &connLocal, const QString &connNube,
         // la remota: gana lo local y la edición pendiente se re-subirá sola.
         // Sin edición pendiente, se aplica el remoto siempre (permite
         // refrescar filas con el mismo updated_at dentro del mismo segundo).
-        qTsLocal.bindValue(0, idReg);
+        if (esPermisos) {
+          qTsLocal.bindValue(0, rec.value("rol").toInt());
+          qTsLocal.bindValue(1, rec.value("clave").toString());
+        } else {
+          qTsLocal.bindValue(0, idReg);
+        }
         bool tieneLocal = (qTsLocal.exec() && qTsLocal.first() &&
                            !qTsLocal.value(0).isNull());
         if (tieneLocal) {
@@ -2004,8 +2074,12 @@ int SyncManager::bajarCambios(const QString &connLocal, const QString &connNube,
           QVariant val = rec.value(i);
           QString vStr = "NULL";
           if (!val.isNull()) {
-            if (val.userType() == QMetaType::QDateTime ||
-                val.userType() == QMetaType::QDate) {
+            if (val.userType() == QMetaType::QDate) {
+              QDate d = val.toDate();
+              if (d.isValid()) {
+                vStr = "'" + d.toString("yyyy-MM-dd") + "'";
+              }
+            } else if (val.userType() == QMetaType::QDateTime) {
               QDateTime dt = val.toDateTime();
               // Evitar que fechas no válidas (como '0000-00-00') generen un
               // string vacío y provoquen un error de "Incorrect date value: ''"
@@ -2259,7 +2333,7 @@ void SyncManager::sincronizarLotesInicial(const QString &connLocal,
     QSqlQuery qCheckNube(dbNube);
     qCheckNube.prepare(
         "SELECT COUNT(*) FROM `stock_tiendas_nube` WHERE `id_tienda` = ?");
-    qCheckNube.addBindValue(m_idTiendaLocal);
+    qCheckNube.addBindValue(m_idTiendaLocal.load());
     if (qCheckNube.exec() && qCheckNube.next() &&
         qCheckNube.value(0).toInt() > 0) {
       return;
@@ -2267,10 +2341,10 @@ void SyncManager::sincronizarLotesInicial(const QString &connLocal,
   }
 
   // Consultar el nombre de la tienda local
-  QString nombreT = QString("Tienda %1").arg(m_idTiendaLocal);
+  QString nombreT = QString("Tienda %1").arg(m_idTiendaLocal.load());
   QSqlQuery qTienda(dbLocal);
   qTienda.prepare("SELECT nombre FROM tiendas WHERE id = ?");
-  qTienda.addBindValue(m_idTiendaLocal);
+  qTienda.addBindValue(m_idTiendaLocal.load());
   if (qTienda.exec() && qTienda.next()) {
     nombreT = qTienda.value(0).toString().trimmed();
   }
@@ -2281,7 +2355,7 @@ void SyncManager::sincronizarLotesInicial(const QString &connLocal,
 
   QSqlQuery qDel(dbNube);
   qDel.prepare("DELETE FROM `stock_tiendas_nube` WHERE `id_tienda` = ?");
-  qDel.addBindValue(m_idTiendaLocal);
+  qDel.addBindValue(m_idTiendaLocal.load());
   if (!qDel.exec()) {
     dbNube.rollback();
     return;
@@ -2303,7 +2377,7 @@ void SyncManager::sincronizarLotesInicial(const QString &connLocal,
       double cant = qL.value("cantidad").toDouble();
 
       rows.append(QString("(%1, %2, '%3', '%4', '%5', %6)")
-                      .arg(m_idTiendaLocal)
+                      .arg(m_idTiendaLocal.load())
                       .arg(idLocal)
                       .arg(ean, lote, fecha)
                       .arg(cant));
@@ -2355,6 +2429,7 @@ QString SyncManager::getPkTabla(const QString &tabla) const {
   // porque idvales es AUTO_INCREMENT local y puede colisionar entre tiendas.
   static const QMap<QString, QString> m = {
       {"articulos", "cod"},
+      {"articulo_packs", "uuid"},
       {"clientes", "idCliente"},
       {"familias", "id"},
       {"fabricantes", "id"},
@@ -2369,6 +2444,9 @@ QString SyncManager::getPkTabla(const QString &tabla) const {
       {"tiendas", "id"},
       {"usuarios", "id"},
       {"permisos", "id"},
+      {"promociones", "uuid"},
+      {"promocion_articulos", "uuid"},
+      {"promocion_tiendas", "uuid"},
       {"vales", "vale_uuid"},
       {"tickets", "ticket"},
       {"ticketss", "ticket"},
@@ -2475,6 +2553,16 @@ void SyncManager::prepararTablasRemotas() {
                   .arg(tabla));
     }
   }
+
+  // Asegurar columna es_pack en tabla remota articulos para compatibilidad con BD nube previa
+  qN.exec("ALTER TABLE `articulos` ADD COLUMN IF NOT EXISTS "
+          "`es_pack` TINYINT(1) NOT NULL DEFAULT 0");
+
+  // Asegurar columnas de límite global de usos/unidades en promociones remotas
+  qN.exec("ALTER TABLE `promociones` ADD COLUMN IF NOT EXISTS "
+          "`limite_unidades` INT NOT NULL DEFAULT 0");
+  qN.exec("ALTER TABLE `promociones` ADD COLUMN IF NOT EXISTS "
+          "`unidades_usadas` INT NOT NULL DEFAULT 0");
 
   // Migración vale_uuid en la nube (caso especial para vales)
   qN.exec("ALTER TABLE `vales` ADD COLUMN IF NOT EXISTS "

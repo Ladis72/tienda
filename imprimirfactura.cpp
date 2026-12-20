@@ -7,7 +7,77 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QTextDocument>
+#include <cmath>
+#include <QUrl>
 #include "verifactuclass.h"
+#include "woocommerceclient.h"
+
+namespace {
+
+/**
+ * @brief Prorratea los totales acumulados por tipo de IVA respecto al total real cobrado en tickets,
+ *        ajusta posibles residuos de redondeo (≤ 0,05 €) en el tramo de mayor importe y calcula
+ *        base imponible y cuota redondeadas al céntimo por cada tipo de IVA.
+ *
+ * @param totalPorTipoIva Importes brutos (IVA incluido) prorrateados por tipo impositivo.
+ * @param tieneTotalTicket Indica si se dispone de un total real válido en la cabecera del ticket.
+ * @param totalTicketVal Importe total real cobrado registrado en tickets.total.
+ * @param desgloseIva Salida: mapa tipoIva -> (baseRedondeada, cuotaRedondeada).
+ * @param totalBase Salida: suma de bases imponibles redondeadas.
+ * @param totalIva Salida: suma de cuotas de IVA redondeadas.
+ */
+void calcularDesgloseIvaRedondeado(const QMap<int, double> &totalPorTipoIva,
+                                   bool tieneTotalTicket,
+                                   double totalTicketVal,
+                                   QMap<int, QPair<double, double>> &desgloseIva,
+                                   double &totalBase,
+                                   double &totalIva)
+{
+    desgloseIva.clear();
+    totalBase = 0.0;
+    totalIva = 0.0;
+
+    QMap<int, double> totalesTramoRedondeados;
+    double sumaTramos = 0.0;
+    int tipoMayorImporte = 0;
+    double maxImporteAbs = -1.0;
+
+    for (auto it = totalPorTipoIva.constBegin(); it != totalPorTipoIva.constEnd(); ++it) {
+        const double totalSub = std::round(it.value() * 100.0) / 100.0;
+        totalesTramoRedondeados.insert(it.key(), totalSub);
+        sumaTramos += totalSub;
+
+        if (qAbs(totalSub) > maxImporteAbs) {
+            maxImporteAbs = qAbs(totalSub);
+            tipoMayorImporte = it.key();
+        }
+    }
+
+    // Absorber el céntimo de residuo por redondeo en el tramo de mayor importe
+    if (tieneTotalTicket && !totalesTramoRedondeados.isEmpty()) {
+        const double residuo = std::round((totalTicketVal - sumaTramos) * 100.0) / 100.0;
+        if (qAbs(residuo) >= 0.005 && qAbs(residuo) <= 0.05) {
+            totalesTramoRedondeados[tipoMayorImporte] =
+                std::round((totalesTramoRedondeados[tipoMayorImporte] + residuo) * 100.0) / 100.0;
+        }
+    }
+
+    for (auto it = totalesTramoRedondeados.constBegin(); it != totalesTramoRedondeados.constEnd(); ++it) {
+        const int tipo = it.key();
+        const double totalSub = it.value();
+        const double baseSub = std::round((totalSub / (1.0 + (tipo / 100.0))) * 100.0) / 100.0;
+        const double cuotaSub = std::round((totalSub - baseSub) * 100.0) / 100.0;
+
+        desgloseIva.insert(tipo, qMakePair(baseSub, cuotaSub));
+        totalBase += baseSub;
+        totalIva += cuotaSub;
+    }
+
+    totalBase = std::round(totalBase * 100.0) / 100.0;
+    totalIva = std::round(totalIva * 100.0) / 100.0;
+}
+
+} // namespace
 
 /**
  * @brief Constructor de ImprimirFactura.
@@ -24,7 +94,7 @@ ImprimirFactura::ImprimirFactura(QString nTicket, bool esSerieB, QObject *parent
     : QObject(parent)
     , esSerieB(esSerieB)
 {
-    consultaTicket = base.datosTicket(conf->getConexionLocal(), nTicket);
+    consultaTicket = base.datosTicket(conf->getConexionLocal(), nTicket, esSerieB);
     ticket = consultaTicket.value(0).toString();
     fecha = consultaTicket.value(3).toString();
     hora = consultaTicket.value(4).toString();
@@ -36,7 +106,7 @@ ImprimirFactura::ImprimirFactura(QString nTicket, bool esSerieB, QObject *parent
     cliente = base.etiquetaCliente(idCliente);
     fPago = base.nombreFormaPago(consultaTicket.value(9).toString(), conf->getConexionLocal());
 
-    consulta = base.consultarLineasTicket(conf->getConexionLocal(), ticket);
+    consulta = base.consultarLineasTicket(conf->getConexionLocal(), ticket, esSerieB);
     m_datosPedidoWeb = baseDatos::obtenerPedidoWebPorTicket(
         QSqlDatabase::database(conf->getConexionLocal()), ticket);
 
@@ -424,10 +494,26 @@ void ImprimirFactura::facturaPDF()
     html.replace("%CLIENTE%", cliente);
 
     // 4. Procesar líneas de la factura y acumular bases imponibles e IVAs por tipo impositivo
-    double totalBase = 0;
-    double totalIva = 0;
+    //    prorrateando el descuento global o vale para coincidir con tickets.total y el QR Veri*Factu.
+    double sumaBrutaLineas = 0.0;
+    consulta.first();
+    consulta.previous();
+    while (consulta.next()) {
+        sumaBrutaLineas += consulta.value(8).toDouble();
+    }
+
+    const bool tieneTotalTicket = !total.trimmed().isEmpty();
+    const double totalTicketVal = total.toDouble();
+    const double dtoGlobalPct = consultaTicket.value("descuento").toDouble();
+    const bool hayAjusteGlobal =
+        tieneTotalTicket && qAbs(totalTicketVal - sumaBrutaLineas) > 0.005;
+    double factorGlobal = 1.0;
+    if (hayAjusteGlobal && qAbs(sumaBrutaLineas) > 0.0001) {
+        factorGlobal = totalTicketVal / sumaBrutaLineas;
+    }
+
     QString lineasHTML;
-    QMap<int, QPair<double, double>> desgloseIva; // Clave: porcentaje de IVA, Valor: (Base, Cuota)
+    QMap<int, double> totalPorTipoIva; // Clave: porcentaje de IVA, Valor: importe prorrateado (IVA inc.)
 
     consulta.first();
     consulta.previous();
@@ -440,15 +526,7 @@ void ImprimirFactura::facturaPDF()
         double totalVal = consulta.value(8).toDouble();
 
         int tipoIvaInt = qRound(tipoIvaVal);
-        double baseTMP = totalVal / (1.0 + (tipoIvaVal / 100.0));
-        double ivaTMP = totalVal - baseTMP;
-
-        totalBase += baseTMP;
-        totalIva += ivaTMP;
-
-        // Acumular en desglose por tipo
-        desgloseIva[tipoIvaInt].first += baseTMP;
-        desgloseIva[tipoIvaInt].second += ivaTMP;
+        totalPorTipoIva[tipoIvaInt] += totalVal * factorGlobal;
 
         QString dtoString = (dtoVal > 0.0) ? QString::number(dtoVal, 'f', 2) + " %" : "-";
 
@@ -469,7 +547,31 @@ void ImprimirFactura::facturaPDF()
              QString::number(tipoIvaVal, 'f', 0),
              QString::number(totalVal, 'f', 2));
     }
+
+    // Mostrar fila informativa cuando exista descuento global / ajuste respecto al total cobrado
+    if (hayAjusteGlobal) {
+        const double ajusteImporte = totalTicketVal - sumaBrutaLineas;
+        const QString dtoGlobalStr =
+            (dtoGlobalPct > 0.0) ? QString::number(dtoGlobalPct, 'f', 2) + " %" : "-";
+        lineasHTML += QString(R"(
+        <tr>
+            <td style="text-align: center;">-</td>
+            <td class="col-desc"><i>Descuento global aplicado</i></td>
+            <td>-</td>
+            <td>%1</td>
+            <td>-</td>
+            <td>%2 €</td>
+        </tr>
+    )")
+        .arg(dtoGlobalStr, QString::number(ajusteImporte, 'f', 2));
+    }
     html.replace("%LINEAS%", lineasHTML);
+
+    double totalBase = 0.0;
+    double totalIva = 0.0;
+    QMap<int, QPair<double, double>> desgloseIva; // Clave: porcentaje de IVA, Valor: (Base, Cuota)
+    calcularDesgloseIvaRedondeado(
+        totalPorTipoIva, tieneTotalTicket, totalTicketVal, desgloseIva, totalBase, totalIva);
 
     // 5. Construir la tabla de desglose tributario (IVA 4%, 10%, 21%...)
     QString desgloseHTML;
@@ -702,11 +804,11 @@ void ImprimirFactura::facturaWebPDF()
   <table class="web-header" cellpadding="0" cellspacing="0">
     <tr>
       <td style="width: 18%; vertical-align: middle; text-align: left;">
-        <img src="%LOGO_SRC%" height="72" style="max-height: 76px; max-width: 110px;" alt="NutraActiva" />
+        <img src="%LOGO_SRC%" height="72" style="max-height: 76px; max-width: 110px;" alt="%NOMBRE_WEB%" />
       </td>
       <td style="width: 44%; vertical-align: middle; padding-left: 8px;">
-        <div class="web-brand">NUTRAACTIVA</div>
-        <div class="web-badge">Tienda Online Oficial &bull; shop.emeicjac.com</div>
+        <div class="web-brand">%NOMBRE_WEB_MAYUS%</div>
+        <div class="web-badge">Tienda Online Oficial &bull; %DOMINIO_WEB%</div>
         <div class="web-contact">%CONTACTO_TIENDA%</div>
       </td>
       <td style="width: 38%; vertical-align: middle;">
@@ -811,14 +913,23 @@ void ImprimirFactura::facturaWebPDF()
 )";
 
     const VeriFactuConfig vfConfig = verifactuClass::cargarConfiguracion();
+    const WooCommerceConfig cfgWc = WooCommerceClient::cargarConfiguracion();
+    const QString urlWeb = cfgWc.urlTienda.trimmed().isEmpty()
+                               ? QStringLiteral("https://shop.emeicjac.com")
+                               : cfgWc.urlTienda.trimmed();
+    const QString dominioWeb = QUrl(urlWeb).host().isEmpty() ? urlWeb : QUrl(urlWeb).host();
+
     datosTienda = base.datosTiendaLocal(conf->getConexionLocal());
+    const QString nombreWeb = (datosTienda.size() > 1 && !datosTienda.at(1).trimmed().isEmpty())
+                                  ? datosTienda.at(1).trimmed()
+                                  : QStringLiteral("NutraActiva");
     const QString direccionTienda = datosTienda.size() > 2 ? datosTienda.at(2).trimmed() : QString();
     const QString ciudadTienda = datosTienda.size() > 3 ? datosTienda.at(3).trimmed() : QString();
     const QString telefonoTienda = datosTienda.size() > 4 ? datosTienda.at(4).trimmed() : QString();
     const QString whatsappTienda = datosTienda.size() > 5 ? datosTienda.at(5).trimmed() : QString();
     const QString emailTienda = datosTienda.size() > 6 ? datosTienda.at(6).trimmed() : QString();
 
-    QString contactoTienda = QStringLiteral("https://shop.emeicjac.com");
+    QString contactoTienda = urlWeb.toHtmlEscaped();
     if (!telefonoTienda.isEmpty())
         contactoTienda += QStringLiteral(" &bull; Tel: <b>%1</b>").arg(telefonoTienda.toHtmlEscaped());
     if (!whatsappTienda.isEmpty())
@@ -880,6 +991,10 @@ void ImprimirFactura::facturaWebPDF()
     }
 
     html.replace("%LOGO_SRC%", logoSrc);
+    html.replace("%NOMBRE_WEB%", nombreWeb.toHtmlEscaped());
+    html.replace("%NOMBRE_WEB_MAYUS%", nombreWeb.toUpper().toHtmlEscaped());
+    html.replace("%DOMINIO_WEB%", dominioWeb.toHtmlEscaped());
+    html.replace("%URL_WEB%", urlWeb.toHtmlEscaped());
     html.replace("%CONTACTO_TIENDA%", contactoTienda);
     html.replace("%NUM_FACTURA%", ticket.toHtmlEscaped());
     html.replace("%PEDIDO_WEB%", numPedidoWeb.toHtmlEscaped());
@@ -892,11 +1007,26 @@ void ImprimirFactura::facturaWebPDF()
     html.replace("%CIUDAD_TIENDA%", ciudadTienda.toHtmlEscaped());
     html.replace("%CLIENTE%", cliente);
 
-    // Líneas y desglose de IVA (mismo cálculo exacto que facturaPDF)
-    double totalBase = 0.0;
-    double totalIva = 0.0;
+    // Líneas y desglose de IVA (mismo cálculo exacto y prorrateado que facturaPDF)
+    double sumaBrutaLineas = 0.0;
+    consulta.first();
+    consulta.previous();
+    while (consulta.next()) {
+        sumaBrutaLineas += consulta.value(8).toDouble();
+    }
+
+    const bool tieneTotalTicket = !total.trimmed().isEmpty();
+    const double totalTicketVal = total.toDouble();
+    const double dtoGlobalPct = consultaTicket.value("descuento").toDouble();
+    const bool hayAjusteGlobal =
+        tieneTotalTicket && qAbs(totalTicketVal - sumaBrutaLineas) > 0.005;
+    double factorGlobal = 1.0;
+    if (hayAjusteGlobal && qAbs(sumaBrutaLineas) > 0.0001) {
+        factorGlobal = totalTicketVal / sumaBrutaLineas;
+    }
+
     QString lineasHTML;
-    QMap<int, QPair<double, double>> desgloseIva;
+    QMap<int, double> totalPorTipoIva;
 
     consulta.first();
     consulta.previous();
@@ -909,13 +1039,7 @@ void ImprimirFactura::facturaWebPDF()
         const double totalVal = consulta.value(8).toDouble();
 
         const int tipoIvaInt = qRound(tipoIvaVal);
-        const double baseTMP = totalVal / (1.0 + (tipoIvaVal / 100.0));
-        const double ivaTMP = totalVal - baseTMP;
-
-        totalBase += baseTMP;
-        totalIva += ivaTMP;
-        desgloseIva[tipoIvaInt].first += baseTMP;
-        desgloseIva[tipoIvaInt].second += ivaTMP;
+        totalPorTipoIva[tipoIvaInt] += totalVal * factorGlobal;
 
         const QString dtoString =
             (dtoVal > 0.0) ? QString::number(dtoVal, 'f', 2) + " %" : "-";
@@ -937,7 +1061,31 @@ void ImprimirFactura::facturaWebPDF()
                  QString::number(tipoIvaVal, 'f', 0),
                  QString::number(totalVal, 'f', 2));
     }
+
+    // Mostrar fila informativa cuando exista descuento global / ajuste respecto al total cobrado
+    if (hayAjusteGlobal) {
+        const double ajusteImporte = totalTicketVal - sumaBrutaLineas;
+        const QString dtoGlobalStr =
+            (dtoGlobalPct > 0.0) ? QString::number(dtoGlobalPct, 'f', 2) + " %" : "-";
+        lineasHTML += QStringLiteral(R"(
+        <tr>
+            <td style="text-align: center;">-</td>
+            <td class="col-desc"><i>Descuento global aplicado</i></td>
+            <td>-</td>
+            <td>%1</td>
+            <td>-</td>
+            <td>%2 &euro;</td>
+        </tr>
+    )")
+            .arg(dtoGlobalStr, QString::number(ajusteImporte, 'f', 2));
+    }
     html.replace("%LINEAS%", lineasHTML);
+
+    double totalBase = 0.0;
+    double totalIva = 0.0;
+    QMap<int, QPair<double, double>> desgloseIva;
+    calcularDesgloseIvaRedondeado(
+        totalPorTipoIva, tieneTotalTicket, totalTicketVal, desgloseIva, totalBase, totalIva);
 
     QString desgloseHTML;
     for (auto it = desgloseIva.begin(); it != desgloseIva.end(); ++it) {
@@ -997,7 +1145,7 @@ void ImprimirFactura::facturaWebPDF()
         <td style="vertical-align: middle; line-height: 1.35;">
           <b style="color: #1b4332;">%1</b><br>
           <i>Tratamiento de datos personales:</i> La finalidad del tratamiento es la gesti&oacute;n contable y mercantil obligatoria. Los datos se conservar&aacute;n durante los plazos legalmente establecidos.<br>
-          <span style="color: #2d6a4f; font-weight: bold;">NutraActiva &bull; https://shop.emeicjac.com &bull; Gracias por tu compra online.</span>
+          <span style="color: #2d6a4f; font-weight: bold;">%NOMBRE_WEB% &bull; %URL_WEB% &bull; Gracias por tu compra online.</span>
         </td>
       </tr>
     </table>

@@ -350,6 +350,9 @@ void DialogWooCommerce::cargarCatalogoWeb(int pagina) {
         self->ui->pushButtonRefrescarWeb->setEnabled(true);
 
         if (!resp.ok) {
+          self->ui->pushButtonPrevWeb->setEnabled(self->m_paginaWebActual > 1);
+          self->ui->pushButtonNextWeb->setEnabled(
+              self->m_paginaWebActual < self->m_totalPaginasWeb);
           self->ui->labelMensajeEstado->setText(
               tr("Error al cargar catálogo web: %1").arg(resp.error));
           return;
@@ -995,9 +998,13 @@ void DialogWooCommerce::on_pushButtonSyncCategorias_clicked() {
                     .arg(self->m_colaCategoriasCrear.size())
                     .arg(nombresCrear.join(QStringLiteral("\n• "))),
                 QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
-          self->ui->pushButtonSyncCategorias->setEnabled(true);
+          if (self) {
+            self->ui->pushButtonSyncCategorias->setEnabled(true);
+          }
           return;
         }
+        if (!self)
+          return;
 
         self->m_catCreadas = 0;
         self->m_catErrores = 0;
@@ -1010,6 +1017,12 @@ void DialogWooCommerce::procesarSiguienteCategoriaCrear(int pos) {
   if (pos >= m_colaCategoriasCrear.size()) {
     m_catSyncEnCurso = false;
     ui->pushButtonSyncCategorias->setEnabled(true);
+    if (m_catEnlazadas > 0 || m_catCreadas > 0) {
+      if (auto *sm = SyncManager::instance()) {
+        sm->sincronizar();
+      }
+      cargarArticulosLocales();
+    }
     QMessageBox::information(
         this, tr("Categorías sincronizadas"),
         tr("Enlazadas existentes: %1\nCreadas en WooCommerce: %2\nErrores: %3")
@@ -1190,7 +1203,10 @@ void DialogWooCommerce::procesarSiguienteArticuloPublicar(int pos) {
       resumen += tr("\n\nDetalles:\n") +
                  m_artMensajesError.mid(0, 10).join(QLatin1Char('\n'));
     }
+    QPointer<DialogWooCommerce> selfFin(this);
     QMessageBox::information(this, tr("Publicación en WooCommerce"), resumen);
+    if (!selfFin)
+      return;
     compararCatalogoConWeb();
     return;
   }
@@ -1221,7 +1237,8 @@ void DialogWooCommerce::procesarSiguienteArticuloPublicar(int pos) {
         const QJsonObject payload = WooCommerceClient::construirPayloadProducto(
             loc.cod, loc.descripcionTpv, loc.notas, loc.pvp, loc.iva, stockWeb,
             loc.familiaId, loc.wcCategoryId, loc.fabricanteNombre, loc.online,
-            publicar, loc.updatedAtStr, accionImg, mediaIdEnviar);
+            publicar, loc.updatedAtStr, accionImg, mediaIdEnviar,
+            cfg.preciosConIva);
 
         auto alTerminar = [self, pos, fila, cfg, actualizarMediaBd,
                            mediaIdGuardar, hashGuardar, mediaIdEliminarSiOk,
@@ -1233,6 +1250,12 @@ void DialogWooCommerce::procesarSiguienteArticuloPublicar(int pos) {
             ++self->m_artErrores;
             self->m_artMensajesError
                 << tr("%1: %2").arg(fila.local.cod, resp.error);
+            // Evitar dejar huérfana la imagen recién subida a WP si falló crear/actualizar el producto
+            if (esSubidaFoto && mediaIdGuardar > 0 &&
+                cfg.tieneCredencialesWpMedia() && self->m_wcClient) {
+              self->m_wcClient->eliminarImagenWp(
+                  mediaIdGuardar, [](const WooCommerceRespuesta &) {});
+            }
           } else {
             const int wcIdResp = resp.json.object().value("id").toInt();
             if (fila.estado == EstadoSyncArticulo::NuevoParaPublicar)
@@ -1407,7 +1430,7 @@ void DialogWooCommerce::cargarPedidosWeb() {
 
   QPointer<DialogWooCommerce> self(this);
   m_wcClient->listarPedidos(
-      estado, fechaDesdeIso, 1, 50,
+      estado, fechaDesdeIso, 1, 100,
       [self](const WooCommerceRespuesta &resp) {
         if (!self)
           return;
@@ -1420,6 +1443,12 @@ void DialogWooCommerce::cargarPedidosWeb() {
         }
 
         const QJsonArray arr = resp.json.array();
+        if (resp.totalPaginas > 1) {
+          self->ui->labelMensajeEstado->setText(
+              tr("⚠️ Mostrando los %1 primeros pedidos de %2 páginas.")
+                  .arg(arr.size())
+                  .arg(resp.totalPaginas));
+        }
         self->m_pedidosWebJson.clear();
         self->m_pedidosWebJson.reserve(arr.size());
 
@@ -1644,13 +1673,25 @@ int DialogWooCommerce::resolverOCrearClienteDesdePedido(
       return q.value(0).toInt();
   }
 
+  auto enlazarSiProcede = [&db, wcCustId](int idCli) -> int {
+    if (idCli > 1 && wcCustId > 0) {
+      QSqlQuery qLink(db);
+      qLink.prepare("UPDATE clientes SET wc_customer_id = ?, origen_web = 1 "
+                    "WHERE idCliente = ? AND (wc_customer_id IS NULL OR wc_customer_id = 0)");
+      qLink.addBindValue(wcCustId);
+      qLink.addBindValue(idCli);
+      qLink.exec();
+    }
+    return idCli;
+  };
+
   // 2. Buscar por email (insensible a mayúsculas)
   if (!email.isEmpty()) {
     QSqlQuery q(db);
     q.prepare("SELECT idCliente FROM clientes WHERE LOWER(TRIM(mail)) = LOWER(?) LIMIT 1");
     q.addBindValue(email);
     if (q.exec() && q.next())
-      return q.value(0).toInt();
+      return enlazarSiProcede(q.value(0).toInt());
   }
 
   // 3. Buscar por teléfono normalizado
@@ -1660,7 +1701,7 @@ int DialogWooCommerce::resolverOCrearClienteDesdePedido(
       while (q.next()) {
         if (normalizarTelefono(q.value(1).toString()) == telNorm ||
             normalizarTelefono(q.value(2).toString()) == telNorm) {
-          return q.value(0).toInt();
+          return enlazarSiProcede(q.value(0).toInt());
         }
       }
     }
@@ -1732,6 +1773,10 @@ int DialogWooCommerce::resolverOCrearClienteDesdePedido(
 
   baseDatos bd;
   if (bd.crearCliente(db, datos, &online)) {
+    QSqlQuery qOrig(db);
+    qOrig.prepare("UPDATE clientes SET id_tienda_origen = 0 WHERE idCliente = ?");
+    qOrig.addBindValue(nuevoId);
+    qOrig.exec();
     if (auto *sm = SyncManager::instance()) {
       sm->sincronizar();
     }
@@ -2622,6 +2667,12 @@ void DialogWooCommerce::on_pushButtonImportarClientes_clicked() {
     }
   }
 
+  if (creados > 0 || actualizados > 0) {
+    if (auto *sm = SyncManager::instance()) {
+      sm->sincronizar();
+    }
+  }
+
   QString resumen = tr("Importación finalizada.\nCreados: %1\nActualizados/enlazados: %2\nErrores: %3")
                         .arg(creados)
                         .arg(actualizados)
@@ -2739,7 +2790,10 @@ void DialogWooCommerce::procesarSiguienteSubidaCliente(int pos) {
       resumen += tr("\n\nDetalles:\n") +
                  m_subidaMensajesError.mid(0, 10).join(QLatin1Char('\n'));
     }
+    QPointer<DialogWooCommerce> selfFin(this);
     QMessageBox::information(this, tr("Subida TPV → Web"), resumen);
+    if (!selfFin)
+      return;
     compararClientesWebYLocal();
     return;
   }

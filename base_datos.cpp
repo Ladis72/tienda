@@ -24,6 +24,7 @@
 #include <QSettings>
 #include <QThread>
 #include <QUrl>
+#include <QUuid>
 
 // Helpers de validación de identificadores SQL para evitar inyección en
 // consultas dinámicas sobre tablas o columnas.
@@ -41,11 +42,17 @@ baseDatos::baseDatos() {}
 
 bool baseDatos::conectar(QString host, QString puerto, QString baseDatos,
                          QString usuario, QString clave) {
+  const QString conn = (conf && !conf->getConexionLocal().isEmpty())
+                           ? conf->getConexionLocal()
+                           : QStringLiteral("DB");
   QSqlDatabase db;
-  if (QSqlDatabase::contains("DB")) {
-    db = QSqlDatabase::database(conf->getConexionLocal());
+  if (QSqlDatabase::contains(conn)) {
+    db = QSqlDatabase::database(conn);
+    if (db.isOpen()) {
+      db.close();
+    }
   } else {
-    db = QSqlDatabase::addDatabase("QMYSQL", "DB");
+    db = QSqlDatabase::addDatabase("QMYSQL", conn);
   }
   db.setConnectOptions("MYSQL_OPT_CONNECT_TIMEOUT=3");
   db.setHostName(host);
@@ -1133,10 +1140,8 @@ bool baseDatos::insertarUsuario(QSqlDatabase db, QStringList datos) {
   }
 
   if (!consulta.exec()) {
-    db.rollback();
     return false;
   } else {
-    db.commit();
     return true;
   }
 }
@@ -1241,10 +1246,8 @@ bool baseDatos::modificarUsuaruio(QSqlDatabase db, QStringList datos,
   }
 
   if (!consulta.exec()) {
-    db.rollback();
     return false;
   } else {
-    db.commit();
     return true;
   }
 }
@@ -1332,12 +1335,7 @@ bool baseDatos::modificarArticulo(QSqlDatabase db, QStringList datos,
   qDebug() << db.lastError().text();
   qDebug() << consulta.lastError();
   if (!consulta.exec()) {
-    // QMessageBox::warning(this,"Advertencia!","No se pudo realizar la
-    // operacion solicitada \n"+db.lastError().text());
-    db.rollback();
-    // QSqlDatabase::database().rollback();
     return false;
-
   } else {
     db.commit(); // QSqlDatabase::database().commit();
     return true;
@@ -1413,11 +1411,9 @@ bool baseDatos::insertarArticulo(QSqlDatabase db, QStringList datos,
     consulta.bindValue(27, datosOnline->permitirSinStock ? 1 : 0);
   }
   if (!consulta.exec()) {
-    db.rollback();
     qDebug() << consulta.lastError();
     return false;
   } else {
-    db.commit();
     qDebug() << "Articulo insertado";
     return true;
   }
@@ -1440,7 +1436,10 @@ bool baseDatos::descontarArticulo(QString db, QString cod, int uds) {
   consulta.prepare("SELECT id, cantidad FROM lotes WHERE ean = ? AND cantidad > 0 "
                    "ORDER BY fecha ASC, id ASC");
   consulta.bindValue(0, cod);
-  consulta.exec();
+  if (!consulta.exec()) {
+    qDebug() << consulta.lastError().text();
+    return false;
+  }
   if (consulta.first()) {
     int cantActual = consulta.value("cantidad").toInt();
     QString registro = consulta.value("id").toString();
@@ -1485,7 +1484,14 @@ bool baseDatos::descontarArticulo(QString db, QString cod, int uds) {
         return false;
       }
     } else {
-      crearLote(db, cod, "", "2000-01-01", QString::number(0 - uds));
+      QSqlQuery qInsNeg(mdb);
+      qInsNeg.prepare("INSERT INTO lotes (ean, lote, fecha, cantidad) VALUES (?, '', '2000-01-01', ?)");
+      qInsNeg.bindValue(0, cod);
+      qInsNeg.bindValue(1, 0 - uds);
+      if (!qInsNeg.exec()) {
+        qDebug() << qInsNeg.lastError().text();
+        return false;
+      }
     }
   }
 
@@ -1541,12 +1547,7 @@ bool baseDatos::borrarUsusario(QSqlDatabase db, int dato) {
   consulta.prepare("DELETE FROM usuarios WHERE id = ?");
   consulta.bindValue(0, dato);
   if (!consulta.exec()) {
-    // QMessageBox::warning(this,"Advertencia!","No se pudo realizar la
-    // operacion solicitada \n"+db.lastError().text());
-    db.rollback();
-    // QSqlDatabase::database().rollback();
     return false;
-
   } else {
     db.commit(); // QSqlDatabase::database().commit();
     return true;
@@ -1560,7 +1561,6 @@ bool baseDatos::borrarArticulo(QSqlDatabase db, QString dato) {
   if (!consulta.exec()) {
     return false;
   } else {
-    db.commit();
     return true;
   }
 }
@@ -2407,7 +2407,6 @@ bool baseDatos::modificarProveedor(QSqlDatabase db, QStringList datos,
   consulta.bindValue(13, datos.at(15));
   consulta.bindValue(14, dato.toInt());
   if (!consulta.exec()) {
-    db.rollback();
     QMessageBox msgBox;
     msgBox.setText("Error base de datos");
     msgBox.setInformativeText(consulta.lastError().text());
@@ -2415,7 +2414,6 @@ bool baseDatos::modificarProveedor(QSqlDatabase db, QStringList datos,
     qDebug() << consulta.lastError();
     return false;
   } else {
-    db.commit();
     qDebug() << "Articulo insertado";
     return true;
   }
@@ -2439,11 +2437,10 @@ QString baseDatos::descuentoProveedor(QString proveedor) {
   QSqlQuery consulta(QSqlDatabase::database(conf->getConexionLocal()));
   consulta.prepare("SELECT descuento FROM proveedores WHERE nombre LIKE ?");
   consulta.bindValue(0, proveedor);
-  if (consulta.exec() == true) {
-    consulta.first();
+  if (consulta.exec() && consulta.first()) {
     return consulta.value(0).toString();
   }
-  return 0;
+  return QString();
 }
 
 QStringList baseDatos::listadoProveedores(QString db) {
@@ -2458,9 +2455,10 @@ QStringList baseDatos::listadoProveedores(QString db) {
 
 QString baseDatos::codigoParaNuevoProveedor() {
   QSqlQuery consulta(QSqlDatabase::database(conf->getConexionLocal()));
-  consulta.exec("SELECT max(idProveedor) FROM proveedores");
-  consulta.first();
-  int id = consulta.value(0).toInt() + 1;
+  int id = 1;
+  if (consulta.exec("SELECT max(idProveedor) FROM proveedores") && consulta.first()) {
+    id = consulta.value(0).toInt() + 1;
+  }
   return QString::number(id);
 }
 
@@ -2479,28 +2477,33 @@ QString baseDatos::codigoDesdeAux(QString base, QString aux) {
   return QString();
 }
 
-QSqlQuery baseDatos::datosTicket(QString base, QString nTicket) {
+QSqlQuery baseDatos::datosTicket(QString base, QString nTicket, bool esSerieB) {
   QSqlQuery consulta(QSqlDatabase::database(base));
-  consulta.prepare("SELECT * FROM tickets WHERE ticket = ?");
+  const QString tabla = esSerieB ? QStringLiteral("ticketss") : QStringLiteral("tickets");
+  consulta.prepare(QString("SELECT * FROM %1 WHERE ticket = ?").arg(tabla));
   consulta.bindValue(0, nTicket);
   consulta.exec();
   consulta.first();
   return consulta;
 }
 
-QSqlQuery baseDatos::consultarLineasTicket(QString base, QString nTicket) {
+QSqlQuery baseDatos::consultarLineasTicket(QString base, QString nTicket, bool esSerieB) {
   QSqlQuery consulta(QSqlDatabase::database(base));
+  const QString clave = (esSerieB && !nTicket.startsWith(QLatin1Char('B')))
+                            ? QStringLiteral("B") + nTicket
+                            : nTicket;
   consulta.prepare("SELECT * FROM lineasticket WHERE nticket = ?");
-  consulta.bindValue(0, nTicket);
+  consulta.bindValue(0, clave);
   consulta.exec();
   return consulta;
 }
 
 double baseDatos::obtenerNumeroUltimoTicket(QSqlDatabase db) {
   QSqlQuery consulta(db);
-  consulta.exec("SELECT max(ticket) FROM tickets");
-  consulta.first();
-  return consulta.value(0).toDouble();
+  if (consulta.exec("SELECT max(ticket) FROM tickets") && consulta.first()) {
+    return consulta.value(0).toDouble();
+  }
+  return 0.0;
 }
 
 /**
@@ -2564,6 +2567,20 @@ bool baseDatos::nuevoTicketTmp(int orden, int cliente, int vendedor) {
   } else {
     return true;
   }
+}
+
+bool baseDatos::actualizarClienteTicketTmp(int orden, int cliente) {
+  if (orden <= 0 || cliente <= 0)
+    return false;
+  QSqlQuery consulta(QSqlDatabase::database(conf->getConexionLocal()));
+  consulta.prepare("UPDATE ticket_tmp SET cliente = ? WHERE orden = ?");
+  consulta.bindValue(0, cliente);
+  consulta.bindValue(1, orden);
+  if (!consulta.exec()) {
+    qDebug() << consulta.lastError().text();
+    return false;
+  }
+  return true;
 }
 
 bool baseDatos::grabarTicket(QString base, QString serie, QStringList datos) {
@@ -2678,10 +2695,8 @@ bool baseDatos::modificarCliente(QSqlDatabase db, QStringList datos,
   qDebug() << "Modificando cliente ID:" << dato;
   if (!consulta.exec()) {
     qWarning() << "Error modificando cliente:" << consulta.lastError().text();
-    db.rollback();
     return false;
   } else {
-    db.commit();
     return true;
   }
 }
@@ -2693,7 +2708,6 @@ bool baseDatos::borrarCliente(QSqlDatabase db, int idCliente) {
   if (!consulta.exec()) {
     return false;
   } else {
-    db.commit();
     return true;
   }
 }
@@ -2798,6 +2812,9 @@ bool baseDatos::existeDatoEnTabla(QSqlDatabase db, QString tabla,
 
 void baseDatos::insertarEnTabla(QSqlDatabase db, QString tabla,
                                 QStringList datos) {
+  if (datos.isEmpty()) {
+    return;
+  }
   if (!esIdentificadorSqlValido(tabla)) {
     qWarning() << "insertarEnTabla: tabla no válida:" << tabla;
     return;
@@ -2852,7 +2869,6 @@ bool baseDatos::crearProveedor(QSqlDatabase db, QStringList datos) {
   consulta.bindValue(14, datos.at(14).toInt());
   consulta.bindValue(15, datos.at(15));
   if (!consulta.exec()) {
-    db.rollback();
     QMessageBox msgBox;
     msgBox.setText("Error base de datos");
     msgBox.setInformativeText(consulta.lastError().text());
@@ -2860,7 +2876,6 @@ bool baseDatos::crearProveedor(QSqlDatabase db, QStringList datos) {
     qDebug() << consulta.lastError();
     return false;
   } else {
-    db.commit();
     qDebug() << "Articulo insertado";
     return true;
   }
@@ -2882,8 +2897,12 @@ double baseDatos::sumarColumna(QString base, QString tabla, QString campo,
   consulta.bindValue(0, condicion);
   if (!consulta.exec()) {
     qDebug() << "sumarColumna:" << consulta.lastError().text();
+    return 0.0;
   }
-  consulta.first();
+  if (consulta.first()) {
+    return consulta.value(0).toDouble();
+  }
+  return 0.0;
   return consulta.value(0).toDouble();
 }
 
@@ -3257,7 +3276,10 @@ bool baseDatos::cambiarProveedorFactura(QString base, QString nDoc, QString idPr
     return false;
   }
 
-  db.transaction();
+  if (!db.transaction()) {
+    qDebug() << "Error iniciando transacción en cambiarProveedorFactura:" << db.lastError().text();
+    return false;
+  }
 
   // 1. Actualizar tabla facturas
   QSqlQuery qFacturas(db);
@@ -3345,9 +3367,17 @@ bool baseDatos::cambiarProveedorFactura(QString base, QString nDoc, QString idPr
     qAlbaranesTmp.bindValue(0, idProveedorNuevo);
     qAlbaranesTmp.bindValue(1, nDoc);
   }
-  qAlbaranesTmp.exec();
+  if (!qAlbaranesTmp.exec()) {
+    qDebug() << "Error al actualizar albaranes_tmp:" << qAlbaranesTmp.lastError().text();
+    db.rollback();
+    return false;
+  }
 
-  db.commit();
+  if (!db.commit()) {
+    qDebug() << "Error al confirmar transacción en cambiarProveedorFactura:" << db.lastError().text();
+    db.rollback();
+    return false;
+  }
 
   // 6. Actualizar inmediatamente en la nube si está conectada (filtrando por id_tienda)
   if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
@@ -3472,7 +3502,10 @@ bool baseDatos::convertirFacturaAAlbaran(QString base, const QString &nFactura, 
         return false;
     }
 
-    db.transaction();
+    if (!db.transaction()) {
+        qDebug() << "convertirFacturaAAlbaran: error iniciando transacción:" << db.lastError().text();
+        return false;
+    }
 
     // 3. Insertar registro en albaranes (facturada = 0, idFactura = '0')
     QSqlQuery qIns(db);
@@ -3508,7 +3541,11 @@ bool baseDatos::convertirFacturaAAlbaran(QString base, const QString &nFactura, 
     qDesv.prepare("UPDATE albaranes SET idFactura = '0', facturada = 0 WHERE idFactura = ? AND idProveedor = ?");
     qDesv.bindValue(0, nFactura);
     qDesv.bindValue(1, idProveedor);
-    qDesv.exec();
+    if (!qDesv.exec()) {
+        qDebug() << "convertirFacturaAAlbaran: error desvinculando albaranes:" << qDesv.lastError().text();
+        db.rollback();
+        return false;
+    }
 
     // 6. Actualizar pedidos: un albarán tiene nFactura = '0'
     QSqlQuery qPed(db);
@@ -3537,7 +3574,11 @@ bool baseDatos::convertirFacturaAAlbaran(QString base, const QString &nFactura, 
         }
     }
 
-    db.commit();
+    if (!db.commit()) {
+        qDebug() << "convertirFacturaAAlbaran: error en commit:" << db.lastError().text();
+        db.rollback();
+        return false;
+    }
 
     // 8. Actualizar base de datos de la nube si está configurada y conectada (filtrando por id_tienda)
     if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
@@ -3657,7 +3698,10 @@ bool baseDatos::convertirAlbaranAFactura(QString base, const QString &nAlbaran, 
         return false;
     }
 
-    db.transaction();
+    if (!db.transaction()) {
+        qDebug() << "convertirAlbaranAFactura: error iniciando transacción:" << db.lastError().text();
+        return false;
+    }
 
     // 3. Insertar registro en la tabla facturas
     QSqlQuery qIns(db);
@@ -3718,7 +3762,11 @@ bool baseDatos::convertirAlbaranAFactura(QString base, const QString &nAlbaran, 
         }
     }
 
-    db.commit();
+    if (!db.commit()) {
+        qDebug() << "convertirAlbaranAFactura: error en commit:" << db.lastError().text();
+        db.rollback();
+        return false;
+    }
 
     // 7. Actualizar base de datos de la nube si está configurada y conectada (filtrando por id_tienda)
     if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
@@ -3817,7 +3865,10 @@ bool baseDatos::editarDocumentoCompra(QString base, bool esFactura, int idLocal,
         }
     }
 
-    db.transaction();
+    if (!db.transaction()) {
+        qDebug() << "editarDocumentoCompra: error iniciando transacción:" << db.lastError().text();
+        return false;
+    }
 
     QSqlQuery qUpd(db);
     if (esFactura) {
@@ -3884,7 +3935,11 @@ bool baseDatos::editarDocumentoCompra(QString base, bool esFactura, int idLocal,
         qPed.bindValue(7, nDocOriginal);
         qPed.bindValue(8, idProveedor);
     }
-    qPed.exec();
+    if (!qPed.exec()) {
+        qDebug() << "editarDocumentoCompra: error actualizando pedidos:" << qPed.lastError().text();
+        db.rollback();
+        return false;
+    }
 
     // Si cambió el número del documento, propagarlo a lineaspedido y albaranes agrupados
     if (nuevoNDoc != nDocOriginal) {
@@ -3905,11 +3960,19 @@ bool baseDatos::editarDocumentoCompra(QString base, bool esFactura, int idLocal,
             qAlbAgrup.bindValue(0, nuevoNDoc);
             qAlbAgrup.bindValue(1, nDocOriginal);
             qAlbAgrup.bindValue(2, idProveedor);
-            qAlbAgrup.exec();
+            if (!qAlbAgrup.exec()) {
+                qDebug() << "editarDocumentoCompra: error actualizando albaranes agrupados:" << qAlbAgrup.lastError().text();
+                db.rollback();
+                return false;
+            }
         }
     }
 
-    db.commit();
+    if (!db.commit()) {
+        qDebug() << "editarDocumentoCompra: error en commit:" << db.lastError().text();
+        db.rollback();
+        return false;
+    }
 
     // Propagar inmediatamente a la nube si está disponible
     if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE) &&
@@ -4036,15 +4099,18 @@ void baseDatos::reconciliarAlbaranesYFacturas(QString base) {
            "    SELECT 1 FROM albaranes a WHERE a.nFactura = p.npedido AND a.idProveedor = p.idProveedor "
            ")");
 
-    // 2. Reconciliar facturas (pedidos con nFactura válida que falten en facturas)
+    // 2. Reconciliar facturas (pedidos con nFactura válida que falten en facturas,
+    //    agrupados por nFactura e idProveedor para no duplicar albaranes ya facturados)
     q.exec("INSERT INTO facturas (nFactura, fechaFactura, idProveedor, totalBase, totalIva, totalRe, total, vencimiento, pagada, notas) "
-           "SELECT p.npedido, p.fechaPedido, p.idProveedor, p.totalbase, p.totaliva, p.totalre, p.total, "
-           "p.fechaPedido, 0, p.notas "
+           "SELECT p.nFactura, MIN(p.fechaPedido), p.idProveedor, "
+           "SUM(p.totalbase), SUM(p.totaliva), SUM(p.totalre), SUM(p.total), "
+           "MIN(p.fechaPedido), 0, MAX(p.notas) "
            "FROM pedidos p "
            "WHERE p.nFactura IS NOT NULL AND p.nFactura != '' AND p.nFactura != '0' "
            "AND NOT EXISTS ( "
-           "    SELECT 1 FROM facturas f WHERE f.nFactura = p.npedido AND f.idProveedor = p.idProveedor "
-           ")");
+           "    SELECT 1 FROM facturas f WHERE f.nFactura = p.nFactura AND f.idProveedor = p.idProveedor "
+           ") "
+           "GROUP BY p.nFactura, p.idProveedor");
 }
 
 bool baseDatos::pasarLineaPedidoAHistorico(QString base, QStringList datos) {
@@ -4103,20 +4169,27 @@ QSqlQuery baseDatos::recuperarDatosUltimoArqueo(QString base) {
 
 bool baseDatos::grabarArqueo(QStringList datos, QString base,
                              const QMap<double, int> &desglose) {
-  QSqlQuery consulta(QSqlDatabase::database(base));
+  QSqlDatabase db = QSqlDatabase::database(base);
+  if (!db.isOpen() || !db.transaction()) {
+    qDebug() << "grabarArqueo: no se pudo iniciar transacción:" << db.lastError().text();
+    return false;
+  }
+
+  QSqlQuery consulta(db);
   consulta.prepare("INSERT INTO arqueos VALUES (NULL,?,?,?,?,?,?,?,?,?)");
   for (int i = 0; i < datos.length(); i++) {
     consulta.bindValue(i, datos.at(i));
   }
   if (!consulta.exec()) {
     qDebug() << consulta.lastError().text();
+    db.rollback();
     return false;
   }
 
   // Guardar desglose de denominaciones si se proporcionó
   if (!desglose.isEmpty()) {
     int idArqueo = consulta.lastInsertId().toInt();
-    QSqlQuery detalle(QSqlDatabase::database(base));
+    QSqlQuery detalle(db);
     detalle.prepare(
         "INSERT INTO arqueos_detalle (idArqueo, denominacion, cantidad) "
         "VALUES (?, ?, ?)");
@@ -4129,9 +4202,17 @@ bool baseDatos::grabarArqueo(QStringList datos, QString base,
         detalle.bindValue(2, it.value());
         if (!detalle.exec()) {
           qDebug() << "Error guardando detalle:" << detalle.lastError().text();
+          db.rollback();
+          return false;
         }
       }
     }
+  }
+
+  if (!db.commit()) {
+    qDebug() << "grabarArqueo error en commit:" << db.lastError().text();
+    db.rollback();
+    return false;
   }
   return true;
 }
@@ -4529,7 +4610,8 @@ QSqlQuery baseDatos::devolverTablaCompleta(QString base, QString nombreTabla) {
     qWarning() << "devolverTablaCompleta: identificador no válido:" << nombreTabla;
     return QSqlQuery();
   }
-  QSqlQuery consulta(QSqlDatabase::database(conf->getConexionLocal()));
+  const QString conn = base.isEmpty() ? conf->getConexionLocal() : base;
+  QSqlQuery consulta(QSqlDatabase::database(conn));
   consulta.exec("SELECT * FROM `" + nombreTabla + "`");
   return consulta;
 }
@@ -4632,7 +4714,10 @@ void baseDatos::disminuirLote(QString cod, QString fecha, int uds) {
                    "AND fecha = ? AND cantidad > 0 ORDER BY id ASC");
   consulta.bindValue(0, cod);
   consulta.bindValue(1, fecha);
-  consulta.exec();
+  if (!consulta.exec()) {
+    qDebug() << consulta.lastError().text();
+    return;
+  }
 
   if (!consulta.first()) {
     // La fecha a descontar no tiene lotes positivos para este producto.
@@ -4682,14 +4767,17 @@ void baseDatos::disminuirLote(QString cod, QString fecha, int uds) {
       qUp.prepare("UPDATE lotes SET cantidad = cantidad - ? WHERE id = ?");
       qUp.bindValue(0, uds);
       qUp.bindValue(1, idLoteNeg);
-      qUp.exec();
+      if (!qUp.exec()) {
+        qDebug() << qUp.lastError().text();
+      }
     } else {
       consulta.prepare("INSERT INTO lotes (ean, lote, fecha, cantidad) "
                        "VALUES (?, '', '2000-01-01', ?)");
       consulta.bindValue(0, cod);
       consulta.bindValue(1, -uds);
-      consulta.exec();
-      qDebug() << consulta.lastError() << "Sin lotes";
+      if (!consulta.exec()) {
+        qDebug() << consulta.lastError() << "Sin lotes";
+      }
     }
     return;
   }
@@ -4701,8 +4789,10 @@ void baseDatos::disminuirLote(QString cod, QString fecha, int uds) {
     int resto = uds - cantActual;
     consulta.prepare("DELETE FROM lotes WHERE id = ?");
     consulta.bindValue(0, id);
-    consulta.exec();
-    qDebug() << consulta.lastError() << "borrando lote agotado";
+    if (!consulta.exec()) {
+      qDebug() << consulta.lastError() << "borrando lote agotado";
+      return;
+    }
 
     if (resto > 0) {
       disminuirLote(cod, fecha, resto);
@@ -4714,12 +4804,16 @@ void baseDatos::disminuirLote(QString cod, QString fecha, int uds) {
     // Si la cantidad resultante es 0 o menor, eliminar el lote para no dejar rastro
     consulta.prepare("DELETE FROM lotes WHERE id = ?");
     consulta.bindValue(0, id);
-    consulta.exec();
+    if (!consulta.exec()) {
+      qDebug() << consulta.lastError().text();
+    }
   } else {
     consulta.prepare("UPDATE lotes SET cantidad = ? WHERE id = ?");
     consulta.bindValue(0, resto);
     consulta.bindValue(1, id);
-    consulta.exec();
+    if (!consulta.exec()) {
+      qDebug() << consulta.lastError().text();
+    }
   }
   return;
 }
@@ -4792,14 +4886,20 @@ int baseDatos::compensarStockNegativo(QString base, QString cod, int udsPositiva
         qUp.prepare("UPDATE lotes SET cantidad = cantidad + ? WHERE id = ?");
         qUp.bindValue(0, udsRestantes);
         qUp.bindValue(1, idLoteNeg);
-        qUp.exec();
+        if (!qUp.exec()) {
+          qDebug() << qUp.lastError().text();
+          break;
+        }
         udsRestantes = 0;
       } else {
         // La entrada cubre totalmente este lote negativo: se elimina y se sigue con el resto
         QSqlQuery qDel(db);
         qDel.prepare("DELETE FROM lotes WHERE id = ?");
         qDel.bindValue(0, idLoteNeg);
-        qDel.exec();
+        if (!qDel.exec()) {
+          qDebug() << qDel.lastError().text();
+          break;
+        }
         udsRestantes -= absPendientes;
       }
     }
@@ -4830,8 +4930,7 @@ QString baseDatos::sumarStockArticulo(QString id, QString nombreConnexion) {
   QSqlQuery consulta(QSqlDatabase::database(nombreConnexion));
   consulta.prepare("SELECT sum(cantidad) FROM lotes WHERE ean = ?");
   consulta.bindValue(0, id);
-  if (consulta.exec()) {
-    consulta.first();
+  if (consulta.exec() && consulta.first()) {
     return consulta.value(0).toString();
   }
   return "Desconocido";
@@ -4843,7 +4942,7 @@ QString baseDatos::ticketCercanoFecha(QString tabla, QString fecha,
   static const QStringList tablasPermitidas = {"tickets", "ticketss"};
   if (!tablasPermitidas.contains(tabla)) {
     qWarning() << "ticketCercanoFecha: tabla no permitida:" << tabla;
-    return 0;
+    return QString();
   }
 
   QSqlQuery consulta(QSqlDatabase::database(conf->getConexionLocal()));
@@ -4855,12 +4954,11 @@ QString baseDatos::ticketCercanoFecha(QString tabla, QString fecha,
                      " WHERE concat_ws('/',fecha,hora) <= ?");
   }
   consulta.bindValue(0, fecha);
-  if (consulta.exec()) {
-    consulta.first();
+  if (consulta.exec() && consulta.first()) {
     return consulta.value(0).toString();
   }
   qDebug() << consulta.lastError();
-  return 0;
+  return QString();
 }
 
 QSqlQuery baseDatos::estadisticasVentaProductos(QString nPrimerTicket,
@@ -8263,6 +8361,69 @@ bool baseDatos::crearTablasIA(QSqlDatabase &db) {
   return true;
 }
 
+namespace {
+
+/**
+ * @brief Abre una conexión a la nube segura para el hilo actual.
+ *        En el hilo GUI reutiliza SyncManager::CONEXION_NUBE; en hilos secundarios
+ *        crea una conexión QMYSQL independiente (sin QSqlDatabase::cloneDatabase).
+ */
+bool abrirConexionNubeHilo(const QString &prefijo, QSqlDatabase &dbNubeOut,
+                           QString &connNameOut, bool &connPropiaOut) {
+  connPropiaOut = false;
+  if (QThread::currentThread() == QCoreApplication::instance()->thread()) {
+    if (!QSqlDatabase::contains(SyncManager::CONEXION_NUBE)) {
+      return false;
+    }
+    dbNubeOut = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+    connNameOut = SyncManager::CONEXION_NUBE;
+    return dbNubeOut.isOpen();
+  }
+
+  const SyncManager::ParamsConexionNube params = SyncManager::obtenerParamsNube();
+  if (!params.valido || params.host.isEmpty() || params.dbName.isEmpty()) {
+    return false;
+  }
+
+  connNameOut =
+      prefijo + QStringLiteral("_") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+  connPropiaOut = true;
+  dbNubeOut = QSqlDatabase::addDatabase(QStringLiteral("QMYSQL"), connNameOut);
+  dbNubeOut.setHostName(params.host);
+  if (params.port > 0) {
+    dbNubeOut.setPort(params.port);
+  }
+  dbNubeOut.setDatabaseName(params.dbName);
+  dbNubeOut.setUserName(params.user);
+  dbNubeOut.setPassword(params.pass);
+  if (!params.connectOptions.isEmpty()) {
+    dbNubeOut.setConnectOptions(params.connectOptions);
+  }
+
+  if (!dbNubeOut.open()) {
+    dbNubeOut = QSqlDatabase();
+    QSqlDatabase::removeDatabase(connNameOut);
+    connPropiaOut = false;
+    return false;
+  }
+
+  QSqlQuery qTz(dbNubeOut);
+  qTz.exec(QStringLiteral("SET time_zone = '+00:00'"));
+  return true;
+}
+
+void cerrarConexionNubeHilo(QSqlDatabase &dbNube, const QString &connName,
+                            bool connPropia) {
+  if (!connPropia) {
+    return;
+  }
+  dbNube.close();
+  dbNube = QSqlDatabase();
+  QSqlDatabase::removeDatabase(connName);
+}
+
+} // namespace
+
 /**
  * @brief Sube un ticket y sus líneas a la base de datos central en la nube.
  */
@@ -8271,29 +8432,11 @@ bool baseDatos::subirTicketNube(int idTienda, int nTicket, const QString &fecha,
                                const QList<QVariantMap> &lineas,
                                double base, double iva, double descuento,
                                int cobrado, double entrega, double cambio) {
-  if (!QSqlDatabase::contains(SyncManager::CONEXION_NUBE)) {
-    return false;
-  }
-
-  // Garantizar conexión segura para el hilo actual si se invoca desde QtConcurrent
-  QString connName = SyncManager::CONEXION_NUBE;
+  QString connName;
   bool connPropia = false;
-  if (QThread::currentThread() != QCoreApplication::instance()->thread()) {
-    connName = QString("NubeUpload_%1").arg(quintptr(QThread::currentThreadId()));
-    connPropia = true;
-  }
-
   QSqlDatabase dbNube;
-  if (connPropia) {
-    dbNube = QSqlDatabase::cloneDatabase(SyncManager::CONEXION_NUBE, connName);
-    if (!dbNube.open()) {
-      dbNube = QSqlDatabase();
-      QSqlDatabase::removeDatabase(connName);
-      return false;
-    }
-  } else {
-    dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
-    if (!dbNube.isOpen()) return false;
+  if (!abrirConexionNubeHilo(QStringLiteral("NubeUpload"), dbNube, connName, connPropia)) {
+    return false;
   }
 
   // Si base e iva vienen a 0 pero tenemos líneas, calcularlos a partir de las líneas
@@ -8368,49 +8511,29 @@ bool baseDatos::subirTicketNube(int idTienda, int nTicket, const QString &fecha,
         qL.bindValue(11, hora);
         if (!qL.exec()) {
           qDebug() << "baseDatos::subirTicketNube error línea:" << qL.lastError().text();
+          exito = false;
         }
       }
     }
   }
 
-  if (connPropia) {
-    dbNube.close();
-    dbNube = QSqlDatabase();
-    QSqlDatabase::removeDatabase(connName);
-  }
+  cerrarConexionNubeHilo(dbNube, connName, connPropia);
 
   return exito;
 }
 
 /**
  * @brief Sube un arqueo de caja a la base de datos central en la nube.
- *        Utiliza una conexión clonada si se ejecuta desde un hilo secundario (QtConcurrent).
+ *        Utiliza una conexión independiente si se ejecuta desde un hilo secundario.
  */
 bool baseDatos::subirArqueoNube(int idTienda, int idLocal, const QString &fecha, const QString &hora,
                                const QString &usuario, double efectivoReal, double vEfectivo,
                                double vTarjeta, double descuadre, double contado, double entradasSalidas) {
-  if (!QSqlDatabase::contains(SyncManager::CONEXION_NUBE)) {
-    return false;
-  }
-
-  QString connName = SyncManager::CONEXION_NUBE;
+  QString connName;
   bool connPropia = false;
-  if (QThread::currentThread() != QCoreApplication::instance()->thread()) {
-    connName = QString("NubeArqueoUpload_%1").arg(quintptr(QThread::currentThreadId()));
-    connPropia = true;
-  }
-
   QSqlDatabase dbNube;
-  if (connPropia) {
-    dbNube = QSqlDatabase::cloneDatabase(SyncManager::CONEXION_NUBE, connName);
-    if (!dbNube.open()) {
-      dbNube = QSqlDatabase();
-      QSqlDatabase::removeDatabase(connName);
-      return false;
-    }
-  } else {
-    dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
-    if (!dbNube.isOpen()) return false;
+  if (!abrirConexionNubeHilo(QStringLiteral("NubeArqueoUpload"), dbNube, connName, connPropia)) {
+    return false;
   }
 
   bool exito = true;
@@ -8443,11 +8566,7 @@ bool baseDatos::subirArqueoNube(int idTienda, int idLocal, const QString &fecha,
     }
   }
 
-  if (connPropia) {
-    dbNube.close();
-    dbNube = QSqlDatabase();
-    QSqlDatabase::removeDatabase(connName);
-  }
+  cerrarConexionNubeHilo(dbNube, connName, connPropia);
 
   return exito;
 }
@@ -8677,17 +8796,65 @@ bool baseDatos::volcarHistoricoLocalANube(int idTienda, const QString &fechaDesd
     }
   }
 
-  // 3. Subir Lotes y Stock actual por tienda
+  // 3. Subir Lotes y Stock actual por tienda en lotes (batching + transacción) filtrando cantidad <> 0
   QSqlQuery qStock(dbLocal);
-  qStock.exec("SELECT id, ean, lote, DATE_FORMAT(fecha, '%Y-%m-%d') as fecha_fmt, cantidad FROM lotes");
-  while (qStock.next()) {
-    int idLote = qStock.value("id").toInt();
-    QString cod = qStock.value("ean").toString();
-    QString lote = qStock.value("lote").toString();
-    QString fecha = qStock.value("fecha_fmt").toString();
-    double cant = qStock.value("cantidad").toDouble();
-    if (subirLoteTiendaNube(idTienda, idLote, cod, lote, fecha, cant)) {
-      lotesSubidos++;
+  if (qStock.exec("SELECT id, ean, lote, DATE_FORMAT(fecha, '%Y-%m-%d') as fecha_fmt, cantidad "
+                  "FROM lotes WHERE cantidad <> 0")) {
+    struct LoteRow {
+      int idLote;
+      QString cod;
+      QString lote;
+      QString fecha;
+      double cant;
+    };
+    QList<LoteRow> loteBatch;
+    loteBatch.reserve(300);
+
+    QSqlDatabase dbNube = QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+    auto flushLotes = [&]() {
+      if (loteBatch.isEmpty() || !dbNube.isOpen())
+        return;
+      QStringList placeholders;
+      placeholders.reserve(loteBatch.size());
+      for (int i = 0; i < loteBatch.size(); ++i) {
+        placeholders << QStringLiteral("(?, ?, ?, ?, ?, ?)");
+      }
+      QSqlQuery qBatch(dbNube);
+      qBatch.prepare(
+          QStringLiteral("INSERT INTO stock_tiendas_nube "
+                         "(id_tienda, id_lote_local, cod, lote, fecha, cantidad) VALUES ") +
+          placeholders.join(QLatin1String(", ")) +
+          QStringLiteral(" ON DUPLICATE KEY UPDATE cod=VALUES(cod), lote=VALUES(lote), "
+                         "fecha=VALUES(fecha), cantidad=VALUES(cantidad)"));
+      int pIdx = 0;
+      for (const LoteRow &r : loteBatch) {
+        qBatch.bindValue(pIdx++, idTienda);
+        qBatch.bindValue(pIdx++, r.idLote);
+        qBatch.bindValue(pIdx++, r.cod);
+        qBatch.bindValue(pIdx++, r.lote);
+        qBatch.bindValue(pIdx++, r.fecha.isEmpty() ? QStringLiteral("2000-01-01") : r.fecha);
+        qBatch.bindValue(pIdx++, r.cant);
+      }
+      if (qBatch.exec()) {
+        lotesSubidos += loteBatch.size();
+      }
+      loteBatch.clear();
+    };
+
+    const bool txStock = dbNube.isOpen() && dbNube.transaction();
+    while (qStock.next()) {
+      loteBatch.append({qStock.value("id").toInt(),
+                        qStock.value("ean").toString(),
+                        qStock.value("lote").toString(),
+                        qStock.value("fecha_fmt").toString(),
+                        qStock.value("cantidad").toDouble()});
+      if (loteBatch.size() >= 300) {
+        flushLotes();
+      }
+    }
+    flushLotes();
+    if (txStock) {
+      dbNube.commit();
     }
   }
 

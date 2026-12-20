@@ -64,6 +64,17 @@ QString construirMensajeError(QNetworkReply *reply, int httpStatus,
         "Endpoint no encontrado (HTTP 404). Comprueba la URL de la tienda o "
         "el modo de API (enlaces permanentes vs ?rest_route=).");
   }
+  if (httpStatus == 429) {
+    return QStringLiteral(
+        "Demasiadas peticiones (HTTP 429). El servidor de WooCommerce ha limitado "
+        "temporalmente la tasa de peticiones; espera unos segundos y reintenta.");
+  }
+  if (httpStatus >= 500 && httpStatus < 600) {
+    return QStringLiteral(
+        "Error interno o saturación en el servidor WooCommerce (HTTP %1). "
+        "Inténtalo de nuevo en unos instantes.")
+        .arg(httpStatus);
+  }
 
   if (reply && reply->error() != QNetworkReply::NoError) {
     return reply->errorString();
@@ -207,6 +218,10 @@ void WooCommerceClient::guardarConfiguracion(const WooCommerceConfig &cfg) {
   settings.setValue("estadoPedidoDefecto", estadoPed);
   settings.endGroup();
   settings.sync();
+  if (QFile::exists(iniPath)) {
+    QFile::setPermissions(iniPath,
+                          QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+  }
 }
 
 void WooCommerceClient::setConfiguracion(const WooCommerceConfig &cfg) {
@@ -234,6 +249,12 @@ QString WooCommerceClient::normalizarUrlBase(const QString &url) {
     limpia.chop(1);
   }
   return limpia;
+}
+
+static bool esUrlHttpsValida(const QUrl &url) {
+  return url.isValid() &&
+         url.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) == 0 &&
+         !url.host().trimmed().isEmpty();
 }
 
 bool WooCommerceClient::usarRestRouteActualmente() const {
@@ -318,10 +339,10 @@ void WooCommerceClient::enviarPeticion(const QString &metodo,
 
   QString rutaUsada;
   const QUrl url = construirUrl(endpoint, params, usarRestRoute, &rutaUsada);
-  if (!url.isValid()) {
+  if (!esUrlHttpsValida(url)) {
     if (cb) {
       WooCommerceRespuesta resp;
-      resp.error = tr("La URL de la tienda online no es válida: %1")
+      resp.error = tr("La URL de la tienda online debe usar HTTPS y un dominio válido: %1")
                        .arg(m_config.urlTienda);
       cb(resp);
     }
@@ -491,9 +512,16 @@ void WooCommerceClient::descargarPaginaProductos(
             (resp.totalPaginas > 0 && pagina < resp.totalPaginas);
         const bool hayMasPorTamano =
             (resp.totalPaginas <= 0 && lote.size() == kPorPagina);
-        if ((hayMasPorHeader || hayMasPorTamano) &&
-            pagina < kMaxPaginasProductos) {
-          self->descargarPaginaProductos(pagina + 1, acumulado, cb);
+        if (hayMasPorHeader || hayMasPorTamano) {
+          if (pagina < kMaxPaginasProductos) {
+            self->descargarPaginaProductos(pagina + 1, acumulado, cb);
+            return;
+          }
+          if (cb) {
+            cb(false, QJsonArray(),
+               tr("Descarga de productos truncada: se alcanzó el límite de %1 páginas.")
+                   .arg(kMaxPaginasProductos));
+          }
           return;
         }
 
@@ -585,9 +613,16 @@ void WooCommerceClient::descargarPaginaCategorias(
             (resp.totalPaginas > 0 && pagina < resp.totalPaginas);
         const bool hayMasPorTamano =
             (resp.totalPaginas <= 0 && lote.size() == kPorPagina);
-        if ((hayMasPorHeader || hayMasPorTamano) &&
-            pagina < kMaxPaginasCategorias) {
-          self->descargarPaginaCategorias(pagina + 1, acumulado, cb);
+        if (hayMasPorHeader || hayMasPorTamano) {
+          if (pagina < kMaxPaginasCategorias) {
+            self->descargarPaginaCategorias(pagina + 1, acumulado, cb);
+            return;
+          }
+          if (cb) {
+            cb(false, QJsonArray(),
+               tr("Descarga de categorías truncada: se alcanzó el límite de %1 páginas.")
+                   .arg(kMaxPaginasCategorias));
+          }
           return;
         }
 
@@ -621,7 +656,7 @@ QJsonObject WooCommerceClient::construirPayloadProducto(
     double pvp, int iva, int stockWeb, int familiaId, int wcCategoryId,
     const QString &fabricanteNombre, const DatosOnlineArticulo &online,
     bool publicar, const QString &updatedAtStr, AccionImagenWoo accionImagen,
-    int wcMediaId) {
+    int wcMediaId, bool preciosConIva) {
   QJsonObject obj;
   const QString nombre = online.nombreOnline.trimmed().isEmpty()
                              ? descripcionTpv.trimmed()
@@ -640,7 +675,10 @@ QJsonObject WooCommerceClient::construirPayloadProducto(
     obj[QStringLiteral("description")] = desc;
   }
 
-  const double precioBase = (online.precioOnline > 0.0) ? online.precioOnline : pvp;
+  double precioBase = (online.precioOnline > 0.0) ? online.precioOnline : pvp;
+  if (!preciosConIva && iva > 0) {
+    precioBase = precioBase / (1.0 + (iva / 100.0));
+  }
   obj[QStringLiteral("regular_price")] = QString::number(qMax(0.0, precioBase), 'f', 2);
 
   if (online.descuentoOnline > 0.0 && online.descuentoOnline < 100.0) {
@@ -880,9 +918,16 @@ void WooCommerceClient::descargarPaginaClientes(
             (resp.totalPaginas > 0 && pagina < resp.totalPaginas);
         const bool hayMasPorTamano =
             (resp.totalPaginas <= 0 && lote.size() == kPorPagina);
-        if ((hayMasPorHeader || hayMasPorTamano) &&
-            pagina < kMaxPaginasClientes) {
-          self->descargarPaginaClientes(pagina + 1, acumulado, cb);
+        if (hayMasPorHeader || hayMasPorTamano) {
+          if (pagina < kMaxPaginasClientes) {
+            self->descargarPaginaClientes(pagina + 1, acumulado, cb);
+            return;
+          }
+          if (cb) {
+            cb(false, QJsonArray(),
+               tr("Descarga de clientes truncada: se alcanzó el límite de %1 páginas.")
+                   .arg(kMaxPaginasClientes));
+          }
           return;
         }
 
@@ -973,10 +1018,10 @@ void WooCommerceClient::enviarPeticionWpV2(
 
   QString rutaUsada;
   const QUrl url = construirUrlWpV2(endpoint, params, usarRestRoute, &rutaUsada);
-  if (!url.isValid()) {
+  if (!esUrlHttpsValida(url)) {
     if (cb) {
       WooCommerceRespuesta resp;
-      resp.error = tr("La URL de la tienda online no es válida: %1")
+      resp.error = tr("La URL de la tienda online debe usar HTTPS y un dominio válido: %1")
                        .arg(m_config.urlTienda);
       cb(resp);
     }
@@ -1172,7 +1217,9 @@ void WooCommerceClient::subirImagenWp(const QString &rutaArchivo,
 
   QImageReader reader(&bufEntrada);
   reader.setAutoTransform(true);
-  const QImage imgOriginal = reader.read();
+  const bool esGifAnimado =
+      (ext == QLatin1String("gif") && reader.imageCount() > 1);
+  const QImage imgOriginal = esGifAnimado ? QImage() : reader.read();
 
   if (!imgOriginal.isNull()) {
     const bool fueRedimensionada =
@@ -1219,12 +1266,14 @@ void WooCommerceClient::subirImagenWp(const QString &rutaArchivo,
     }
     bufSalida.close();
 
-    // Usar la versión optimizada si es válida y: se redimensionó, pesa menos
-    // que el original o el original no estaba aún en WebP (y queremos convertir).
+    // Usar la versión optimizada si se redimensionó, si reduce el tamaño real,
+    // o si convierte a WebP sin aumentar significativamente el peso.
     const bool originalEraWebp = (ext == QLatin1String("webp"));
     if (codificadoOk && !bytesOptim.isEmpty() &&
-        (fueRedimensionada || bytesOptim.size() < bytesOriginales.size() ||
-         !originalEraWebp)) {
+        (fueRedimensionada ||
+         bytesOptim.size() < bytesOriginales.size() ||
+         (soportaWebp && !originalEraWebp &&
+          bytesOptim.size() <= bytesOriginales.size()))) {
       bytes = bytesOptim;
       mime = mimeOptim;
       extDestinoFinal = extOptim;

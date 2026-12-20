@@ -60,7 +60,9 @@ DialogInventario::~DialogInventario() {
  */
 void DialogInventario::showEvent(QShowEvent *event) {
   QDialog::showEvent(event);
-  cargarDatosDesdeBD();
+  if (!event->spontaneous()) {
+    cargarDatosDesdeBD();
+  }
 }
 
 /**
@@ -246,8 +248,9 @@ void DialogInventario::cargarDatosDesdeBD() {
         qDebug() << "Error consultando stock_tiendas_nube:" << q.lastError().text();
       }
 
-      // Si se desea el catálogo completo, cargar artículos que puedan tener 0 stock
-      if (ui->comboFiltroStock->currentData().toInt() == 0) {
+      // Si se desea el catálogo completo o "Sin Stock o Negativo", cargar artículos sin fila en stock_tiendas_nube
+      const int filtroStockNube = ui->comboFiltroStock->currentData().toInt();
+      if (filtroStockNube == 0 || filtroStockNube == 2) {
         QSqlQuery qArt(dbNube);
         if (qArt.exec("SELECT a.cod, COALESCE(a.descripcion, 'Sin Descripción') AS descripcion, "
                       "COALESCE(f.id, 0) AS id_familia, COALESCE(f.descripcion, 'Sin Familia') AS familia, "
@@ -881,14 +884,16 @@ void DialogInventario::abrirFichaStock(const QString &codigoArticulo) {
 
 void DialogInventario::on_tablaArticulos_doubleClicked(const QModelIndex &index) {
   if (!index.isValid() || !modeloArticulos) return;
-  QString cod = modeloArticulos->item(index.row(), 0)->text();
-  abrirFichaStock(cod);
+  QStandardItem *it = modeloArticulos->item(index.row(), 0);
+  if (!it) return;
+  abrirFichaStock(it->text());
 }
 
 void DialogInventario::on_tablaLotes_doubleClicked(const QModelIndex &index) {
   if (!index.isValid() || !modeloLotes) return;
-  QString cod = modeloLotes->item(index.row(), 0)->text();
-  abrirFichaStock(cod);
+  QStandardItem *it = modeloLotes->item(index.row(), 0);
+  if (!it) return;
+  abrirFichaStock(it->text());
 }
 
 void DialogInventario::on_treeInventario_itemDoubleClicked(QTreeWidgetItem *item, int /*column*/) {
@@ -1021,7 +1026,9 @@ void DialogInventario::on_btnImprimir_clicked() {
   }
 
   QString fechaActual = QDate::currentDate().toString("yyyy-MM-dd");
-  QString nombreFichero = QString("Inventario_%1_%2.pdf").arg(origenActual.nombreTienda.replace(" ", "_"), fechaActual);
+  QString nombreTiendaSaneado = origenActual.nombreTienda;
+  nombreTiendaSaneado.replace(" ", "_");
+  QString nombreFichero = QString("Inventario_%1_%2.pdf").arg(nombreTiendaSaneado, fechaActual);
   QString rutaDestino = QFileDialog::getSaveFileName(this, "Guardar Informe de Inventario en PDF",
                                                      QDir::homePath() + "/" + nombreFichero,
                                                      "Documentos PDF (*.pdf)");

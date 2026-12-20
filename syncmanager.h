@@ -47,6 +47,18 @@ public:
     /// Abre la conexión a la nube usando los datos de config_nube (reconecta si está cerrada)
     bool conectarNube();
 
+    /// Parámetros de conexión a la nube capturados de forma segura para abrir conexiones propias en hilos
+    struct ParamsConexionNube {
+        QString host;
+        int port = 3306;
+        QString dbName;
+        QString user;
+        QString pass;
+        QString connectOptions;
+        bool valido = false;
+    };
+    static ParamsConexionNube obtenerParamsNube();
+
 public slots:
     /// Ejecuta la sincronización completa (inmediata o programada)
     void sincronizar();
@@ -87,7 +99,7 @@ private:
     static const QMap<QString, QStringList> CAMPOS_EXCLUIDOS;
 
     // --- ID de la tienda local para trazabilidad ---
-    int m_idTiendaLocal;
+    std::atomic<int> m_idTiendaLocal{0};
 
 public:
     /// Recarga el ID de la tienda marcada como local (local = 1)

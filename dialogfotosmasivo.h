@@ -103,6 +103,7 @@ private:
 
     QString m_directorioImagenes;
     QList<ArticuloFotoLote> m_colaArticulos;
+    quint64 m_generacionLista = 0;
     QList<ResultadoFotoArticulo> m_resultados;
 
     int m_indiceActual;

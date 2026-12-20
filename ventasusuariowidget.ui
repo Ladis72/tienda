@@ -181,15 +181,27 @@ QCheckBox { font-weight: bold; color: #1c1e21; }</string>
       </widget>
      </item>
      <item>
-      <widget class="QCheckBox" name="chkGlobal">
+      <widget class="QLabel" name="labelOrigen">
        <property name="font">
         <font>
-         <pointsize>10</pointsize>
          <bold>true</bold>
         </font>
        </property>
        <property name="text">
-        <string>Cargar Global (Todas las tiendas)</string>
+        <string>Ámbito / Tienda:</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QComboBox" name="comboBoxOrigen">
+       <property name="minimumSize">
+        <size>
+         <width>220</width>
+         <height>28</height>
+        </size>
+       </property>
+       <property name="toolTip">
+        <string>Seleccionar la tienda local, todas las tiendas o una tienda concreta de la nube</string>
        </property>
       </widget>
      </item>

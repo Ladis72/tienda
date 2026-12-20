@@ -36,13 +36,9 @@ totalizar::totalizar(QString datos, double vale, QWidget *parent)
     cantVale = vale;
     qDebug() << cantVale;
     if (cantVale > 0) {
+        ui->lineEditVale->setText(QString::number(cantVale, 'f', 2));
         ui->checkBoxVale->setChecked(true);
-        ui->lineEditVale->setText(QString::number(cantVale));
         valeUsado = true;
-        total = ui->lineEditImporte->text().toDouble()
-                    * (100 - ui->lineEditDescuento->text().toDouble()) / 100
-                - cantVale;
-        ui->lineEditTotal->setText(QString::number(total));
     }
 }
 
@@ -115,7 +111,7 @@ void totalizar::keyPressEvent(QKeyEvent *e)
         this->setStyleSheet("background-color:#DEDEDE;");
         break;
     case Qt::Key_F2:
-        if (ui->comboBox->currentText() == "Visa") {
+        if (valeUsado || (base && !base->esFormaPagoEfectivo(ui->comboBox->currentText(), conf->getConexionLocal()))) {
             break;
         }
         facturacion = "1";

@@ -55,6 +55,7 @@ void AceptarPedido::llenarTabla(QString idPedido, double desc)
         return;
     }
 
+    QAbstractItemModel *modeloAnterior = ui->tableView->model();
     // Crear un modelo de tabla para mostrar los datos agrupados
     QStandardItemModel *modelo = new QStandardItemModel(this);
 
@@ -93,6 +94,9 @@ void AceptarPedido::llenarTabla(QString idPedido, double desc)
 
     // Establecer el modelo en la vista de tabla
     ui->tableView->setModel(modelo);
+    if (modeloAnterior && modeloAnterior != modelo) {
+        modeloAnterior->deleteLater();
+    }
     ui->tableView->resizeColumnsToContents();
 
     //Mostrar los totales generales en los campos correspondientes
@@ -183,6 +187,10 @@ bool AceptarPedido::procesarPedido(QSqlQueryModel *modelo)
         ivaLinea = modelo->record(i).value("iva").toString();
         reLinea = modelo->record(i).value("re").toString();
         //qDebug() << ean << " " << descripcion << " " << uds << " " << lote << " " << fechaCaducidad << " " << precioCosto << " " <<pvp;
+
+        // Verificar existencia del artículo ANTES de modificar lotes o stock
+        QSqlRecord registroProd = base.consulta_producto(conf->getConexionLocal(), ean);
+        if (registroProd.isEmpty()) continue;
 
         // Gestión de lotes y stock
         int udsPorProcesar = uds;
@@ -282,9 +290,6 @@ bool AceptarPedido::procesarPedido(QSqlQueryModel *modelo)
         }
 
         //Comprobar cambio de nombre o PVP y actualizar artículos
-        QSqlRecord registroProd = base.consulta_producto(conf->getConexionLocal(), ean);
-        if (registroProd.isEmpty()) continue;
-
         QString descripcionAnterior = registroProd.value("descripcion").toString();
         QString precioAnterior = registroProd.value("pvp").toString();
         switch (tipoActualizacion) {
@@ -294,15 +299,15 @@ bool AceptarPedido::procesarPedido(QSqlQueryModel *modelo)
             break;
         case 0:
             if (!(descripcionAnterior == descripcion && precioAnterior == QString::number(pvp))) {
-                cdProducto = new CambioDatosProducto(descripcion,
-                                                     descripcionAnterior,
-                                                     QString::number(pvp),
-                                                     precioAnterior,
-                                                     this);
-                cdProducto->exec();
-                descripcion = cdProducto->nombre;
-                pvp = cdProducto->pvp.toDouble();
-                tipoActualizacion = cdProducto->tipoActualizacion;
+                CambioDatosProducto cdDlg(descripcion,
+                                          descripcionAnterior,
+                                          QString::number(pvp),
+                                          precioAnterior,
+                                          this);
+                cdDlg.exec();
+                descripcion = cdDlg.nombre;
+                pvp = cdDlg.pvp.toDouble();
+                tipoActualizacion = cdDlg.tipoActualizacion;
                 if (precioAnterior != QString::number(pvp)) {
                     base.insertarEtiqueta(conf->getConexionLocal(), ean);
                 }
@@ -401,11 +406,11 @@ bool AceptarPedido::procesarPedido(QSqlQueryModel *modelo)
         datosFactura.append("0");
         datosFactura.append(notasPedido); // Guardar notas en factura
         if (!base.grabarFactura(conf->getConexionLocal(), datosFactura)) {
+            db.rollback();
             base.insertarLog(conf->getConexionLocal(),
                              "Error",
                              conf->getUsuario(),
                              "Error al grabar la factura: " + datosFactura.at(0));
-            db.rollback();
             return false;
         }
     } else {
@@ -413,12 +418,11 @@ bool AceptarPedido::procesarPedido(QSqlQueryModel *modelo)
         datosFactura.append("0");
         datosFactura.append(notasPedido); // Guardar notas en albarán
         if (!base.grabarAlbaran(conf->getConexionLocal(), datosFactura)) {
+            db.rollback();
             base.insertarLog(conf->getConexionLocal(),
                              "Error",
                              conf->getUsuario(),
                              "Error al grabar el albarán: " + datosFactura.at(0));
-
-            db.rollback();
             return false;
         }
     }
@@ -451,8 +455,10 @@ void AceptarPedido::on_doubleSpinBox_valueChanged(double arg1)
 void AceptarPedido::on_pushButton_clicked()
 {
     correcto = procesarPedido(modeloPedido);
-    qDebug() << "Pedido aceptado";
-    close();
+    if (correcto) {
+        qDebug() << "Pedido aceptado";
+        close();
+    }
 }
 
 void AceptarPedido::on_lineEditNDoc_textChanged(const QString &arg1)

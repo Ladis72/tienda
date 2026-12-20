@@ -1,5 +1,8 @@
 #include "editorpermisos.h"
+#include "configuracion.h"
 #include "ui_editorpermisos.h"
+
+extern Configuracion *conf;
 
 #include <QGroupBox>
 #include <QLabel>
@@ -20,8 +23,9 @@ EditorPermisos::EditorPermisos(int rolInicial, const QString &conexion,
     : QDialog(parent), ui(new Ui::EditorPermisos), m_conexion(conexion) {
   ui->setupUi(this);
 
-  // Rellenar combo con los 5 roles
+  // Rellenar combo con los 5 roles bloqueando señales hasta construir los checkboxes
   QStringList roles = GestorPermisos::nombresRoles();
+  ui->comboRol->blockSignals(true);
   for (int i = 0; i < roles.size(); ++i) {
     ui->comboRol->addItem(
         QString("%1 - %2").arg(i).arg(roles.at(i)), i);
@@ -30,11 +34,12 @@ EditorPermisos::EditorPermisos(int rolInicial, const QString &conexion,
   // Crear los checkboxes con todas las claves de permiso
   construirCheckboxes();
 
-
-
-  // Seleccionar el rol inicial (dispara on_comboRol_currentIndexChanged)
   int indice = (rolInicial >= 0 && rolInicial < roles.size()) ? rolInicial : 0;
   ui->comboRol->setCurrentIndex(indice);
+  ui->comboRol->blockSignals(false);
+
+  // Cargar explícitamente los checkboxes del rol inicial (incluyendo rol 0)
+  actualizarChecks(ui->comboRol->currentData().toInt());
 }
 
 EditorPermisos::~EditorPermisos() { delete ui; }
@@ -185,6 +190,7 @@ void EditorPermisos::construirCheckboxes() {
       {"editor_permisos", "Editor de Permisos"},
       {"verifactu", "Logs Verifactu"},
       {"tienda_online", "Tienda Online (WooCommerce)"},
+      {"promociones", "Gestión de Promociones y Packs"},
       {"tpv.anadir", "TPV: Añadir artículo"},
       {"tpv.borrar", "TPV: Borrar línea"},
       {"tpv.borrar_todo", "TPV: Borrar todo"},
@@ -254,6 +260,7 @@ void EditorPermisos::construirCheckboxes() {
       {"editor_permisos", "Permisos"},
       {"verifactu", "VeriFactu"},
       {"tienda_online", "Tienda Online"},
+      {"promociones", "Promociones"},
   };
 
   // Crear un QGroupBox por cada grupo de permisos
@@ -326,6 +333,12 @@ void EditorPermisos::guardar() {
     bool marcado = it.value()->isChecked();
     bool existeEnBD = setActuales.contains(it.key());
 
+    // Proteger al Administrador (rol 0) para que no pierda acceso al propio Editor de Permisos
+    if (rol == 0 && !marcado && it.key() == QLatin1String("editor_permisos")) {
+      it.value()->setChecked(true);
+      continue;
+    }
+
     if (marcado && !existeEnBD) {
       // Nuevo permiso: conceder
       GestorPermisos::conceder(rol, it.key(), m_conexion);
@@ -335,6 +348,11 @@ void EditorPermisos::guardar() {
       GestorPermisos::revocar(rol, it.key(), m_conexion);
       revocados++;
     }
+  }
+
+  // Recargar permisos en memoria si se modificó el rol activo en la sesión actual
+  if (conf && conf->permisos() && conf->getRol() == rol) {
+    conf->permisos()->cargarPermisos(rol, m_conexion);
   }
 
   QMessageBox::information(

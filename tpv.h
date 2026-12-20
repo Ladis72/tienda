@@ -1,6 +1,8 @@
 #ifndef TPV_H
 #define TPV_H
 
+#include <QCloseEvent>
+#include <QHash>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMessageBox>
@@ -18,6 +20,7 @@
 #include "totalizar.h"
 #include "visorimagenes.h"
 #include "monitorcaducidades.h"
+#include "motorpromociones.h"
 #include "verifactuclass.h"
 #include "woocommerceclient.h"
 extern Configuracion *conf;
@@ -79,7 +82,7 @@ private slots:
     
     void on_btnGestorEncargos_clicked();
 
-    void usarVale(int ticket, int idVale, double cantVale);
+    void usarVale(const QString &serie, int idVale, double cantVale);
 
     void mostrarFoto();
 
@@ -105,7 +108,8 @@ private:
     VisorImagenes *visor;
     QString currentFotoPath;
     int idEncargoPendiente;
-    PedidoOnlineParaTpv m_pedidoWebPendiente;
+    bool m_recalculandoPromos = false;
+    QHash<int, PedidoOnlineParaTpv> m_pedidosWebPorTicketTmp;
     WooCommerceClient *m_wcClient = nullptr;
     
 protected:
@@ -126,12 +130,14 @@ protected:
     QList<verifactuClass::DesgloseIva> recopilarDesglosesIva();
     QString formatearCadena(QString cadena, int tamano);
     void datosProducto(QString IdProducto);
+    void aplicarPromocionesTicketActual();
     QString generarDatosFactura(const QStringList datos, const QString ultimoHash);
 
     QString generarHashFactura(const QString &datosFactura);
 
     bool grabarLineasTicket(const QString serie,
-                            const QMap<int, QPair<QString, QString>> &fechasDevolucion = {});
+                            const QMap<int, QPair<QString, QString>> &fechasDevolucion = {},
+                            bool descontarStock = true);
     //void mostrarFoto();
 
 signals:

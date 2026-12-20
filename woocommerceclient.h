@@ -154,7 +154,7 @@ public:
       const QString &fabricanteNombre, const DatosOnlineArticulo &online,
       bool publicar, const QString &updatedAtStr = QString(),
       AccionImagenWoo accionImagen = AccionImagenWoo::NoTocar,
-      int wcMediaId = 0);
+      int wcMediaId = 0, bool preciosConIva = true);
 
   /// @brief Construye el JSON de cliente compatible con WooCommerce (/wc/v3/customers).
   static QJsonObject construirPayloadCliente(

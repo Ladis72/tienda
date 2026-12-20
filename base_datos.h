@@ -233,8 +233,8 @@ public:
     QString codigoParaNuevoProveedor();
     QString codigoDesdeAux(QString base, QString aux);
     //Funciones TICKETS
-    QSqlQuery datosTicket(QString base, QString nTicket);
-    QSqlQuery consultarLineasTicket(QString base, QString nTicket);
+    QSqlQuery datosTicket(QString base, QString nTicket, bool esSerieB = false);
+    QSqlQuery consultarLineasTicket(QString base, QString nTicket, bool esSerieB = false);
     double obtenerNumeroUltimoTicket(QSqlDatabase db);
     /// @brief Obtiene el siguiente número de ticket de forma atómica (FOR UPDATE).
     /// DEBE llamarse dentro de una transacción activa para garantizar exclusión mutua.
@@ -242,6 +242,7 @@ public:
     QSqlQuery tcketsPendientes(QSqlDatabase db);
     int maxTicketPendiente(QSqlDatabase db);
     bool nuevoTicketTmp(int orden, int cliente, int vendedor);
+    bool actualizarClienteTicketTmp(int orden, int cliente);
     bool grabarTicket(QString base, QString serie, QStringList datos);
     bool grabarLineaTicket(QStringList datos);
     bool borrarTicketTmp(int ticket);

@@ -38,6 +38,10 @@ private:
     void actualizarTickets(const QDate &desde, const QDate &hasta, QString &usuario);
     void actualizarProductos(const QDate &desde, const QDate &hasta, QString &usuario);
     QStringList getListaConexiones();
+    void inicializarOrigenes();
+    int idTiendaSeleccionada() const;
+    QString tipoOrigenSeleccionado() const;
+    bool usarConsultaNube() const;
     void actualizarEstadisticas(const QDate &desde, const QDate &hasta, QString &usuario);
     void generarGraficoDesdeTabla(QTableView *table, QLayout *layout, const QString &titulo);
     void keyPressEvent(QKeyEvent *event);

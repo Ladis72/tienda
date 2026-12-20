@@ -64,6 +64,7 @@ public:
 signals:
     void progreso(int actual, int total, const QString &mensaje);
     void finalizado(bool exito, const QString &resumen);
+    void cancelacionSolicitada();
 
 protected:
     void run() override;

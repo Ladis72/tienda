@@ -212,7 +212,7 @@ void Salidas::on_pushButtonAgregar_clicked() {
   }
 
   QString codProducto = ui->lineEditCod->text().trimmed();
-  QString fechaFC = ui->dateEditFC->text();
+  QString fechaFC = ui->dateEditFC->date().toString("yyyy-MM-dd");
 
   // Comprobar si existe algún lote positivo en esa fecha (con o sin código de
   // lote)
@@ -308,7 +308,7 @@ void Salidas::on_pushButtonAgregar_clicked() {
   datos.append(QDate::currentDate().toString("yyyy-MM-dd"));
   datos.append(ui->lineEditDesc->text());
   datos.append(ui->lineEditCantidad->text());
-  datos.append(ui->dateEditFC->text());
+  datos.append(ui->dateEditFC->date().toString("yyyy-MM-dd"));
   datos.append(ui->lineEditPrecio->text());
   datos.append(QString::number(
       base.idTiendaDesdeNombre(QSqlDatabase::database(conf->getConexionLocal()),
@@ -331,9 +331,9 @@ void Salidas::on_lineEditDesc_returnPressed() {
       base.buscarProducto(QSqlDatabase::database(conf->getConexionLocal()),
                           "articulos", ui->lineEditDesc->text());
   consulta.first();
-  BuscarProducto *buscar = new BuscarProducto(this, std::move(consulta));
-  buscar->exec();
-  ui->lineEditCod->setText(buscar->resultado);
+  BuscarProducto buscar(this, std::move(consulta));
+  buscar.exec();
+  ui->lineEditCod->setText(buscar.resultado);
   emit on_lineEditCod_returnPressed();
 }
 
@@ -350,13 +350,23 @@ void Salidas::on_pushButtonEnviar_clicked() {
   default:
     break;
   }
+  QSqlDatabase db = QSqlDatabase::database(conf->getConexionLocal());
+  if (!db.transaction()) {
+    QMessageBox::critical(this, tr("Error"),
+                          tr("No se pudo iniciar la transacción de salida:\n%1")
+                              .arg(db.lastError().text()));
+    return;
+  }
+
   for (int i = 0; i < mTablaSalidas->rowCount(); ++i) {
     QString cod, descripcion, pvp, fechaCaducidad, idTienda;
     int uds;
     cod = mTablaSalidas->record(i).value(1).toString();
     descripcion = mTablaSalidas->record(i).value(3).toString();
     pvp = mTablaSalidas->record(i).value(6).toString();
-    fechaCaducidad = mTablaSalidas->record(i).value(5).toString();
+    const QVariant vCad = mTablaSalidas->record(i).value(5);
+    fechaCaducidad =
+        vCad.toDate().isValid() ? vCad.toDate().toString("yyyy-MM-dd") : vCad.toString().left(10);
     uds = mTablaSalidas->record(i).value(4).toInt();
     idTienda = mTablaSalidas->record(i).value(7).toString();
 
@@ -364,40 +374,71 @@ void Salidas::on_pushButtonEnviar_clicked() {
     QString precioValidado = pvp.isEmpty() ? "0" : pvp;
     // Se parametriza la actualización del artículo para prevenir inyecciones
     // SQL
-    QSqlQuery tmp(QSqlDatabase::database(conf->getConexionLocal()));
+    QSqlQuery tmp(db);
     tmp.prepare("UPDATE articulos SET descripcion = ?, pvp = ? WHERE cod = ?");
     tmp.bindValue(0, descripcion);
     tmp.bindValue(1, precioValidado.toDouble());
     tmp.bindValue(2, cod);
-    tmp.exec();
+    if (!tmp.exec()) {
+      const QString err = tmp.lastError().text();
+      db.rollback();
+      QMessageBox::critical(this, tr("Error"),
+                            tr("Error actualizando artículo en salida:\n%1").arg(err));
+      return;
+    }
   }
   int idTienda =
-      base.idTiendaDesdeNombre(QSqlDatabase::database(conf->getConexionLocal()),
-                               ui->comboBoxDestino->currentText());
+      base.idTiendaDesdeNombre(db, ui->comboBoxDestino->currentText());
   // Se parametriza el trasvase masivo de salida de género filtrando por
   // idTienda
-  QSqlQuery tmp(QSqlDatabase::database(conf->getConexionLocal()));
+  QSqlQuery tmp(db);
   tmp.prepare("INSERT INTO salidaGenero (cod, fechaEntrada, descripcion, "
               "cantidad, fechaCaducidad, pvp, idTienda) "
               "SELECT cod, fechaEntrada, descripcion, cantidad, "
               "fechaCaducidad, pvp, idTienda "
               "FROM salidaGenero_tmp WHERE idTienda = ?");
   tmp.bindValue(0, idTienda);
-  tmp.exec();
+  if (!tmp.exec()) {
+    const QString err = tmp.lastError().text();
+    db.rollback();
+    QMessageBox::critical(this, tr("Error"),
+                          tr("Error registrando histórico de salidas:\n%1").arg(err));
+    return;
+  }
 
   // Se parametriza el vaciado de la tabla temporal filtrando por idTienda
-  QSqlQuery deleteTmpQuery(QSqlDatabase::database(conf->getConexionLocal()));
+  QSqlQuery deleteTmpQuery(db);
   deleteTmpQuery.prepare("DELETE FROM salidaGenero_tmp WHERE idTienda = ?");
   deleteTmpQuery.bindValue(0, idTienda);
-  deleteTmpQuery.exec();
-  base.insertarLog(conf->getConexionLocal(), "Info", conf->getUsuario(),
-                   "Salida genero ");
+  if (!deleteTmpQuery.exec()) {
+    const QString err = deleteTmpQuery.lastError().text();
+    db.rollback();
+    QMessageBox::critical(this, tr("Error"),
+                          tr("Error limpiando tabla temporal de salidas:\n%1").arg(err));
+    return;
+  }
 
   // Limpieza de seguridad: borrar cualquier lote con cantidad 0 en la BD local
   // tras descontar
-  QSqlQuery(QSqlDatabase::database(conf->getConexionLocal()))
-      .exec("DELETE FROM lotes WHERE cantidad = 0");
+  QSqlQuery qClean(db);
+  if (!qClean.exec("DELETE FROM lotes WHERE cantidad = 0")) {
+    const QString err = qClean.lastError().text();
+    db.rollback();
+    QMessageBox::critical(this, tr("Error"),
+                          tr("Error limpiando lotes vacíos:\n%1").arg(err));
+    return;
+  }
 
+  if (!db.commit()) {
+    const QString err = db.lastError().text();
+    db.rollback();
+    QMessageBox::critical(this, tr("Error"),
+                          tr("No se pudo confirmar la salida de mercancía:\n%1").arg(err));
+    return;
+  }
+
+  base.insertarLog(conf->getConexionLocal(), "Info", conf->getUsuario(),
+                   "Salida genero ");
   actualizarTabla();
 }
 
@@ -578,6 +619,11 @@ void Salidas::on_pushButtonComparar_clicked() {
     return;
   }
 
+  // Asegurar que m_idTiendaLocalEnRemota está resuelto incluso sin haber abierto Ctrl+S
+  if (m_idTiendaLocalEnRemota <= 0) {
+    actualizarTablaRemota();
+  }
+
   DialogCompararTraspaso dlg(base.nombreConexionLocal(), m_nombreTiendaRemota,
                              "salidaGenero_tmp", "entradaGenero_tmp",
                              m_idTiendaRemotaEnLocal, m_idTiendaLocalEnRemota,
@@ -609,7 +655,9 @@ bool Salidas::procesarEntradaRemota(const QString &connRemota,
   if (qSel.exec()) {
     while (qSel.next()) {
       QString cod = qSel.value("cod").toString();
-      QString fechaCad = qSel.value("fechaCaducidad").toString();
+      const QVariant vCad = qSel.value("fechaCaducidad");
+      QString fechaCad =
+          vCad.toDate().isValid() ? vCad.toDate().toString("yyyy-MM-dd") : vCad.toString().left(10);
       int uds = qSel.value("cantidad").toInt();
 
       // Omitir si la cantidad es 0 o negativa para no crear lotes vacíos
@@ -701,18 +749,21 @@ void Salidas::on_pushButtonAceptarAmbas_clicked() {
     return;
   }
 
-  if (mTablaSalidas->rowCount() == 0 && mTablaRemota->rowCount() == 0) {
-    QMessageBox::information(this, tr("Sin datos"),
-                             tr("No hay líneas pendientes de traspaso en "
-                                "ninguna de las dos tiendas."));
-    return;
-  }
-
   if (!asegurarConexionRemota(m_nombreTiendaRemota)) {
     QMessageBox::critical(this, tr("Error de Conexión"),
                           tr("No es posible conectar con la tienda remota '%1' "
                              "para procesar su entrada.")
                               .arg(m_nombreTiendaRemota));
+    return;
+  }
+
+  // Cargar la tabla remota y resolver m_idTiendaLocalEnRemota aunque no se haya pulsado Ctrl+S
+  actualizarTablaRemota();
+
+  if (mTablaSalidas->rowCount() == 0 && mTablaRemota->rowCount() == 0) {
+    QMessageBox::information(this, tr("Sin datos"),
+                             tr("No hay líneas pendientes de traspaso en "
+                                "ninguna de las dos tiendas."));
     return;
   }
 
@@ -801,8 +852,9 @@ void Salidas::on_pushButtonAceptarAmbas_clicked() {
     QString descripcion =
         mTablaSalidas->record(i).value("descripcion").toString();
     QString pvp = mTablaSalidas->record(i).value("pvp").toString();
+    const QVariant vCad = mTablaSalidas->record(i).value("fechaCaducidad");
     QString fechaCaducidad =
-        mTablaSalidas->record(i).value("fechaCaducidad").toString();
+        vCad.toDate().isValid() ? vCad.toDate().toString("yyyy-MM-dd") : vCad.toString().left(10);
     int uds = mTablaSalidas->record(i).value("cantidad").toInt();
 
     base.disminuirLote(cod, fechaCaducidad, uds);

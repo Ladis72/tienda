@@ -24,6 +24,9 @@ public:
                                    bool mostrarBotonPanel = true);
   ~DialogConfigWooCommerce();
 
+signals:
+  void pedidoOnlineSolicitadoParaTpv(const PedidoOnlineParaTpv &pedido);
+
 private slots:
   void on_pushButtonProbarConexion_clicked();
   void on_pushButtonProbarWpMedia_clicked();

@@ -2,6 +2,7 @@
 #include "enlacetabla.h"
 #include "ui_proveedores.h"
 #include "saneadorglobal.h"
+#include "syncmanager.h"
 #include <QMessageBox>
 
 Proveedores::Proveedores(QWidget *parent)
@@ -73,14 +74,8 @@ Proveedores::Proveedores(QWidget *parent)
 
   ui->lineEditCod->installEventFilter(this);
 
-  // Checkbox remoto
-  checkBoxRemoto = new QCheckBox("Cargar datos de tiendas remotas", this);
-  checkBoxRemoto->setStyleSheet("font-weight: bold; color: #1565c0;");
-  if (ui->horizontalLayoutHeader) {
-    ui->horizontalLayoutHeader->insertWidget(2, checkBoxRemoto);
-  }
-  connect(checkBoxRemoto, &QCheckBox::toggled, this,
-          &Proveedores::on_pushButtonRefrescar_clicked);
+  // Inicializar desplegable de ámbito / tiendas (Local, Nube o conexiones directas)
+  inicializarOrigenes();
 
   connect(ui->tabWidget, &QTabWidget::currentChanged, this, [=](int index) {
     if (index == 1)
@@ -269,6 +264,95 @@ QStringList Proveedores::recogerDatosFormulario() {
   return listaDatosFormulario;
 }
 
+/**
+ * @brief Configura el desplegable de ámbito / tienda (Local, Nube o remoto directo).
+ */
+void Proveedores::inicializarOrigenes() {
+  ui->comboBoxOrigen->blockSignals(true);
+  ui->comboBoxOrigen->clear();
+  m_nombresTiendas.clear();
+
+  // Opción local por defecto
+  ui->comboBoxOrigen->addItem(tr("💾 Tienda Local"), QVariant(-1));
+  ui->comboBoxOrigen->setItemData(0, QStringLiteral("local"), Qt::UserRole + 1);
+
+  // Asegurar conexión a la nube si está configurada
+  QSqlDatabase dbNube = base.obtenerConexionNube();
+  bool nubeLista = dbNube.isValid() && dbNube.isOpen();
+
+  if (nubeLista) {
+    int idxTodas = ui->comboBoxOrigen->count();
+    ui->comboBoxOrigen->addItem(tr("☁️ Nube: Todas las tiendas"), QVariant(0));
+    ui->comboBoxOrigen->setItemData(idxTodas, QStringLiteral("nube"), Qt::UserRole + 1);
+
+    QSqlQuery qT(dbNube);
+    if (qT.exec("SELECT id, nombre FROM tiendas ORDER BY id")) {
+      while (qT.next()) {
+        int idT = qT.value(0).toInt();
+        QString nomT = qT.value(1).toString().trimmed();
+        if (!nomT.isEmpty()) {
+          m_nombresTiendas[idT] = nomT;
+          int idx = ui->comboBoxOrigen->count();
+          ui->comboBoxOrigen->addItem(tr("☁️ Nube: %1").arg(nomT), QVariant(idT));
+          ui->comboBoxOrigen->setItemData(idx, QStringLiteral("nube"), Qt::UserRole + 1);
+        }
+      }
+    }
+  } else {
+    // Fallback: si no hay nube, listar conexiones remotas directas activas
+    QStringList activas = conf ? conf->getNombreConexionesActivas() : QStringList();
+    QString localConn = conf ? conf->getConexionLocal() : QString();
+    QStringList remotas;
+    for (const QString &c : activas) {
+      if (c != localConn && !remotas.contains(c)) {
+        remotas << c;
+      }
+    }
+    if (!remotas.isEmpty()) {
+      int idxTodas = ui->comboBoxOrigen->count();
+      ui->comboBoxOrigen->addItem(tr("🔗 Todas las tiendas (Directo)"), QVariant(0));
+      ui->comboBoxOrigen->setItemData(idxTodas, QStringLiteral("remoto_todas"), Qt::UserRole + 1);
+      for (const QString &c : remotas) {
+        int idx = ui->comboBoxOrigen->count();
+        ui->comboBoxOrigen->addItem(tr("🔗 %1 [Directo]").arg(c), QVariant(0));
+        ui->comboBoxOrigen->setItemData(idx, QStringLiteral("remoto:") + c, Qt::UserRole + 1);
+      }
+    }
+  }
+
+  // Respaldo de nombres de tienda desde la base de datos local
+  if (m_nombresTiendas.isEmpty() && conf) {
+    QSqlQuery qLoc(QSqlDatabase::database(conf->getConexionLocal()));
+    if (qLoc.exec("SELECT id, nombre FROM tiendas ORDER BY id")) {
+      while (qLoc.next()) {
+        m_nombresTiendas[qLoc.value(0).toInt()] = qLoc.value(1).toString().trimmed();
+      }
+    }
+  }
+
+  ui->comboBoxOrigen->blockSignals(false);
+}
+
+int Proveedores::idTiendaSeleccionada() const {
+  return ui->comboBoxOrigen->currentData(Qt::UserRole).toInt();
+}
+
+QString Proveedores::tipoOrigenSeleccionado() const {
+  return ui->comboBoxOrigen->currentData(Qt::UserRole + 1).toString();
+}
+
+QString Proveedores::nombreTienda(int idTienda) const {
+  if (m_nombresTiendas.contains(idTienda)) {
+    return m_nombresTiendas.value(idTienda);
+  }
+  return tr("Tienda %1").arg(idTienda);
+}
+
+void Proveedores::on_comboBoxOrigen_currentIndexChanged(int /*index*/) {
+  cargarCompras();
+  cargarVentas();
+}
+
 void Proveedores::cargarCompras() {
   QString idProv = ui->lineEditCod->text();
   if (idProv.isEmpty())
@@ -277,11 +361,8 @@ void Proveedores::cargarCompras() {
   QString desde = ui->dateEditDesde->date().toString("yyyy-MM-dd");
   QString hasta = ui->dateEditHasta->date().toString("yyyy-MM-dd");
 
-  QStringList conexiones;
-  conexiones << conf->getConexionLocal();
-  if (checkBoxRemoto->isChecked()) {
-    conexiones << conf->getNombreConexionesActivas();
-  }
+  const QString tipoOrigen = tipoOrigenSeleccionado();
+  const int idTiendaSel = idTiendaSeleccionada();
 
   modeloComprasGlobal.clear();
 
@@ -299,60 +380,101 @@ void Proveedores::cargarCompras() {
   // Estructura para desglose: periodo -> tienda -> total
   QMap<QString, QMap<QString, double>> desglose;
 
-  QString nombreProv = ui->lineEditNombre->text().trimmed();
-  foreach (QString conn, conexiones) {
-    qDebug() << "Intentando cargar compras desde conexión:" << conn;
-    QSqlDatabase db = QSqlDatabase::database(conn);
-    if (!db.isOpen())
-      continue;
+  // Helper para procesar una fila de factura en tabla o en desglose
+  auto agregarFilaFactura = [&](const QString &nFactura, const QString &fStr,
+                                double baseImp, const QString &ivaStr,
+                                double total, const QString &tiendaLabel) {
+    if (ui->radioButtonComprasFacturas->isChecked()) {
+      QList<QStandardItem *> row;
+      row << new QStandardItem(nFactura);
+      row << new QStandardItem(fStr);
+      row << new QStandardItem(QString::number(baseImp, 'f', 2));
+      row << new QStandardItem(ivaStr);
+      row << new QStandardItem(QString::number(total, 'f', 2));
+      row << new QStandardItem(tiendaLabel);
+      modeloComprasGlobal.appendRow(row);
+    } else {
+      QDate f = QDate::fromString(fStr, "yyyy-MM-dd");
+      if (!f.isValid()) return;
+      QString clave = ui->radioButtonComprasMeses->isChecked()
+                          ? QString("%1-%2").arg(f.year()).arg(
+                                f.month(), 2, 10, QChar('0'))
+                          : QString::number(f.year());
+      desglose[clave][tiendaLabel] += total;
+    }
+  };
 
-    // Usamos el ID directamente como indica el usuario (confiando en la
-    // sincronización de IDs)
-    QString idLocal = ui->lineEditCod->text();
-    if (idLocal.isEmpty())
-      continue;
-
-    QSqlQuery q(db);
-    // Se usa DATE_FORMAT para garantizar la lectura de la fecha en formato yyyy-MM-dd
-    q.prepare("SELECT *, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS fecha_str FROM facturas "
-              "WHERE idProveedor = ? AND fechaFactura BETWEEN ? AND ? "
-              "ORDER BY fechaFactura DESC");
-    q.bindValue(0, idLocal);
-    q.bindValue(1, desde);
-    q.bindValue(2, hasta);
-    if (q.exec()) {
-      int count = 0;
-      while (q.next()) {
-        count++;
-        // Extraer la fecha ya formateada como yyyy-MM-dd
-        QString fStr = q.value("fecha_str").toString();
-        if (fStr.isEmpty()) {
-          QDate fObj = q.value(2).toDate();
-          fStr = fObj.isValid() ? fObj.toString("yyyy-MM-dd") : q.value(2).toString();
-        }
-
-        if (ui->radioButtonComprasFacturas->isChecked()) {
-          QList<QStandardItem *> row;
-          row << new QStandardItem(q.value(1).toString()); // nFactura
-          row << new QStandardItem(fStr);                   // fecha (yyyy-MM-dd)
-          row << new QStandardItem(
-              QString::number(q.value(4).toDouble(), 'f', 2)); // base
-          row << new QStandardItem(q.value(5).toString());     // iva
-          row << new QStandardItem(
-              QString::number(q.value(7).toDouble(), 'f', 2)); // total
-          row << new QStandardItem(conn);
-          modeloComprasGlobal.appendRow(row);
-        } else {
-          QDate f = QDate::fromString(fStr, "yyyy-MM-dd");
-          if (!f.isValid()) f = q.value(2).toDate();
-          QString clave = ui->radioButtonComprasMeses->isChecked()
-                              ? QString("%1-%2").arg(f.year()).arg(
-                                    f.month(), 2, 10, QChar('0'))
-                              : QString::number(f.year());
-          desglose[clave][conn] += q.value(7).toDouble();
-        }
+  if (tipoOrigen == QStringLiteral("nube")) {
+    QSqlDatabase dbNube = base.obtenerConexionNube();
+    if (dbNube.isValid() && dbNube.isOpen()) {
+      QString sql = "SELECT nFactura, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS fecha_str, "
+                    "totalBase, totalIva, total, id_tienda "
+                    "FROM facturas_nube "
+                    "WHERE idProveedor = ? AND fechaFactura BETWEEN ? AND ? ";
+      if (idTiendaSel > 0) {
+        sql += "AND id_tienda = ? ";
       }
-      qDebug() << "Filas encontradas en" << conn << ":" << count;
+      sql += "ORDER BY fechaFactura DESC";
+
+      QSqlQuery q(dbNube);
+      q.prepare(sql);
+      q.bindValue(0, idProv);
+      q.bindValue(1, desde);
+      q.bindValue(2, hasta);
+      if (idTiendaSel > 0) {
+        q.bindValue(3, idTiendaSel);
+      }
+      if (q.exec()) {
+        while (q.next()) {
+          QString fStr = q.value(1).toString();
+          QString tiendaLabel = nombreTienda(q.value(5).toInt());
+          agregarFilaFactura(q.value(0).toString(), fStr, q.value(2).toDouble(),
+                             q.value(3).toString(), q.value(4).toDouble(),
+                             tiendaLabel);
+        }
+      } else {
+        qDebug() << "Proveedores::cargarCompras - Error Nube:" << q.lastError().text();
+      }
+    }
+  } else {
+    QStringList conexiones;
+    if (tipoOrigen == QStringLiteral("remoto_todas")) {
+      conexiones << conf->getConexionLocal();
+      for (const QString &c : conf->getNombreConexionesActivas()) {
+        if (!conexiones.contains(c)) conexiones << c;
+      }
+    } else if (tipoOrigen.startsWith(QStringLiteral("remoto:"))) {
+      conexiones << tipoOrigen.mid(7);
+    } else {
+      conexiones << conf->getConexionLocal();
+    }
+
+    foreach (QString conn, conexiones) {
+      qDebug() << "Intentando cargar compras desde conexión:" << conn;
+      QSqlDatabase db = QSqlDatabase::database(conn);
+      if (!db.isOpen())
+        continue;
+
+      QSqlQuery q(db);
+      // Se usa DATE_FORMAT para garantizar la lectura de la fecha en formato yyyy-MM-dd
+      q.prepare("SELECT nFactura, DATE_FORMAT(fechaFactura, '%Y-%m-%d') AS fecha_str, "
+                "totalBase, totalIva, total "
+                "FROM facturas "
+                "WHERE idProveedor = ? AND fechaFactura BETWEEN ? AND ? "
+                "ORDER BY fechaFactura DESC");
+      q.bindValue(0, idProv);
+      q.bindValue(1, desde);
+      q.bindValue(2, hasta);
+      if (q.exec()) {
+        int count = 0;
+        while (q.next()) {
+          count++;
+          QString fStr = q.value(1).toString();
+          agregarFilaFactura(q.value(0).toString(), fStr, q.value(2).toDouble(),
+                             q.value(3).toString(), q.value(4).toDouble(), conn);
+        }
+        qDebug() << "Filas encontradas en" << conn << ":" << count;
+      }
     }
   }
 
@@ -424,83 +546,168 @@ void Proveedores::cargarVentas() {
   QString desde = ui->dateEditDesde->date().toString("yyyy-MM-dd");
   QString hasta = ui->dateEditHasta->date().toString("yyyy-MM-dd");
 
-  QString nombreProv = ui->lineEditNombre->text().trimmed();
-  QStringList conexiones;
-  conexiones << conf->getConexionLocal();
-  if (checkBoxRemoto->isChecked()) {
-    conexiones << conf->getNombreConexionesActivas();
-  }
+  const QString tipoOrigen = tipoOrigenSeleccionado();
+  const int idTiendaSel = idTiendaSeleccionada();
 
   // Estructura para desglose: cod -> tienda -> datos
   QMap<QString, QMap<QString, VentasProd>> desglose;
 
-  // 1. Recolectar TODOS los códigos de producto asociados a este proveedor en TODAS las tiendas
-  QSet<QString> codigosProveedor;
-  foreach (QString conn, conexiones) {
-    QSqlDatabase db = QSqlDatabase::database(conn);
-    if (!db.isOpen()) continue;
-    
-    QSqlQuery qCod(db);
-    qCod.prepare("SELECT DISTINCT cod FROM lineaspedido WHERE idProveedor = ?");
-    qCod.bindValue(0, idProv);
-    qCod.exec();
-    while(qCod.next()) {
-        codigosProveedor.insert(qCod.value(0).toString());
-    }
-  }
+  if (tipoOrigen == QStringLiteral("nube")) {
+    QSqlDatabase dbNube = base.obtenerConexionNube();
+    if (dbNube.isValid() && dbNube.isOpen()) {
+      // 1. Obtener códigos asociados al proveedor desde lineaspedido_nube
+      QSet<QString> codigosProveedor;
+      QSqlQuery qCod(dbNube);
+      QString sqlCod = "SELECT DISTINCT cod FROM lineaspedido_nube WHERE idProveedor = ?";
+      if (idTiendaSel > 0) {
+        sqlCod += " AND id_tienda = ?";
+      }
+      qCod.prepare(sqlCod);
+      qCod.bindValue(0, idProv);
+      if (idTiendaSel > 0) {
+        qCod.bindValue(1, idTiendaSel);
+      }
+      if (qCod.exec()) {
+        while (qCod.next()) {
+          codigosProveedor.insert(qCod.value(0).toString());
+        }
+      }
 
-  if (codigosProveedor.isEmpty()) {
-      // Si no hay compras registradas, no podemos saber qué artículos son del proveedor
+      if (codigosProveedor.isEmpty()) {
+        modeloVentasGlobal.clear();
+        ui->tableViewVentas->setModel(&modeloVentasGlobal);
+        return;
+      }
+
+      QStringList listaCodigos(codigosProveedor.values());
+      QStringList placeholders;
+      for (int i = 0; i < listaCodigos.size(); ++i)
+        placeholders << "?";
+
+      QString subQuery = "SELECT id_tienda, cod, descripcion, cantidad, totallinea, fecha, "
+                         "'A' AS tipo FROM lineasticket_nube";
+      if (mostrarVentasB && dbNube.tables().contains("lineasticketss_nube")) {
+        subQuery += " UNION ALL SELECT id_tienda, cod, descripcion, cantidad, totallinea, "
+                    "fecha, 'B' AS tipo FROM lineasticketss_nube";
+      }
+
+      QString filtroTienda = (idTiendaSel > 0) ? "AND lt.id_tienda = ? " : "";
+      QString queryStr =
+          QString("SELECT lt.id_tienda, lt.cod, lt.descripcion, "
+                  "SUM(lt.cantidad) AS Unidades, "
+                  "SUM(CASE WHEN lt.tipo = 'A' THEN lt.totallinea ELSE 0 END) AS Total_A, "
+                  "SUM(CASE WHEN lt.tipo = 'B' THEN lt.totallinea ELSE 0 END) AS Total_B "
+                  "FROM (%1) lt "
+                  "WHERE lt.fecha BETWEEN ? AND ? %2 "
+                  "AND lt.cod IN (%3) "
+                  "GROUP BY lt.id_tienda, lt.cod, lt.descripcion")
+              .arg(subQuery, filtroTienda, placeholders.join(","));
+
+      QSqlQuery q(dbNube);
+      q.prepare(queryStr);
+      int pIdx = 0;
+      q.bindValue(pIdx++, desde);
+      q.bindValue(pIdx++, hasta);
+      if (idTiendaSel > 0) {
+        q.bindValue(pIdx++, idTiendaSel);
+      }
+      for (int i = 0; i < listaCodigos.size(); ++i) {
+        q.bindValue(pIdx++, listaCodigos.at(i));
+      }
+      if (q.exec()) {
+        while (q.next()) {
+          QString tiendaLabel = nombreTienda(q.value(0).toInt());
+          QString cod = q.value(1).toString();
+          VentasProd &d = desglose[cod][tiendaLabel];
+          d.descripcion = q.value(2).toString();
+          d.unidades += q.value(3).toDouble();
+          d.totalA += q.value(4).toDouble();
+          d.totalB += q.value(5).toDouble();
+        }
+      } else {
+        qDebug() << "Proveedores::cargarVentas - Error Nube:" << q.lastError().text();
+      }
+    }
+  } else {
+    QStringList conexiones;
+    if (tipoOrigen == QStringLiteral("remoto_todas")) {
+      conexiones << conf->getConexionLocal();
+      for (const QString &c : conf->getNombreConexionesActivas()) {
+        if (!conexiones.contains(c)) conexiones << c;
+      }
+    } else if (tipoOrigen.startsWith(QStringLiteral("remoto:"))) {
+      conexiones << tipoOrigen.mid(7);
+    } else {
+      conexiones << conf->getConexionLocal();
+    }
+
+    // 1. Recolectar TODOS los códigos de producto asociados a este proveedor en las tiendas seleccionadas
+    QSet<QString> codigosProveedor;
+    foreach (QString conn, conexiones) {
+      QSqlDatabase db = QSqlDatabase::database(conn);
+      if (!db.isOpen()) continue;
+
+      QSqlQuery qCod(db);
+      qCod.prepare("SELECT DISTINCT cod FROM lineaspedido WHERE idProveedor = ?");
+      qCod.bindValue(0, idProv);
+      qCod.exec();
+      while (qCod.next()) {
+        codigosProveedor.insert(qCod.value(0).toString());
+      }
+    }
+
+    if (codigosProveedor.isEmpty()) {
       modeloVentasGlobal.clear();
       ui->tableViewVentas->setModel(&modeloVentasGlobal);
       return;
-  }
-
-  // Convertir a lista para SQL (con marcadores de posición enlazados)
-  QStringList listaCodigos(codigosProveedor.values());
-  QStringList placeholders;
-  for (int i = 0; i < listaCodigos.size(); ++i)
-    placeholders << "?";
-
-  // 2. Consultar ventas en cada tienda para esos códigos
-  foreach (QString conn, conexiones) {
-    QSqlDatabase db = QSqlDatabase::database(conn);
-    if (!db.isOpen())
-      continue;
-
-    QString subQuery = "SELECT cod, descripcion, cantidad, totallinea, fecha, "
-                       "'A' as tipo FROM lineasticket";
-    if (mostrarVentasB && db.tables().contains("lineasticketss")) {
-      subQuery += " UNION ALL SELECT cod, descripcion, cantidad, totallinea, "
-                  "fecha, 'B' as tipo FROM lineasticketss";
     }
 
-    QString query =
-        QString("SELECT lt.cod, lt.descripcion, "
-                "SUM(lt.cantidad) as Unidades, "
-                "SUM(CASE WHEN lt.tipo = 'A' THEN lt.totallinea ELSE 0 END) as Total_A, "
-                "SUM(CASE WHEN lt.tipo = 'B' THEN lt.totallinea ELSE 0 END) as Total_B "
-                "FROM (%1) lt "
-                "WHERE lt.fecha BETWEEN ? AND ? "
-                "AND lt.cod IN (%2) "
-                "GROUP BY lt.cod, lt.descripcion")
-            .arg(subQuery, placeholders.join(","));
+    // Convertir a lista para SQL (con marcadores de posición enlazados)
+    QStringList listaCodigos(codigosProveedor.values());
+    QStringList placeholders;
+    for (int i = 0; i < listaCodigos.size(); ++i)
+      placeholders << "?";
 
-    QSqlQuery q(db);
-    q.prepare(query);
-    q.bindValue(0, desde);
-    q.bindValue(1, hasta);
-    for (int i = 0; i < listaCodigos.size(); ++i) {
-      q.bindValue(2 + i, listaCodigos.at(i));
-    }
-    if (q.exec()) {
-      while (q.next()) {
-        QString cod = q.value(0).toString();
-        VentasProd &d = desglose[cod][conn];
-        d.descripcion = q.value(1).toString();
-        d.unidades += q.value(2).toDouble();
-        d.totalA += q.value(3).toDouble();
-        d.totalB += q.value(4).toDouble();
+    // 2. Consultar ventas en cada tienda para esos códigos
+    foreach (QString conn, conexiones) {
+      QSqlDatabase db = QSqlDatabase::database(conn);
+      if (!db.isOpen())
+        continue;
+
+      QString subQuery = "SELECT cod, descripcion, cantidad, totallinea, fecha, "
+                         "'A' as tipo FROM lineasticket";
+      if (mostrarVentasB && db.tables().contains("lineasticketss")) {
+        subQuery += " UNION ALL SELECT cod, descripcion, cantidad, totallinea, "
+                    "fecha, 'B' as tipo FROM lineasticketss";
+      }
+
+      QString query =
+          QString("SELECT lt.cod, lt.descripcion, "
+                  "SUM(lt.cantidad) as Unidades, "
+                  "SUM(CASE WHEN lt.tipo = 'A' THEN lt.totallinea ELSE 0 END) as Total_A, "
+                  "SUM(CASE WHEN lt.tipo = 'B' THEN lt.totallinea ELSE 0 END) as Total_B "
+                  "FROM (%1) lt "
+                  "WHERE lt.fecha BETWEEN ? AND ? "
+                  "AND lt.cod IN (%2) "
+                  "GROUP BY lt.cod, lt.descripcion")
+              .arg(subQuery, placeholders.join(","));
+
+      QSqlQuery q(db);
+      q.prepare(query);
+      q.bindValue(0, desde);
+      q.bindValue(1, hasta);
+      for (int i = 0; i < listaCodigos.size(); ++i) {
+        q.bindValue(2 + i, listaCodigos.at(i));
+      }
+      if (q.exec()) {
+        while (q.next()) {
+          QString cod = q.value(0).toString();
+          VentasProd &d = desglose[cod][conn];
+          d.descripcion = q.value(1).toString();
+          d.unidades += q.value(2).toDouble();
+          d.totalA += q.value(3).toDouble();
+          d.totalB += q.value(4).toDouble();
+        }
       }
     }
   }
@@ -602,7 +809,9 @@ void Proveedores::actualizarTotalesVentas(double totalA, double totalB) {
 
 void Proveedores::keyPressEvent(QKeyEvent *e) {
   if (e->key() == Qt::Key_F11) {
-    ui->pushButtonBorrar->setEnabled(true);
+    if (conf && conf->permisos() && conf->permisos()->tiene("proveedores.borrar")) {
+      ui->pushButtonBorrar->setEnabled(true);
+    }
   } else if (e->key() == Qt::Key_F2) {
     mostrarVentasB = !mostrarVentasB;
     ui->tableViewVentas->setColumnHidden(4, !mostrarVentasB);
@@ -736,10 +945,10 @@ void Proveedores::on_lineEditFormaPago_textChanged(const QString &arg1) {
 }
 
 void Proveedores::on_pushButtonFPago_clicked() {
-  FormasPago *fpago = new FormasPago(this);
-  fpago->exec();
-  if (fpago->result() > 0) {
-    ui->lineEditFormaPago->setText(fpago->resultado);
+  FormasPago fpago(this);
+  fpago.exec();
+  if (fpago.result() > 0) {
+    ui->lineEditFormaPago->setText(fpago.resultado);
   }
 }
 
@@ -766,6 +975,11 @@ void Proveedores::on_radioButtonComprasMeses_clicked() { cargarCompras(); }
 void Proveedores::on_radioButtonComprasAnos_clicked() { cargarCompras(); }
 
 void Proveedores::on_pushButtonBorrar_clicked() {
+  if (!conf || !conf->permisos() || !conf->permisos()->tiene("proveedores.borrar")) {
+    QMessageBox::warning(this, tr("Permiso denegado"),
+                         tr("No tiene permiso para borrar proveedores."));
+    return;
+  }
   int i = mapper.currentIndex();
   QMessageBox msgBox;
   msgBox.setText("Borrar.");

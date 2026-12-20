@@ -16,6 +16,7 @@
 #include "dialogfotosmasivo.h"
 #include "dialogbuscarfotointernet.h"
 #include "dialogcambiarproveedor.h"
+#include "dialogpromociones.h"
 #include "syncmanager.h"
 #include <QAction>
 #include <QApplication>
@@ -38,6 +39,7 @@
 #include <QSet>
 #include <QSettings>
 #include <QSignalBlocker>
+#include <QUuid>
 #include <QTextCharFormat>
 #include <QTextCursor>
 #include <QToolBar>
@@ -408,6 +410,7 @@ void Articulos::aplicarPermisos() {
 
   // Pestaña Tienda Online (WooCommerce): reservada a quienes tengan permiso tienda_online
   const bool tieneOnline = conf->permisos()->tiene("tienda_online");
+  const bool tieneCoste = conf->permisos()->tiene("articulos.coste");
   const int idxOnline = ui->tabWidget->indexOf(ui->tabTiendaOnline);
   if (idxOnline >= 0) {
     ui->tabWidget->setTabVisible(idxOnline, tieneOnline);
@@ -415,6 +418,27 @@ void Articulos::aplicarPermisos() {
   }
   ui->tabTiendaOnline->setEnabled(tieneOnline);
   ui->pushButtonPublicarWooCommerce->setEnabled(tieneOnline);
+
+  // Último precio de compra y margen en la pestaña online: solo visibles con permiso articulos.coste
+  ui->labelUltimoCosteOnlineTitulo->setVisible(tieneCoste);
+  ui->labelUltimoCosteOnline->setVisible(tieneCoste);
+  ui->labelMargenOnlineTitulo->setVisible(tieneCoste);
+  ui->labelMargenOnline->setVisible(tieneCoste);
+
+  // Pestaña Promociones y Packs: gestión de promociones solo con permiso "promociones"
+  const bool tienePromos = conf->permisos()->tiene("promociones");
+  const bool puedeEditarPack =
+      conf->permisos()->tiene("articulos.modificar") || tienePromos;
+  ui->pushButtonNuevaPromoArt->setEnabled(tienePromos);
+  ui->pushButtonGestionarPromoArt->setEnabled(tienePromos);
+  ui->pushButtonQuitarPromoArt->setEnabled(tienePromos);
+  ui->checkBoxEsPack->setEnabled(puedeEditarPack);
+  ui->pushButtonAnadirCompPack->setEnabled(puedeEditarPack);
+  ui->pushButtonEditarCantPack->setEnabled(puedeEditarPack);
+  ui->pushButtonQuitarCompPack->setEnabled(puedeEditarPack);
+  // Ocultar columnas de coste en componentes del pack si el rol no puede ver costes
+  ui->tableWidgetComponentesPack->setColumnHidden(5, !tieneCoste);
+  ui->tableWidgetComponentesPack->setColumnHidden(6, !tieneCoste);
 }
 
 void Articulos::refrescarBotones(int i) {
@@ -468,6 +492,7 @@ void Articulos::refrescarBotones(int i) {
       ui->textEditDescripcionOnline->setHtml(ui->textEditNotas->toHtml());
     }
   }
+  actualizarUltimoCosteCompraOnline();
   actualizarPrecioFinalOnline();
 
   // Buscar excepción de precio local para mostrarla en el formulario
@@ -549,6 +574,8 @@ void Articulos::refrescarBotones(int i) {
   cargarVentas();
   cargarCompras();
   cargarCodAux();
+  cargarPromocionesArticulo();
+  cargarComponentesPack();
 
   ui->treeWidgetStockTiendas->clear();
   ui->treeWidgetStockTiendas->setColumnCount(3);
@@ -771,6 +798,190 @@ void Articulos::actualizarPrecioFinalOnline() {
 
   ui->labelPrecioFinalOnline->setText(
       QString("%1 €").arg(precioFinal, 0, 'f', 2));
+  refrescarEtiquetaUltimoCosteOnline(precioFinal);
+}
+
+/**
+ * @brief Consulta la última compra del artículo (local y nube) y calcula el coste unitario exacto
+ *        incluyendo descuento de línea, descuento de pedido, bonificación (si aplica) e IVA.
+ */
+void Articulos::actualizarUltimoCosteCompraOnline() {
+  m_ultimoCosteCompraOnline = -1.0;
+  m_tooltipUltimoCosteOnline.clear();
+
+  if (!conf || !conf->permisos() || !conf->permisos()->tiene("articulos.coste"))
+    return;
+
+  const QString cod = ui->lineEditCod->text().trimmed();
+  if (cod.isEmpty())
+    return;
+
+  struct CompraInfo {
+    bool valido = false;
+    QString fecha; // Formato obligatorio "yyyy-MM-dd"
+    QString origen;
+    double costo = 0.0;
+    double dtoLinea = 0.0;
+    double dtoPedido = 0.0;
+    double tipoIva = 0.0;
+    double cantidad = 0.0;
+    double bonificacion = 0.0;
+  };
+
+  auto leerUltimaCompra = [&cod](const QSqlDatabase &db,
+                                 const QString &sql,
+                                 const QString &origen) -> CompraInfo {
+    CompraInfo info;
+    if (!db.isValid() || !db.isOpen())
+      return info;
+    QSqlQuery q(db);
+    q.prepare(sql);
+    q.addBindValue(cod);
+    if (q.exec() && q.next()) {
+      info.valido = true;
+      info.fecha = q.value(0).toString();
+      info.origen = origen;
+      info.costo = q.value(1).toDouble();
+      info.dtoLinea = q.value(2).toDouble();
+      info.dtoPedido = q.value(3).toDouble();
+      info.tipoIva = q.value(4).toDouble();
+      info.cantidad = q.value(5).toDouble();
+      info.bonificacion = q.value(6).toDouble();
+    }
+    return info;
+  };
+
+  const QString sqlLocal = QStringLiteral(
+      "SELECT DATE_FORMAT(p.fechaPedido, '%Y-%m-%d') AS fecha, "
+      "lp.costo, COALESCE(lp.descuento1, 0) AS dtoLinea, "
+      "COALESCE(p.descuento, 0) AS dtoPedido, "
+      "COALESCE(lp.tipoIva, 0) AS tipoIva, "
+      "COALESCE(lp.cantidad, 0) AS cantidad, "
+      "COALESCE(lp.bonificacion, 0) AS bonificacion "
+      "FROM lineaspedido lp "
+      "JOIN pedidos p ON lp.nDocumento = p.npedido "
+      "AND (lp.idProveedor = p.idProveedor OR lp.idProveedor IS NULL OR lp.idProveedor = 0) "
+      "WHERE lp.cod = ? "
+      "ORDER BY (lp.idProveedor = p.idProveedor) DESC, p.fechaPedido DESC, lp.id DESC "
+      "LIMIT 1");
+
+  const CompraInfo local = leerUltimaCompra(
+      QSqlDatabase::database(conf->getConexionLocal()), sqlLocal, tr("Local"));
+
+  CompraInfo nube;
+  if (QSqlDatabase::contains(SyncManager::CONEXION_NUBE)) {
+    const QSqlDatabase dbNube =
+        QSqlDatabase::database(SyncManager::CONEXION_NUBE);
+    if (dbNube.isOpen()) {
+      const QString sqlNube = QStringLiteral(
+          "SELECT DATE_FORMAT(p.fechaPedido, '%Y-%m-%d') AS fecha, "
+          "lp.costo, COALESCE(lp.descuento1, 0) AS dtoLinea, "
+          "COALESCE(p.descuento, 0) AS dtoPedido, "
+          "COALESCE(lp.tipoIva, 0) AS tipoIva, "
+          "COALESCE(lp.cantidad, 0) AS cantidad, "
+          "COALESCE(lp.bonificacion, 0) AS bonificacion "
+          "FROM lineaspedido_nube lp "
+          "JOIN pedidos_nube p ON lp.nDocumento = p.npedido AND lp.id_tienda = p.id_tienda "
+          "AND (lp.idProveedor = p.idProveedor OR lp.idProveedor IS NULL OR lp.idProveedor = 0) "
+          "WHERE lp.cod = ? "
+          "ORDER BY (lp.idProveedor = p.idProveedor) DESC, p.fechaPedido DESC, lp.id_local DESC "
+          "LIMIT 1");
+      nube = leerUltimaCompra(dbNube, sqlNube, tr("Nube"));
+    }
+  }
+
+  // Elegir la compra más reciente; en empate de fecha priorizar la BD local
+  CompraInfo elegida;
+  if (local.valido && nube.valido) {
+    elegida = (nube.fecha > local.fecha) ? nube : local;
+  } else if (local.valido) {
+    elegida = local;
+  } else if (nube.valido) {
+    elegida = nube;
+  }
+
+  if (!elegida.valido)
+    return;
+
+  // Fallback al IVA de la ficha del artículo si la línea de compra no tuviera tipoIva (> 0)
+  double ivaPct = elegida.tipoIva;
+  if (ivaPct <= 0.0) {
+    QString ivaStr = ui->lineEditIva->text().trimmed();
+    ivaStr.replace(',', '.');
+    ivaPct = ivaStr.toDouble();
+  }
+
+  double baseNeta = elegida.costo *
+                    (1.0 - elegida.dtoLinea / 100.0) *
+                    (1.0 - elegida.dtoPedido / 100.0);
+  if (elegida.cantidad > 0.0 && elegida.bonificacion > 0.0) {
+    // Repartir el importe pagado entre unidades compradas + bonificadas
+    baseNeta *= elegida.cantidad / (elegida.cantidad + elegida.bonificacion);
+  }
+  const double costeConIva = baseNeta * (1.0 + ivaPct / 100.0);
+  m_ultimoCosteCompraOnline = costeConIva;
+
+  // Desglose completo en el tooltip para auditar cada descuento e impuesto
+  QStringList lineasTip;
+  lineasTip << tr("Fecha: %1 (%2)").arg(elegida.fecha, elegida.origen);
+  lineasTip << tr("Costo bruto: %1 €").arg(elegida.costo, 0, 'f', 4);
+  lineasTip << tr("Dto. línea: %1 %").arg(elegida.dtoLinea, 0, 'f', 2);
+  lineasTip << tr("Dto. pedido: %1 %").arg(elegida.dtoPedido, 0, 'f', 2);
+  if (elegida.bonificacion > 0.0) {
+    lineasTip << tr("Bonificación: %1 uds sobre %2 uds")
+                     .arg(elegida.bonificacion, 0, 'f', 0)
+                     .arg(elegida.cantidad, 0, 'f', 0);
+  }
+  lineasTip << tr("Base neta: %1 €").arg(baseNeta, 0, 'f', 4);
+  lineasTip << tr("IVA: %1 %").arg(ivaPct, 0, 'f', 2);
+  lineasTip << tr("Coste final c/IVA: %1 €").arg(costeConIva, 0, 'f', 4);
+  m_tooltipUltimoCosteOnline = lineasTip.join('\n');
+}
+
+/**
+ * @brief Actualiza en dos filas limpias el último coste de compra c/IVA y el margen respecto al precio final online.
+ */
+void Articulos::refrescarEtiquetaUltimoCosteOnline(double precioFinalOnline) {
+  if (m_ultimoCosteCompraOnline < 0.0) {
+    const QString tipSinCompras =
+        tr("No se encontraron compras registradas en local ni en la nube para este artículo.");
+    ui->labelUltimoCosteOnline->setStyleSheet("color: #757575;");
+    ui->labelUltimoCosteOnline->setText(tr("Sin compras"));
+    ui->labelUltimoCosteOnline->setToolTip(tipSinCompras);
+    ui->labelMargenOnline->setStyleSheet("color: #757575;");
+    ui->labelMargenOnline->setText(QStringLiteral("—"));
+    ui->labelMargenOnline->setToolTip(tipSinCompras);
+    return;
+  }
+
+  const double diff = precioFinalOnline - m_ultimoCosteCompraOnline;
+  const double margenPct = (precioFinalOnline > 0.0)
+                               ? (diff / precioFinalOnline) * 100.0
+                               : 0.0;
+  const QString signo = (diff >= 0.0) ? QStringLiteral("+") : QString();
+
+  // Código semáforo para el margen: rojo bajo coste, naranja < 15 %, verde normal
+  QString color;
+  if (diff < 0.0) {
+    color = QStringLiteral("#c62828");
+  } else if (margenPct < 15.0) {
+    color = QStringLiteral("#e65100");
+  } else {
+    color = QStringLiteral("#1b5e20");
+  }
+
+  ui->labelUltimoCosteOnline->setStyleSheet("color: #263238;");
+  ui->labelUltimoCosteOnline->setText(
+      QString("%1 €").arg(m_ultimoCosteCompraOnline, 0, 'f', 2));
+  ui->labelUltimoCosteOnline->setToolTip(m_tooltipUltimoCosteOnline);
+
+  ui->labelMargenOnline->setStyleSheet(QString("color: %1;").arg(color));
+  ui->labelMargenOnline->setText(
+      QString("%1%2 € (%3%)")
+          .arg(signo)
+          .arg(diff, 0, 'f', 2)
+          .arg(margenPct, 0, 'f', 1));
+  ui->labelMargenOnline->setToolTip(m_tooltipUltimoCosteOnline);
 }
 
 bool Articulos::validarFechasOfertaOnline() {
@@ -1378,8 +1589,21 @@ void Articulos::borrarFormulario() {
   ui->pushButtonCambiarCodigo->setEnabled(false);
   ui->textEditNotas->clear(); // Limpiar el editor de notas enriquecidas
 
-  // Restablecer campos de la pestaña Tienda Online
+  // Restablecer campos de la pestaña Tienda Online y último coste de compra
+  m_ultimoCosteCompraOnline = -1.0;
+  m_tooltipUltimoCosteOnline.clear();
   cargarDatosOnlineEnFormulario(DatosOnlineArticulo());
+  refrescarEtiquetaUltimoCosteOnline(0.0);
+
+  // Restablecer pestaña Promociones y Packs
+  ui->tableWidgetPromocionesArt->setRowCount(0);
+  {
+    QSignalBlocker blocker(ui->checkBoxEsPack);
+    ui->checkBoxEsPack->setChecked(false);
+  }
+  ui->widgetContenidoPack->setEnabled(false);
+  ui->tableWidgetComponentesPack->setRowCount(0);
+  ui->labelResumenPack->setText(tr("Sin componentes definidos."));
 }
 
 void Articulos::on_pushButtonAnterior_clicked() {
@@ -2079,18 +2303,18 @@ void Articulos::on_lineEditCod_returnPressed() {
 }
 
 void Articulos::on_pushButtonBuscarFamilia_clicked() {
-  Familias *familia = new Familias(this);
-  familia->exec();
-  if (familia->result() > 0) {
-    ui->lineEditCodFamila->setText(familia->resultado);
+  Familias familia(this);
+  familia.exec();
+  if (familia.result() > 0) {
+    ui->lineEditCodFamila->setText(familia.resultado);
   }
 }
 
 void Articulos::on_pushButtonBuscarFabricante_clicked() {
-  Fabricantes *fab = new Fabricantes(this);
-  fab->exec();
-  if (fab->result() > 0) {
-    ui->lineEditCodFabricante->setText(fab->resultado);
+  Fabricantes fab(this);
+  fab.exec();
+  if (fab.result() > 0) {
+    ui->lineEditCodFabricante->setText(fab.resultado);
   }
 }
 
@@ -2289,8 +2513,8 @@ void Articulos::on_radioButtonProveedores_clicked() {
 }
 
 void Articulos::on_pushButtonVer_clicked() {
-  Stock *stock = new Stock(ui->lineEditCod->text(), &base, this);
-  stock->exec();
+  Stock stock(ui->lineEditCod->text(), &base, this);
+  stock.exec();
 }
 
 void Articulos::on_pushButtonAnadir_clicked() {
@@ -2838,10 +3062,11 @@ void Articulos::sincronizarArticuloConWooCommerce(
   QPointer<Articulos> self(this);
   auto construirBody = [cod, descTpv, notas, pvp, iva, stockWeb, familiaId,
                         wcCategoryId, fabricanteNombre, online, publicar,
-                        updatedAtStr](AccionImagenWoo accionImg, int mediaId) {
+                        updatedAtStr, cfg](AccionImagenWoo accionImg, int mediaId) {
     return WooCommerceClient::construirPayloadProducto(
         cod, descTpv, notas, pvp, iva, stockWeb, familiaId, wcCategoryId,
-        fabricanteNombre, online, publicar, updatedAtStr, accionImg, mediaId);
+        fabricanteNombre, online, publicar, updatedAtStr, accionImg, mediaId,
+        cfg.preciosConIva);
   };
 
   auto finalizarProducto =
@@ -2859,13 +3084,22 @@ void Articulos::sincronizarArticuloConWooCommerce(
                            avisoExtra](const WooCommerceRespuesta &resp) {
           if (!self)
             return;
+          const bool esArticuloVisible =
+              (self->ui->lineEditCod->text().trimmed() == cod);
           if (!silencioso) {
             self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
           }
           if (!resp.ok) {
             qWarning() << "Error sincronizando artículo" << cod
                        << "con WooCommerce:" << resp.error;
-            if (self->ui->labelEstadoWcArticulo) {
+            if (actualizarMediaBd && mediaIdGuardar > 0 &&
+                cfg.tieneCredencialesWpMedia() && self->m_wcClient) {
+              self->m_wcClient->eliminarImagenWp(
+                  mediaIdGuardar, [cod](const WooCommerceRespuesta &) {
+                    qDebug() << "Medio WP huérfano limpiado tras error en" << cod;
+                  });
+            }
+            if (esArticuloVisible && self->ui->labelEstadoWcArticulo) {
               self->ui->labelEstadoWcArticulo->setText(
                   tr("⚠️ Error WooCommerce: %1").arg(resp.error));
             }
@@ -2877,11 +3111,14 @@ void Articulos::sincronizarArticuloConWooCommerce(
 
           const int idFinal = resp.json.object().value("id").toInt();
           if (idFinal > 0) {
-            const bool cambioId = (self->m_wcProductIdActual != idFinal);
-            self->m_wcProductIdActual = idFinal;
-            if (actualizarMediaBd) {
-              self->m_wcMediaIdActual = (mediaIdGuardar > 0) ? mediaIdGuardar : 0;
-              self->m_wcMediaHashActual = hashGuardar.trimmed();
+            const bool cambioId = (wcIdExistente != idFinal);
+            if (esArticuloVisible) {
+              self->m_wcProductIdActual = idFinal;
+              if (actualizarMediaBd) {
+                self->m_wcMediaIdActual =
+                    (mediaIdGuardar > 0) ? mediaIdGuardar : 0;
+                self->m_wcMediaHashActual = hashGuardar.trimmed();
+              }
             }
 
             QSqlDatabase dbSave = QSqlDatabase::database(conf->getConexionLocal());
@@ -2908,7 +3145,7 @@ void Articulos::sincronizarArticuloConWooCommerce(
                   });
             }
 
-            if (self->ui->labelEstadoWcArticulo) {
+            if (esArticuloVisible && self->ui->labelEstadoWcArticulo) {
               QString txt =
                   publicar
                       ? tr("✅ Sincronizado en WooCommerce (ID #%1)").arg(idFinal)
@@ -3018,7 +3255,7 @@ void Articulos::sincronizarArticuloConWooCommerce(
             ext.isEmpty() ? (cod + QStringLiteral(".jpg"))
                           : (cod + QLatin1Char('.') + ext);
         const int oldMediaId =
-            (wcMediaIdActual > 0) ? wcMediaIdActual : webImageId;
+            (wcMediaIdActual > 0) ? wcMediaIdActual : qMax(0, webImageId);
 
         self->m_wcClient->subirImagenWp(
             rutaFotoLocal, nombreDestino,
@@ -3088,7 +3325,8 @@ void Articulos::sincronizarArticuloConWooCommerce(
             resolverImagenYEnviar(wcIdActual, webImgId);
           });
     } else {
-      resolverImagenYEnviar(wcIdActual, 0);
+      // No se consultó la web (-1 = desconocido): no reenviar 'images' para preservar la galería
+      resolverImagenYEnviar(wcIdActual, -1);
     }
   } else {
     // Evitar duplicados: comprobar antes por SKU si ya existe en la web
@@ -3124,4 +3362,503 @@ void Articulos::sincronizarArticuloConWooCommerce(
           resolverImagenYEnviar(wcEncontrado, webImgId);
         });
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Pestaña: Promociones y Packs
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * @brief Carga las promociones (como disparador o regalo) asociadas al artículo actual.
+ */
+void Articulos::cargarPromocionesArticulo() {
+  ui->tableWidgetPromocionesArt->setRowCount(0);
+  ui->tableWidgetPromocionesArt->verticalHeader()->setVisible(false);
+  ui->tableWidgetPromocionesArt->horizontalHeader()->setSectionResizeMode(
+      0, QHeaderView::Stretch);
+  ui->tableWidgetPromocionesArt->horizontalHeader()->setSectionResizeMode(
+      1, QHeaderView::ResizeToContents);
+  ui->tableWidgetPromocionesArt->horizontalHeader()->setSectionResizeMode(
+      2, QHeaderView::ResizeToContents);
+  ui->tableWidgetPromocionesArt->horizontalHeader()->setSectionResizeMode(
+      3, QHeaderView::Stretch);
+  ui->tableWidgetPromocionesArt->horizontalHeader()->setSectionResizeMode(
+      4, QHeaderView::ResizeToContents);
+  ui->tableWidgetPromocionesArt->horizontalHeader()->setSectionResizeMode(
+      5, QHeaderView::ResizeToContents);
+  ui->tableWidgetPromocionesArt->horizontalHeader()->setSectionResizeMode(
+      6, QHeaderView::ResizeToContents);
+
+  const QString cod = ui->lineEditCod->text().trimmed();
+  if (cod.isEmpty()) {
+    return;
+  }
+
+  QSqlDatabase db = QSqlDatabase::database(conf->getConexionLocal());
+  if (!db.isOpen()) {
+    return;
+  }
+
+  QSqlQuery q(db);
+  q.prepare(
+      "SELECT p.uuid, p.nombre, p.tipo, pa.rol, p.activa, "
+      "DATE_FORMAT(p.fecha_inicio, '%Y-%m-%d'), "
+      "DATE_FORMAT(p.fecha_fin, '%Y-%m-%d'), "
+      "p.todas_tiendas, p.cantidad_minima, p.cantidad_lleva, p.cantidad_paga, "
+      "p.unidad_descuento, p.descuento_porcentaje, p.descuento_importe, "
+      "p.precio_fijo, pa.cantidad, pa.descuento_regalo, pa.uuid "
+      "FROM promocion_articulos pa "
+      "INNER JOIN promociones p ON p.uuid = pa.promo_uuid "
+      "WHERE pa.cod_articulo = ? "
+      "ORDER BY p.activa DESC, p.prioridad ASC, p.nombre ASC");
+  q.addBindValue(cod);
+  if (!q.exec()) {
+    return;
+  }
+
+  while (q.next()) {
+    const QString promoUuid = q.value(0).toString();
+    const QString nombre = q.value(1).toString();
+    const QString tipo = q.value(2).toString();
+    const QString rol = q.value(3).toString();
+    const bool activa = q.value(4).toBool();
+    const QString fIni = q.value(5).toString();
+    const QString fFin = q.value(6).toString();
+    const bool todasTiendas = q.value(7).toBool();
+    const double cantMin = q.value(8).toDouble();
+    const int lleva = q.value(9).toInt();
+    const int paga = q.value(10).toInt();
+    const int unidadDto = q.value(11).toInt();
+    const double dtoPct = q.value(12).toDouble();
+    const double dtoImp = q.value(13).toDouble();
+    const double precioFijo = q.value(14).toDouble();
+    const double cantArt = q.value(15).toDouble();
+    const double dtoRegalo = q.value(16).toDouble();
+    const QString relUuid = q.value(17).toString();
+
+    const QString estado = DialogPromociones::estadoPromocion(activa, fIni, fFin);
+    const QString vigencia =
+        (fIni.isEmpty() && fFin.isEmpty())
+            ? tr("Permanente")
+            : QString("%1 → %2")
+                  .arg(fIni.isEmpty() ? "..." : fIni,
+                       fFin.isEmpty() ? "..." : fFin);
+    const QString tiendasTxt = DialogPromociones::textoTiendasPromocion(
+        promoUuid, todasTiendas, conf->getConexionLocal());
+
+    QString detalle;
+    if (rol == "REGALO") {
+      detalle = tr("Regalo x%1 (-%2 %)")
+                    .arg(QString::number(cantArt, 'g', 6),
+                         QString::number(dtoRegalo, 'f', 2));
+    } else {
+      detalle = DialogPromociones::resumenRegla(
+          tipo, cantMin, lleva, paga, unidadDto, dtoPct, dtoImp, precioFijo);
+    }
+
+    const int row = ui->tableWidgetPromocionesArt->rowCount();
+    ui->tableWidgetPromocionesArt->insertRow(row);
+
+    auto *itemNombre = new QTableWidgetItem(nombre);
+    itemNombre->setData(Qt::UserRole, promoUuid);
+    itemNombre->setData(Qt::UserRole + 1, relUuid);
+
+    auto *itemRol =
+        new QTableWidgetItem(rol == "REGALO" ? tr("Regalo") : tr("Disparador"));
+    auto *itemEstado = new QTableWidgetItem(estado);
+    if (estado == "Vigente") {
+      itemEstado->setForeground(QColor("#2e7d32"));
+    } else if (estado == "Programada") {
+      itemEstado->setForeground(QColor("#1565c0"));
+    } else if (estado == "Caducada") {
+      itemEstado->setForeground(QColor("#c62828"));
+    } else {
+      itemEstado->setForeground(QColor("#616161"));
+    }
+
+    ui->tableWidgetPromocionesArt->setItem(row, 0, itemNombre);
+    ui->tableWidgetPromocionesArt->setItem(
+        row, 1,
+        new QTableWidgetItem(DialogPromociones::nombreLegibleTipo(tipo)));
+    ui->tableWidgetPromocionesArt->setItem(row, 2, itemRol);
+    ui->tableWidgetPromocionesArt->setItem(row, 3, new QTableWidgetItem(detalle));
+    ui->tableWidgetPromocionesArt->setItem(row, 4, new QTableWidgetItem(vigencia));
+    ui->tableWidgetPromocionesArt->setItem(row, 5,
+                                           new QTableWidgetItem(tiendasTxt));
+    ui->tableWidgetPromocionesArt->setItem(row, 6, itemEstado);
+  }
+}
+
+/**
+ * @brief Carga el indicador es_pack y la lista de componentes del artículo actual.
+ */
+void Articulos::cargarComponentesPack() {
+  ui->tableWidgetComponentesPack->setRowCount(0);
+  ui->tableWidgetComponentesPack->verticalHeader()->setVisible(false);
+  ui->tableWidgetComponentesPack->horizontalHeader()->setSectionResizeMode(
+      0, QHeaderView::ResizeToContents);
+  ui->tableWidgetComponentesPack->horizontalHeader()->setSectionResizeMode(
+      1, QHeaderView::Stretch);
+  for (int col = 2; col <= 6; ++col) {
+    ui->tableWidgetComponentesPack->horizontalHeader()->setSectionResizeMode(
+        col, QHeaderView::ResizeToContents);
+  }
+
+  const QString cod = ui->lineEditCod->text().trimmed();
+  if (cod.isEmpty()) {
+    QSignalBlocker blocker(ui->checkBoxEsPack);
+    ui->checkBoxEsPack->setChecked(false);
+    ui->widgetContenidoPack->setEnabled(false);
+    ui->labelResumenPack->setText(tr("Sin componentes definidos."));
+    return;
+  }
+
+  QSqlDatabase db = QSqlDatabase::database(conf->getConexionLocal());
+  if (!db.isOpen()) {
+    return;
+  }
+
+  bool esPack = false;
+  QSqlQuery qFlag(db);
+  qFlag.prepare("SELECT COALESCE(es_pack, 0) FROM articulos WHERE cod = ?");
+  qFlag.addBindValue(cod);
+  if (qFlag.exec() && qFlag.next()) {
+    esPack = qFlag.value(0).toBool();
+  }
+
+  {
+    QSignalBlocker blocker(ui->checkBoxEsPack);
+    ui->checkBoxEsPack->setChecked(esPack);
+  }
+  ui->widgetContenidoPack->setEnabled(esPack);
+
+  QSqlQuery q(db);
+  q.prepare("SELECT pk.uuid, pk.cod_componente, "
+            "COALESCE(a.descripcion, ''), pk.cantidad, "
+            "COALESCE(a.pvp, 0), COALESCE(a.precio_compra, 0) "
+            "FROM articulo_packs pk "
+            "LEFT JOIN articulos a ON a.cod = pk.cod_componente "
+            "WHERE pk.cod_pack = ? "
+            "ORDER BY pk.orden ASC, pk.cod_componente ASC");
+  q.addBindValue(cod);
+  if (!q.exec()) {
+    actualizarResumenPack();
+    return;
+  }
+
+  while (q.next()) {
+    const QString relUuid = q.value(0).toString();
+    const QString codComp = q.value(1).toString();
+    const QString descComp = q.value(2).toString();
+    const double cant = q.value(3).toDouble();
+    const double pvpUd = q.value(4).toDouble();
+    const double costeUd = q.value(5).toDouble();
+    const double subPvp = pvpUd * cant;
+    const double subCoste = costeUd * cant;
+
+    const int row = ui->tableWidgetComponentesPack->rowCount();
+    ui->tableWidgetComponentesPack->insertRow(row);
+
+    auto *itemCod = new QTableWidgetItem(codComp);
+    itemCod->setData(Qt::UserRole, relUuid);
+    auto *itemCant = new QTableWidgetItem(QString::number(cant, 'g', 6));
+    itemCant->setData(Qt::UserRole, cant);
+    auto *itemSubPvp =
+        new QTableWidgetItem(QString::number(subPvp, 'f', 2) + " €");
+    itemSubPvp->setData(Qt::UserRole, subPvp);
+    auto *itemSubCoste =
+        new QTableWidgetItem(QString::number(subCoste, 'f', 2) + " €");
+    itemSubCoste->setData(Qt::UserRole, subCoste);
+
+    ui->tableWidgetComponentesPack->setItem(row, 0, itemCod);
+    ui->tableWidgetComponentesPack->setItem(row, 1,
+                                            new QTableWidgetItem(descComp));
+    ui->tableWidgetComponentesPack->setItem(row, 2, itemCant);
+    ui->tableWidgetComponentesPack->setItem(
+        row, 3, new QTableWidgetItem(QString::number(pvpUd, 'f', 2) + " €"));
+    ui->tableWidgetComponentesPack->setItem(row, 4, itemSubPvp);
+    ui->tableWidgetComponentesPack->setItem(
+        row, 5, new QTableWidgetItem(QString::number(costeUd, 'f', 2) + " €"));
+    ui->tableWidgetComponentesPack->setItem(row, 6, itemSubCoste);
+  }
+
+  actualizarResumenPack();
+}
+
+/**
+ * @brief Actualiza el resumen de PVP combinado, ahorro y margen del pack actual.
+ */
+void Articulos::actualizarResumenPack() {
+  const int filas = ui->tableWidgetComponentesPack->rowCount();
+  if (filas == 0) {
+    ui->labelResumenPack->setText(tr("Sin componentes definidos."));
+    return;
+  }
+
+  double sumaPvp = 0.0;
+  double sumaCoste = 0.0;
+  for (int i = 0; i < filas; ++i) {
+    sumaPvp += ui->tableWidgetComponentesPack->item(i, 4)
+                   ->data(Qt::UserRole)
+                   .toDouble();
+    sumaCoste += ui->tableWidgetComponentesPack->item(i, 6)
+                     ->data(Qt::UserRole)
+                     .toDouble();
+  }
+
+  const double pvpPack = ui->lineEditPvp->text().replace(',', '.').toDouble();
+  const double ahorro = sumaPvp - pvpPack;
+  const double ahorroPct = sumaPvp > 0.0 ? (ahorro / sumaPvp) * 100.0 : 0.0;
+
+  QString texto =
+      tr("Suma PVP componentes: %1 €  |  PVP del Pack: %2 €  |  Ahorro: %3 € (%4 %)")
+          .arg(QString::number(sumaPvp, 'f', 2),
+               QString::number(pvpPack, 'f', 2),
+               QString::number(ahorro, 'f', 2),
+               QString::number(ahorroPct, 'f', 1));
+
+  if (conf && conf->permisos() && conf->permisos()->tiene("articulos.coste")) {
+    const double margen = pvpPack - sumaCoste;
+    const double margenPct = pvpPack > 0.0 ? (margen / pvpPack) * 100.0 : 0.0;
+    texto += tr("  |  Coste componentes: %1 €  |  Margen bruto: %2 € (%3 %)")
+                 .arg(QString::number(sumaCoste, 'f', 2),
+                      QString::number(margen, 'f', 2),
+                      QString::number(margenPct, 'f', 1));
+  }
+  ui->labelResumenPack->setText(texto);
+}
+
+void Articulos::on_pushButtonNuevaPromoArt_clicked() {
+  if (!conf || !conf->permisos() || !conf->permisos()->tiene("promociones")) {
+    QMessageBox::warning(this, tr("Acceso restringido"),
+                         tr("Solo el administrador puede gestionar las promociones."));
+    return;
+  }
+  const QString cod = ui->lineEditCod->text().trimmed();
+  if (cod.isEmpty()) {
+    QMessageBox::warning(this, tr("Sin artículo"),
+                         tr("Selecciona primero un artículo válido."));
+    return;
+  }
+  DialogPromociones dlg(this);
+  dlg.iniciarNuevaPromocionParaArticulo(cod);
+  dlg.exec();
+  cargarPromocionesArticulo();
+}
+
+void Articulos::on_pushButtonGestionarPromoArt_clicked() {
+  if (!conf || !conf->permisos() || !conf->permisos()->tiene("promociones")) {
+    QMessageBox::warning(this, tr("Acceso restringido"),
+                         tr("Solo el administrador puede gestionar las promociones."));
+    return;
+  }
+  DialogPromociones dlg(this);
+  const int row = ui->tableWidgetPromocionesArt->currentRow();
+  if (row >= 0) {
+    const QString promoUuid = ui->tableWidgetPromocionesArt->item(row, 0)
+                                  ->data(Qt::UserRole)
+                                  .toString();
+    dlg.seleccionarPromocion(promoUuid);
+  }
+  dlg.exec();
+  cargarPromocionesArticulo();
+}
+
+void Articulos::on_tableWidgetPromocionesArt_cellDoubleClicked(int, int) {
+  if (conf && conf->permisos() && conf->permisos()->tiene("promociones")) {
+    on_pushButtonGestionarPromoArt_clicked();
+  }
+}
+
+void Articulos::on_pushButtonQuitarPromoArt_clicked() {
+  if (!conf || !conf->permisos() || !conf->permisos()->tiene("promociones")) {
+    QMessageBox::warning(this, tr("Acceso restringido"),
+                         tr("Solo el administrador puede gestionar las promociones."));
+    return;
+  }
+  const int row = ui->tableWidgetPromocionesArt->currentRow();
+  if (row < 0) {
+    return;
+  }
+  const QString relUuid = ui->tableWidgetPromocionesArt->item(row, 0)
+                              ->data(Qt::UserRole + 1)
+                              .toString();
+  const QString nombrePromo =
+      ui->tableWidgetPromocionesArt->item(row, 0)->text();
+
+  const auto resp = QMessageBox::question(
+      this, tr("Quitar de promoción"),
+      tr("¿Quitar este artículo de la promoción «%1»?").arg(nombrePromo),
+      QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+  if (resp != QMessageBox::Yes) {
+    return;
+  }
+
+  QSqlDatabase db = QSqlDatabase::database(conf->getConexionLocal());
+  QSqlQuery q(db);
+  q.prepare("DELETE FROM promocion_articulos WHERE uuid = ?");
+  q.addBindValue(relUuid);
+  if (!q.exec()) {
+    QMessageBox::warning(this, tr("Error"),
+                         tr("No se pudo quitar el artículo:\n%1")
+                             .arg(q.lastError().text()));
+    return;
+  }
+  cargarPromocionesArticulo();
+}
+
+void Articulos::on_checkBoxEsPack_toggled(bool checked) {
+  const QString cod = ui->lineEditCod->text().trimmed();
+  if (cod.isEmpty()) {
+    QSignalBlocker blocker(ui->checkBoxEsPack);
+    ui->checkBoxEsPack->setChecked(false);
+    ui->widgetContenidoPack->setEnabled(false);
+    return;
+  }
+
+  // Si se desmarca teniendo componentes definidos, confirmar antes
+  if (!checked && ui->tableWidgetComponentesPack->rowCount() > 0) {
+    const auto resp = QMessageBox::question(
+        this, tr("Desmarcar Pack"),
+        tr("Este artículo tiene %1 componente(s) definido(s).\n"
+           "¿Deseas desmarcarlo como Pack? (Los componentes se conservarán "
+           "por si vuelves a activarlo).")
+            .arg(ui->tableWidgetComponentesPack->rowCount()),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (resp != QMessageBox::Yes) {
+      QSignalBlocker blocker(ui->checkBoxEsPack);
+      ui->checkBoxEsPack->setChecked(true);
+      return;
+    }
+  }
+
+  QSqlDatabase db = QSqlDatabase::database(conf->getConexionLocal());
+  QSqlQuery q(db);
+  q.prepare("UPDATE articulos SET es_pack = ? WHERE cod = ?");
+  q.addBindValue(checked ? 1 : 0);
+  q.addBindValue(cod);
+  if (!q.exec()) {
+    QMessageBox::warning(this, tr("Error"),
+                         tr("No se pudo actualizar el estado de Pack:\n%1")
+                             .arg(q.lastError().text()));
+    QSignalBlocker blocker(ui->checkBoxEsPack);
+    ui->checkBoxEsPack->setChecked(!checked);
+    return;
+  }
+  ui->widgetContenidoPack->setEnabled(checked);
+}
+
+void Articulos::on_pushButtonAnadirCompPack_clicked() {
+  const QString codPack = ui->lineEditCod->text().trimmed();
+  if (codPack.isEmpty()) {
+    return;
+  }
+
+  QSqlDatabase db = QSqlDatabase::database(conf->getConexionLocal());
+  QSqlQuery consulta = base.buscarProducto(db, "articulos", "");
+  BuscarProducto dlg(this, consulta);
+  if (dlg.exec() != QDialog::Accepted || dlg.resultado.trimmed().isEmpty()) {
+    return;
+  }
+
+  const QString codComp = dlg.resultado.trimmed();
+  if (codComp == codPack) {
+    QMessageBox::warning(this, tr("Componente no válido"),
+                         tr("Un pack no puede contenerse a sí mismo."));
+    return;
+  }
+
+  bool ok = false;
+  const double cant = QInputDialog::getDouble(
+      this, tr("Cantidad del componente"),
+      tr("Unidades de %1 dentro del pack:").arg(codComp), 1.0, 0.001, 9999.0, 3,
+      &ok);
+  if (!ok) {
+    return;
+  }
+
+  const int orden = ui->tableWidgetComponentesPack->rowCount() + 1;
+  QSqlQuery q(db);
+  q.prepare("INSERT INTO articulo_packs "
+            "(uuid, cod_pack, cod_componente, cantidad, orden) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON DUPLICATE KEY UPDATE cantidad = VALUES(cantidad)");
+  q.addBindValue(QUuid::createUuid().toString(QUuid::WithoutBraces));
+  q.addBindValue(codPack);
+  q.addBindValue(codComp);
+  q.addBindValue(cant);
+  q.addBindValue(orden);
+  if (!q.exec()) {
+    QMessageBox::warning(this, tr("Error"),
+                         tr("No se pudo añadir el componente al pack:\n%1")
+                             .arg(q.lastError().text()));
+    return;
+  }
+  cargarComponentesPack();
+}
+
+void Articulos::on_pushButtonEditarCantPack_clicked() {
+  const int row = ui->tableWidgetComponentesPack->currentRow();
+  if (row < 0) {
+    return;
+  }
+  const QString relUuid = ui->tableWidgetComponentesPack->item(row, 0)
+                              ->data(Qt::UserRole)
+                              .toString();
+  const QString desc = ui->tableWidgetComponentesPack->item(row, 1)->text();
+  const double cantActual = ui->tableWidgetComponentesPack->item(row, 2)
+                                ->data(Qt::UserRole)
+                                .toDouble();
+
+  bool ok = false;
+  const double cant = QInputDialog::getDouble(
+      this, tr("Cambiar cantidad"),
+      tr("Cantidad para %1:").arg(desc), cantActual, 0.001, 9999.0, 3, &ok);
+  if (!ok) {
+    return;
+  }
+
+  QSqlDatabase db = QSqlDatabase::database(conf->getConexionLocal());
+  QSqlQuery q(db);
+  q.prepare("UPDATE articulo_packs SET cantidad = ? WHERE uuid = ?");
+  q.addBindValue(cant);
+  q.addBindValue(relUuid);
+  if (!q.exec()) {
+    QMessageBox::warning(this, tr("Error"),
+                         tr("No se pudo actualizar la cantidad:\n%1")
+                             .arg(q.lastError().text()));
+    return;
+  }
+  cargarComponentesPack();
+}
+
+void Articulos::on_pushButtonQuitarCompPack_clicked() {
+  const int row = ui->tableWidgetComponentesPack->currentRow();
+  if (row < 0) {
+    return;
+  }
+  const QString relUuid = ui->tableWidgetComponentesPack->item(row, 0)
+                              ->data(Qt::UserRole)
+                              .toString();
+  const QString desc = ui->tableWidgetComponentesPack->item(row, 1)->text();
+
+  const auto resp = QMessageBox::question(
+      this, tr("Quitar componente"),
+      tr("¿Quitar «%1» de este pack?").arg(desc),
+      QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+  if (resp != QMessageBox::Yes) {
+    return;
+  }
+
+  QSqlDatabase db = QSqlDatabase::database(conf->getConexionLocal());
+  QSqlQuery q(db);
+  q.prepare("DELETE FROM articulo_packs WHERE uuid = ?");
+  q.addBindValue(relUuid);
+  if (!q.exec()) {
+    QMessageBox::warning(this, tr("Error"),
+                         tr("No se pudo quitar el componente:\n%1")
+                             .arg(q.lastError().text()));
+    return;
+  }
+  cargarComponentesPack();
 }

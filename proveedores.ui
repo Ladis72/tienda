@@ -84,6 +84,32 @@
        </widget>
       </item>
       <item>
+       <widget class="QLabel" name="labelOrigen">
+        <property name="styleSheet">
+         <string notr="true">font-weight: bold; color: #2e7d32;</string>
+        </property>
+        <property name="text">
+         <string>Ámbito / Tienda:</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QComboBox" name="comboBoxOrigen">
+        <property name="minimumSize">
+         <size>
+          <width>220</width>
+          <height>32</height>
+         </size>
+        </property>
+        <property name="toolTip">
+         <string>Seleccionar la tienda local, todas las tiendas o una tienda concreta de la nube</string>
+        </property>
+        <property name="styleSheet">
+         <string notr="true">QComboBox { background-color: white; border: 1px solid #a5d6a7; border-radius: 4px; padding: 4px 8px; font-weight: bold; color: #2e7d32; }</string>
+        </property>
+       </widget>
+      </item>
+      <item>
        <spacer name="horizontalSpacerHeader">
         <property name="orientation">
          <enum>Qt::Orientation::Horizontal</enum>

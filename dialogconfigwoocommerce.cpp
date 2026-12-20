@@ -229,6 +229,11 @@ void DialogConfigWooCommerce::on_pushButtonAbrirPanelTienda_clicked() {
   }
   DialogWooCommerce dlg(this);
   dlg.seleccionarPestanaClientes();
+  connect(&dlg, &DialogWooCommerce::pedidoOnlineSolicitadoParaTpv, this,
+          [this](const PedidoOnlineParaTpv &pedido) {
+            emit pedidoOnlineSolicitadoParaTpv(pedido);
+            accept();
+          });
   dlg.exec();
 }
 

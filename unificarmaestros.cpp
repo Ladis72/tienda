@@ -92,12 +92,14 @@ void UnificarMaestros::on_pushButtonFusionar_clicked()
         return;
     }
 
-    // 1. Identificar IDs y nombres
+    // 1. Identificar IDs y etiquetas unívocas (incluyendo ID para distinguir duplicados homónimos)
     QList<int> ids;
     QStringList nombres;
     for (const QModelIndex &idx : seleccion) {
-        ids << modelo->data(modelo->index(idx.row(), 0)).toInt();
-        nombres << modelo->data(modelo->index(idx.row(), 1)).toString();
+        const int idReg = modelo->data(modelo->index(idx.row(), 0)).toInt();
+        const QString nomReg = modelo->data(modelo->index(idx.row(), 1)).toString();
+        ids << idReg;
+        nombres << QString("%1 (ID: %2)").arg(nomReg).arg(idReg);
     }
 
     // 2. Preguntar cuál sobrevive
@@ -109,6 +111,7 @@ void UnificarMaestros::on_pushButtonFusionar_clicked()
     if (!ok) return;
 
     int indiceGanador = nombres.indexOf(item);
+    if (indiceGanador < 0 || indiceGanador >= ids.size()) return;
     int idGanador = ids.takeAt(indiceGanador);
     QList<int> idsPerdedores = ids;
 

@@ -17,6 +17,7 @@
 #include <QTextDocument>
 #include <QEventLoop>
 #include <QTimer>
+#include <QPointer>
 #include <QDebug>
 
 extern Configuracion *conf;
@@ -66,6 +67,10 @@ DialogFotosMasivo::DialogFotosMasivo(QWidget *parent)
       m_contadorError(0)
 {
     ui->setupUi(this);
+
+    const bool puedeSyncImg =
+        !conf || !conf->permisos() || conf->permisos()->tiene("articulos.sync_imagenes");
+    ui->pushButtonSincronizarEquipos->setEnabled(puedeSyncImg);
 
     // Obtener y asegurar el directorio configurado para imágenes del ERP
     baseDatos base;
@@ -156,6 +161,7 @@ void DialogFotosMasivo::on_pushButtonCargarLista_clicked()
 {
     if (m_ejecutando) return;
 
+    ++m_generacionLista;
     m_colaArticulos.clear();
     m_resultados.clear();
     ui->tableWidgetResultados->setRowCount(0);
@@ -597,6 +603,7 @@ void DialogFotosMasivo::descargarMiniaturas(int index)
     ResultadoFotoArticulo &res = m_resultados[index];
     int limiteMiniaturas = qMin(res.candidatas.size(), 12);
 
+    const quint64 gen = m_generacionLista;
     for (int c = 0; c < limiteMiniaturas; ++c) {
         if (!res.candidatas[c].thumbnail.isNull()) continue;
 
@@ -608,8 +615,9 @@ void DialogFotosMasivo::descargarMiniaturas(int index)
                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
 
         QNetworkReply *replyThumb = m_netManager->get(reqThumb);
-        connect(replyThumb, &QNetworkReply::finished, this, [this, replyThumb, index, c]() {
+        connect(replyThumb, &QNetworkReply::finished, this, [this, replyThumb, index, c, gen]() {
             replyThumb->deleteLater();
+            if (gen != m_generacionLista) return;
             if (index < 0 || index >= m_resultados.size()) return;
             ResultadoFotoArticulo &resRef = m_resultados[index];
             if (c < 0 || c >= resRef.candidatas.size()) return;
@@ -638,14 +646,14 @@ bool DialogFotosMasivo::descargarYAsignarFoto(int rowArticulo, int indexCandidat
         return false;
     }
 
-    const ArticuloFotoLote &art = m_colaArticulos[rowArticulo];
-    ResultadoFotoArticulo &res = m_resultados[rowArticulo];
-
-    if (indexCandidato < 0 || indexCandidato >= res.candidatas.size()) {
+    const ArticuloFotoLote art = m_colaArticulos[rowArticulo];
+    if (indexCandidato < 0 || indexCandidato >= m_resultados[rowArticulo].candidatas.size()) {
         return false;
     }
 
-    const FotoCandidata &cand = res.candidatas[indexCandidato];
+    const FotoCandidata cand = m_resultados[rowArticulo].candidatas[indexCandidato];
+    const quint64 gen = m_generacionLista;
+    QPointer<DialogFotosMasivo> self(this);
 
     // Determinar extensión del archivo
     QString ext = ".jpg";
@@ -666,8 +674,13 @@ bool DialogFotosMasivo::descargarYAsignarFoto(int rowArticulo, int indexCandidat
     req.setHeader(QNetworkRequest::UserAgentHeader,
                   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
 
-    // Descarga sincrónica controlada con event loop local y timeout de 10s
-    QNetworkReply *reply = m_netManager->get(req);
+    // Descarga sincrónica controlada con event loop local, timeout de 10s y guarda QPointer/generación
+    const bool cargarEstabaHabilitado = ui->pushButtonCargarLista->isEnabled();
+    const bool excluirEstabaHabilitado = ui->pushButtonExcluir->isEnabled();
+    ui->pushButtonCargarLista->setEnabled(false);
+    ui->pushButtonExcluir->setEnabled(false);
+
+    QPointer<QNetworkReply> reply = m_netManager->get(req);
     QEventLoop loop;
     QTimer timer;
     timer.setSingleShot(true);
@@ -681,14 +694,34 @@ bool DialogFotosMasivo::descargarYAsignarFoto(int rowArticulo, int indexCandidat
     timer.start(10000);
     loop.exec();
 
-    reply->deleteLater();
+    if (reply) {
+        reply->deleteLater();
+    }
 
-    if (reply->error() != QNetworkReply::NoError) {
-        qDebug() << "[DialogFotosMasivo] Error descargando imagen de alta calidad:" << reply->errorString();
+    if (!self) {
+        return false;
+    }
+    self->ui->pushButtonCargarLista->setEnabled(cargarEstabaHabilitado);
+    self->ui->pushButtonExcluir->setEnabled(excluirEstabaHabilitado);
+
+    if (gen != self->m_generacionLista ||
+        rowArticulo < 0 || rowArticulo >= self->m_resultados.size()) {
         return false;
     }
 
-    QByteArray data = reply->readAll();
+    if (!reply || reply->error() != QNetworkReply::NoError) {
+        qDebug() << "[DialogFotosMasivo] Error descargando imagen de alta calidad:"
+                 << (reply ? reply->errorString() : QStringLiteral("reply nulo"));
+        return false;
+    }
+
+    const QByteArray data = reply->readAll();
+    if (QImage::fromData(data).isNull()) {
+        qDebug() << "[DialogFotosMasivo] La respuesta descargada no es una imagen válida:" << cand.urlImagen;
+        return false;
+    }
+
+    ResultadoFotoArticulo &res = self->m_resultados[rowArticulo];
     QFile file(rutaDestinoAbsoluta);
     if (!file.open(QIODevice::WriteOnly)) {
         qDebug() << "[DialogFotosMasivo] Error abriendo archivo para escritura:" << rutaDestinoAbsoluta;
@@ -1046,6 +1079,11 @@ void DialogFotosMasivo::on_pushButtonCerrar_clicked()
 
 void DialogFotosMasivo::on_pushButtonSincronizarEquipos_clicked()
 {
+    if (conf && conf->permisos() && !conf->permisos()->tiene("articulos.sync_imagenes")) {
+        QMessageBox::warning(this, tr("Permiso denegado"),
+                             tr("No tiene permiso para sincronizar imágenes entre equipos."));
+        return;
+    }
     DialogSyncImagenes dlg(this);
     dlg.exec();
 }

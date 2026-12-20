@@ -12,6 +12,7 @@
 #include <QHostInfo>
 #include <QMessageBox>
 #include <QNetworkInterface>
+#include <QRegularExpression>
 #include <QScrollBar>
 #include <QSettings>
 
@@ -427,6 +428,25 @@ void DialogSyncImagenes::on_pushButtonSincronizar_clicked()
 /**
  * @brief Desencola y lanza el proceso correspondiente (ssh o rsync) para la tarea actual.
  */
+namespace {
+
+QString escaparShellPosix(QString s)
+{
+    s.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+    return QLatin1Char('\'') + s + QLatin1Char('\'');
+}
+
+bool esHostSshSeguro(const QString &host)
+{
+    if (host.isEmpty() || host.startsWith(QLatin1Char('-'))) {
+        return false;
+    }
+    static const QRegularExpression reHost(QStringLiteral("^[A-Za-z0-9._:@-]+$"));
+    return reHost.match(host).hasMatch();
+}
+
+} // namespace
+
 void DialogSyncImagenes::ejecutarSiguienteTarea()
 {
     if (m_cancelado || m_colaTareas.isEmpty()) {
@@ -463,6 +483,15 @@ void DialogSyncImagenes::ejecutarSiguienteTarea()
 
     QTableWidgetItem *itemEstado = ui->tableWidgetEquipos->item(tarea.filaTabla, 4);
 
+    if (!esHostSshSeguro(tarea.host)) {
+        agregarLog(tr("  - ❌ Host SSH no válido para %1: '%2'").arg(tarea.nombre, tarea.host));
+        if (itemEstado) itemEstado->setText(tr("❌ Host inválido"));
+        m_colaTareas.takeFirst();
+        ++m_tareasCompletadas;
+        ejecutarSiguienteTarea();
+        return;
+    }
+
     switch (tarea.tipo) {
     case TareaSync::PullCheckSSH: {
         ui->labelEstado->setText(tr("Paso 1/2: Conectando con %1 (%2)...").arg(tarea.nombre, tarea.host));
@@ -481,8 +510,9 @@ void DialogSyncImagenes::ejecutarSiguienteTarea()
             QStringLiteral("-o"), QStringLiteral("UserKnownHostsFile=/dev/null"),
             QStringLiteral("-o"), QStringLiteral("LogLevel=ERROR"),
             QStringLiteral("-o"), QStringLiteral("ConnectTimeout=8"),
+            QStringLiteral("--"),
             tarea.host,
-            QString("test -d '%1'").arg(tarea.rutaRemota)
+            QString("test -d %1").arg(escaparShellPosix(tarea.rutaRemota))
         };
         m_proceso->start(QStringLiteral("ssh"), args);
         break;
@@ -503,6 +533,7 @@ void DialogSyncImagenes::ejecutarSiguienteTarea()
             QStringLiteral("--omit-dir-times"),
             QStringLiteral("--itemize-changes"),
             QStringLiteral("-e"), QStringLiteral("ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=8"),
+            QStringLiteral("--"),
             QString("%1:%2").arg(tarea.host, tarea.rutaRemota),
             localDir
         };
@@ -520,8 +551,9 @@ void DialogSyncImagenes::ejecutarSiguienteTarea()
             QStringLiteral("-o"), QStringLiteral("UserKnownHostsFile=/dev/null"),
             QStringLiteral("-o"), QStringLiteral("LogLevel=ERROR"),
             QStringLiteral("-o"), QStringLiteral("ConnectTimeout=8"),
+            QStringLiteral("--"),
             tarea.host,
-            QString("mkdir -p '%1'").arg(tarea.rutaRemota)
+            QString("mkdir -p %1").arg(escaparShellPosix(tarea.rutaRemota))
         };
         m_proceso->start(QStringLiteral("ssh"), args);
         break;
@@ -540,6 +572,7 @@ void DialogSyncImagenes::ejecutarSiguienteTarea()
             QStringLiteral("--omit-dir-times"),
             QStringLiteral("--itemize-changes"),
             QStringLiteral("-e"), QStringLiteral("ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=8"),
+            QStringLiteral("--"),
             localDir,
             QString("%1:%2").arg(tarea.host, tarea.rutaRemota)
         };

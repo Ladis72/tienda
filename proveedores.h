@@ -45,6 +45,7 @@ private slots:
     void on_pushButtonCerrar_clicked();
     void on_pushButtonUnificar_clicked();
     void on_pushButtonSaneador_clicked();
+    void on_comboBoxOrigen_currentIndexChanged(int index);
 
 private:
     Ui::Proveedores *ui;
@@ -82,9 +83,14 @@ private:
     QChartView *chartViewCompras;
     QChartView *chartViewVentas;
     QComboBox *comboBoxVentasFiltro;
-    QCheckBox *checkBoxRemoto;
+    QMap<int, QString> m_nombresTiendas;
     QStandardItemModel modeloComprasGlobal;
     QStandardItemModel modeloVentasGlobal;
+
+    void inicializarOrigenes();
+    int idTiendaSeleccionada() const;
+    QString tipoOrigenSeleccionado() const;
+    QString nombreTienda(int idTienda) const;
 };
 
 #endif // PROVEEDORES_H

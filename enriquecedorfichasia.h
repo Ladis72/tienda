@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QNetworkAccessManager>
+#include <QPointer>
 #include <QNetworkReply>
 
 /**
@@ -110,6 +111,8 @@ private:
 
     // Estado del pipeline
     bool m_cancelado;
+    quint64 m_generacion = 0;
+    QList<QPointer<QNetworkReply>> m_repliesActivos;
     int m_pasoActual;
     QList<FuenteWeb> m_fuentes;
     int m_openFactsPendientes;
@@ -117,6 +120,7 @@ private:
     int m_paginasPendientes;
 
     // Métodos auxiliares
+    void abortarRepliesActivos();
     void paso1_consultarOpenFacts();
     void paso2_consultarSerper();
     void consultarTavily(const QString &consulta, const QString &slugFab);

@@ -61,6 +61,7 @@
 #include "verificadorbasedatos.h"
 #include "dialogasistenteia.h"
 #include "dialogconfigwoocommerce.h"
+#include "dialogpromociones.h"
 #include "dialogwoocommerce.h"
 #include "woocommerceclient.h"
 #include <QSet>
@@ -105,6 +106,7 @@ private slots:
     void on_cajasButton_clicked();
     void on_pushButtonEntradaSalida_clicked();
     void on_movimientosButton_clicked();
+    void on_pushButtonPromociones_clicked();
     void on_pushButtonEstadisticas_clicked();
     void on_pushButtonEstadisticasInventario_clicked();
     void on_pushButtonTickets_clicked();
@@ -229,6 +231,7 @@ private:
 
 
     void cerrarAplicacion();
+    void cerrarVentanasSesion();
     void cargarLogo();
     void limpiarCopiasAntiguas(const QString &directorio);
     NotasWidget *notasWidget;

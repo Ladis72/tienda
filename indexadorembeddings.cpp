@@ -801,8 +801,11 @@ WorkerIndexador::WorkerIndexador(QObject *parent)
 
 void WorkerIndexador::solicitarCancelacion()
 {
-    QMutexLocker locker(&m_mutexCancel);
-    m_cancelar = true;
+    {
+        QMutexLocker locker(&m_mutexCancel);
+        m_cancelar = true;
+    }
+    emit cancelacionSolicitada();
 }
 
 void WorkerIndexador::setForzarReindexacion(bool forzar)
@@ -1098,9 +1101,48 @@ void WorkerIndexador::run()
 
                 connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
                 connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+                connect(this, &WorkerIndexador::cancelacionSolicitada, &loop,
+                        [&loop, reply]() {
+                            if (reply && reply->isRunning()) {
+                                reply->abort();
+                            }
+                            loop.quit();
+                        },
+                        Qt::QueuedConnection);
+
+                bool canceladoAntes = false;
+                {
+                    QMutexLocker locker(&m_mutexCancel);
+                    canceladoAntes = m_cancelar;
+                }
+                if (canceladoAntes) {
+                    reply->abort();
+                    reply->deleteLater();
+                    dbWorker.close();
+                    finalizadoOk = false;
+                    mensajeFinal = "Indexación cancelada por el usuario.";
+                    break;
+                }
+
                 timer.start(90000); // 90 segundos por lote de 32 para modelos pesados en CPU/GPU
 
                 loop.exec();
+
+                {
+                    QMutexLocker locker(&m_mutexCancel);
+                    canceladoAntes = m_cancelar;
+                }
+                if (canceladoAntes) {
+                    timer.stop();
+                    if (reply->isRunning()) {
+                        reply->abort();
+                    }
+                    reply->deleteLater();
+                    dbWorker.close();
+                    finalizadoOk = false;
+                    mensajeFinal = "Indexación cancelada por el usuario.";
+                    break;
+                }
 
                 if (timer.isActive()) {
                     timer.stop();
@@ -1301,7 +1343,7 @@ void IndexadorEmbeddings::cancelarReindexacion()
 {
     if (m_worker && m_worker->isRunning()) {
         m_worker->solicitarCancelacion();
-        m_worker->wait(3000);
+        m_worker->wait();
     }
 }
 

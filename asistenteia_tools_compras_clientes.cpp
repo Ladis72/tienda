@@ -1015,6 +1015,9 @@ QJsonObject AsistenteIA::toolConsultarPedidos(const QJsonObject &args) {
     return res;
   }
 
+  const bool puedeVerCoste =
+      !conf || !conf->permisos() || conf->permisos()->tiene("articulos.coste");
+
   QString userText = obtenerUltimoTextoUsuario();
   QString estado = args.value("estado").toString().trimmed().toLower();
   if (estado.isEmpty())
@@ -1348,11 +1351,13 @@ QJsonObject AsistenteIA::toolConsultarPedidos(const QJsonObject &args) {
                 lItem["unidades"] = cant;
                 if (bonif > 0)
                   lItem["bonificacion"] = bonif;
-                lItem["precio_coste"] = QString::number(costo, 'f', 2) + " €";
-                if (desc > 0)
-                  lItem["descuento_porcentaje"] =
-                      QString::number(desc, 'f', 1) + " %";
-                lItem["base_imponible"] = QString::number(baseL, 'f', 2) + " €";
+                if (puedeVerCoste) {
+                  lItem["precio_coste"] = QString::number(costo, 'f', 2) + " €";
+                  if (desc > 0)
+                    lItem["descuento_porcentaje"] =
+                        QString::number(desc, 'f', 1) + " %";
+                  lItem["base_imponible"] = QString::number(baseL, 'f', 2) + " €";
+                }
                 lItem["pvp"] = QString::number(pvpArt, 'f', 2) + " €";
                 QString loteArt = qLineas.value("lote").toString();
                 if (!loteArt.isEmpty())
@@ -1380,10 +1385,12 @@ QJsonObject AsistenteIA::toolConsultarPedidos(const QJsonObject &args) {
           pedObj["estado"] = "Sin Aceptar / En Preparación";
           pedObj["total_lineas"] = conteoLineas;
           pedObj["total_unidades"] = sumaUnidades;
-          pedObj["base_imponible"] = QString::number(sumaBase, 'f', 2) + " €";
-          pedObj["total_iva"] = QString::number(sumaIva, 'f', 2) + " €";
-          pedObj["total_re"] = QString::number(sumaRe, 'f', 2) + " €";
-          pedObj["total_pedido"] = QString::number(sumaTotal, 'f', 2) + " €";
+          if (puedeVerCoste) {
+            pedObj["base_imponible"] = QString::number(sumaBase, 'f', 2) + " €";
+            pedObj["total_iva"] = QString::number(sumaIva, 'f', 2) + " €";
+            pedObj["total_re"] = QString::number(sumaRe, 'f', 2) + " €";
+            pedObj["total_pedido"] = QString::number(sumaTotal, 'f', 2) + " €";
+          }
           if (!notas.isEmpty())
             pedObj["notas"] = notas;
           if (incluirLineas)
@@ -1588,13 +1595,15 @@ QJsonObject AsistenteIA::toolConsultarPedidos(const QJsonObject &args) {
                     lItem["unidades"] = cant;
                     if (bonif > 0)
                       lItem["bonificacion"] = bonif;
-                    lItem["precio_coste"] =
-                        QString::number(costo, 'f', 2) + " €";
-                    if (desc > 0)
-                      lItem["descuento_porcentaje"] =
-                          QString::number(desc, 'f', 1) + " %";
-                    lItem["base_imponible"] =
-                        QString::number(baseL, 'f', 2) + " €";
+                    if (puedeVerCoste) {
+                      lItem["precio_coste"] =
+                          QString::number(costo, 'f', 2) + " €";
+                      if (desc > 0)
+                        lItem["descuento_porcentaje"] =
+                            QString::number(desc, 'f', 1) + " %";
+                      lItem["base_imponible"] =
+                          QString::number(baseL, 'f', 2) + " €";
+                    }
                     lItem["pvp"] = QString::number(pvpArt, 'f', 2) + " €";
                     QString loteArt = qLineas.value("lote").toString();
                     if (!loteArt.isEmpty())
@@ -1622,10 +1631,12 @@ QJsonObject AsistenteIA::toolConsultarPedidos(const QJsonObject &args) {
             pedObj["estado"] = "Aceptado / Procesado (Histórico)";
             pedObj["total_lineas"] = (nLin > 0 ? nLin : lineasArray.size());
             pedObj["total_unidades"] = (nArt > 0 ? nArt : lineasArray.size());
-            pedObj["base_imponible"] = QString::number(basePed, 'f', 2) + " €";
-            pedObj["total_iva"] = QString::number(ivaPed, 'f', 2) + " €";
-            pedObj["total_re"] = QString::number(rePed, 'f', 2) + " €";
-            pedObj["total_pedido"] = QString::number(totalPed, 'f', 2) + " €";
+            if (puedeVerCoste) {
+              pedObj["base_imponible"] = QString::number(basePed, 'f', 2) + " €";
+              pedObj["total_iva"] = QString::number(ivaPed, 'f', 2) + " €";
+              pedObj["total_re"] = QString::number(rePed, 'f', 2) + " €";
+              pedObj["total_pedido"] = QString::number(totalPed, 'f', 2) + " €";
+            }
             if (!notas.isEmpty())
               pedObj["notas"] = notas;
             if (incluirLineas)
@@ -1811,13 +1822,15 @@ QJsonObject AsistenteIA::toolConsultarPedidos(const QJsonObject &args) {
                     lItem["unidades"] = cant;
                     if (bonif > 0)
                       lItem["bonificacion"] = bonif;
-                    lItem["precio_coste"] =
-                        QString::number(costo, 'f', 2) + " €";
-                    if (desc > 0)
-                      lItem["descuento_porcentaje"] =
-                          QString::number(desc, 'f', 1) + " %";
-                    lItem["base_imponible"] =
-                        QString::number(baseL, 'f', 2) + " €";
+                    if (puedeVerCoste) {
+                      lItem["precio_coste"] =
+                          QString::number(costo, 'f', 2) + " €";
+                      if (desc > 0)
+                        lItem["descuento_porcentaje"] =
+                            QString::number(desc, 'f', 1) + " %";
+                      lItem["base_imponible"] =
+                          QString::number(baseL, 'f', 2) + " €";
+                    }
                     lItem["pvp"] = QString::number(pvpArt, 'f', 2) + " €";
                     QString loteArt = qLineas.value("lote").toString();
                     if (!loteArt.isEmpty())
@@ -1846,10 +1859,12 @@ QJsonObject AsistenteIA::toolConsultarPedidos(const QJsonObject &args) {
             pedObj["estado"] = "Aceptado / Procesado (Histórico)";
             pedObj["total_lineas"] = nLin;
             pedObj["total_unidades"] = nArt;
-            pedObj["base_imponible"] = QString::number(basePed, 'f', 2) + " €";
-            pedObj["total_iva"] = QString::number(ivaPed, 'f', 2) + " €";
-            pedObj["total_re"] = QString::number(rePed, 'f', 2) + " €";
-            pedObj["total_pedido"] = QString::number(totalPed, 'f', 2) + " €";
+            if (puedeVerCoste) {
+              pedObj["base_imponible"] = QString::number(basePed, 'f', 2) + " €";
+              pedObj["total_iva"] = QString::number(ivaPed, 'f', 2) + " €";
+              pedObj["total_re"] = QString::number(rePed, 'f', 2) + " €";
+              pedObj["total_pedido"] = QString::number(totalPed, 'f', 2) + " €";
+            }
             if (!notas.isEmpty())
               pedObj["notas"] = notas;
             if (incluirLineas)
@@ -1919,8 +1934,10 @@ QJsonObject AsistenteIA::toolConsultarPedidos(const QJsonObject &args) {
     res["pedidos_sin_aceptar_pendientes"] = arrayPendientes;
     res["pedidos_aceptados_procesados"] = arrayAceptados;
   }
-  res["importe_total_acumulado"] =
-      QString::number(importeTotalGlobal, 'f', 2) + " €";
+  if (puedeVerCoste) {
+    res["importe_total_acumulado"] =
+        QString::number(importeTotalGlobal, 'f', 2) + " €";
+  }
 
   return res;
 }
@@ -2435,6 +2452,9 @@ AsistenteIA::toolBuscarFacturasCompraArticulo(const QJsonObject &args) {
                    .toString("yyyy-MM-dd");
     }
   }
+
+  const bool puedeVerCoste =
+      !conf || !conf->permisos() || conf->permisos()->tiene("articulos.coste");
 
   QString userText = obtenerUltimoTextoUsuario();
 
@@ -3387,9 +3407,16 @@ AsistenteIA::toolConsultarEncargosClientes(const QJsonObject &args) {
       if (!fechaFin.isEmpty()) {
         sql += "AND DATE(e.fecha_encargo) <= :ff ";
       }
+      bool cliEsNum = false;
+      const int cliIdNum = clienteFiltro.toInt(&cliEsNum);
       if (!clienteFiltro.isEmpty()) {
-        sql += "AND (c.nombre LIKE :cli OR c.apellidos LIKE :cli OR c.telefono "
-               "LIKE :cli OR e.id_cliente = :cliId) ";
+        if (cliEsNum && cliIdNum > 0) {
+          sql += "AND (c.nombre LIKE :cli OR c.apellidos LIKE :cli OR c.telefono "
+                 "LIKE :cli OR e.id_cliente = :cliId) ";
+        } else {
+          sql += "AND (c.nombre LIKE :cli OR c.apellidos LIKE :cli OR c.telefono "
+                 "LIKE :cli) ";
+        }
       }
       if (!productoFiltro.isEmpty()) {
         sql +=
@@ -3411,7 +3438,9 @@ AsistenteIA::toolConsultarEncargosClientes(const QJsonObject &args) {
         q.bindValue(":ff", fechaFin);
       if (!clienteFiltro.isEmpty()) {
         q.bindValue(":cli", "%" + clienteFiltro + "%");
-        q.bindValue(":cliId", clienteFiltro.toInt());
+        if (cliEsNum && cliIdNum > 0) {
+          q.bindValue(":cliId", cliIdNum);
+        }
       }
       if (!productoFiltro.isEmpty()) {
         q.bindValue(":prod", "%" + productoFiltro + "%");

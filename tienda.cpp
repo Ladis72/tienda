@@ -243,6 +243,91 @@ Tienda::Tienda(QWidget *parent) : QMainWindow(parent), ui(new Ui::Tienda) {
                          ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
                          conf->getConexionLocal());
 
+  // Tablas del sistema de Promociones y Packs de Artículos (claves UUID para
+  // sincronización global entre tiendas sin colisiones de AUTO_INCREMENT).
+  base.ejecutarSentencia("CREATE TABLE IF NOT EXISTS `articulo_packs` ("
+                         "  `uuid` VARCHAR(36) PRIMARY KEY,"
+                         "  `cod_pack` VARCHAR(15) NOT NULL,"
+                         "  `cod_componente` VARCHAR(15) NOT NULL,"
+                         "  `cantidad` DOUBLE(10,3) NOT NULL DEFAULT 1.000,"
+                         "  `orden` INT NOT NULL DEFAULT 0,"
+                         "  `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+                         "  UNIQUE KEY `uk_pack_comp` (`cod_pack`, `cod_componente`),"
+                         "  INDEX `idx_pack` (`cod_pack`),"
+                         "  INDEX `idx_componente` (`cod_componente`)"
+                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+                         conf->getConexionLocal());
+
+  base.ejecutarSentencia("CREATE TABLE IF NOT EXISTS `promociones` ("
+                         "  `uuid` VARCHAR(36) PRIMARY KEY,"
+                         "  `nombre` VARCHAR(150) NOT NULL,"
+                         "  `descripcion` TEXT,"
+                         "  `tipo` VARCHAR(32) NOT NULL DEFAULT 'DESCUENTO_PORCENTAJE',"
+                         "  `activa` TINYINT(1) NOT NULL DEFAULT 1,"
+                         "  `fecha_inicio` DATE DEFAULT NULL,"
+                         "  `fecha_fin` DATE DEFAULT NULL,"
+                         "  `todas_tiendas` TINYINT(1) NOT NULL DEFAULT 1,"
+                         "  `acumulable` TINYINT(1) NOT NULL DEFAULT 0,"
+                         "  `prioridad` INT NOT NULL DEFAULT 10,"
+                         "  `cantidad_minima` DOUBLE(10,3) NOT NULL DEFAULT 1.000,"
+                         "  `cantidad_lleva` INT NOT NULL DEFAULT 0,"
+                         "  `cantidad_paga` INT NOT NULL DEFAULT 0,"
+                         "  `unidad_descuento` INT NOT NULL DEFAULT 2,"
+                         "  `descuento_porcentaje` DOUBLE(10,2) NOT NULL DEFAULT 0.00,"
+                         "  `descuento_importe` DOUBLE(10,2) NOT NULL DEFAULT 0.00,"
+                         "  `precio_fijo` DOUBLE(10,3) NOT NULL DEFAULT 0.000,"
+                         "  `solo_clientes_fidelidad` TINYINT(1) NOT NULL DEFAULT 0,"
+                         "  `aplicar_online` TINYINT(1) NOT NULL DEFAULT 0,"
+                         "  `limite_unidades` INT NOT NULL DEFAULT 0,"
+                         "  `unidades_usadas` INT NOT NULL DEFAULT 0,"
+                         "  `creado_por` VARCHAR(100) DEFAULT NULL,"
+                         "  `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+                         "  INDEX `idx_promo_activa_fechas` (`activa`, `fecha_inicio`, `fecha_fin`),"
+                         "  INDEX `idx_promo_tipo` (`tipo`)"
+                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+                         conf->getConexionLocal());
+
+  base.ejecutarSentencia("CREATE TABLE IF NOT EXISTS `promocion_articulos` ("
+                         "  `uuid` VARCHAR(36) PRIMARY KEY,"
+                         "  `promo_uuid` VARCHAR(36) NOT NULL,"
+                         "  `cod_articulo` VARCHAR(15) NOT NULL,"
+                         "  `rol` ENUM('DISPARADOR','REGALO') NOT NULL DEFAULT 'DISPARADOR',"
+                         "  `cantidad` DOUBLE(10,3) NOT NULL DEFAULT 1.000,"
+                         "  `descuento_regalo` DOUBLE(10,2) NOT NULL DEFAULT 100.00,"
+                         "  `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+                         "  UNIQUE KEY `uk_pa_promo_art_rol` (`promo_uuid`, `cod_articulo`, `rol`),"
+                         "  INDEX `idx_pa_promo` (`promo_uuid`),"
+                         "  INDEX `idx_pa_art` (`cod_articulo`)"
+                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+                         conf->getConexionLocal());
+
+  base.ejecutarSentencia("CREATE TABLE IF NOT EXISTS `promocion_tiendas` ("
+                         "  `uuid` VARCHAR(36) PRIMARY KEY,"
+                         "  `promo_uuid` VARCHAR(36) NOT NULL,"
+                         "  `id_tienda` INT NOT NULL,"
+                         "  `disponible` TINYINT(1) NOT NULL DEFAULT 1,"
+                         "  `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+                         "  UNIQUE KEY `uk_pt_promo_tienda` (`promo_uuid`, `id_tienda`),"
+                         "  INDEX `idx_pt_promo` (`promo_uuid`),"
+                         "  INDEX `idx_pt_tienda` (`id_tienda`)"
+                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+                         conf->getConexionLocal());
+
+  // Tabla local auxiliar (no sincronizada) para rastrear las líneas modificadas
+  // o insertadas automáticamente por el motor de promociones en el TPV.
+  base.ejecutarSentencia("CREATE TABLE IF NOT EXISTS `tpv_lineas_promo` ("
+                         "  `id_linea_tmp` INT PRIMARY KEY,"
+                         "  `orden` INT NOT NULL,"
+                         "  `tipo_registro` ENUM('MODIFICADA','REGALO_AUTO','DTO_AUTO') NOT NULL,"
+                         "  `promo_uuid` VARCHAR(36) NOT NULL,"
+                         "  `precio_orig` DOUBLE DEFAULT NULL,"
+                         "  `descuento_orig` DOUBLE DEFAULT NULL,"
+                         "  `totallinea_orig` DOUBLE DEFAULT NULL,"
+                         "  `unidades_consumidas` INT NOT NULL DEFAULT 0,"
+                         "  INDEX `idx_tlp_orden` (`orden`)"
+                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+                         conf->getConexionLocal());
+
   // Solo el puesto principal de la tienda ejecuta recreación de triggers y migraciones DDL al arranque,
   // evitando bloqueos de metadatos y condiciones de carrera cuando se abren TPVs secundarios o sesiones remotas.
   if (conf->esPuestoPrincipal()) {
@@ -307,6 +392,22 @@ Tienda::Tienda(QWidget *parent) : QMainWindow(parent), ui(new Ui::Tienda) {
     // Asegurar que la tabla verifactu_logs tiene el campo estado_envio (por defecto 1 = Enviado para registros anteriores)
     base.ejecutarSentencia("ALTER TABLE `verifactu_logs` ADD COLUMN IF NOT EXISTS "
                            "`estado_envio` INT DEFAULT '1';",
+                           conf->getConexionLocal());
+
+    // Asegurar que la tabla articulos tiene el indicador es_pack para artículos compuestos
+    base.ejecutarSentencia("ALTER TABLE `articulos` ADD COLUMN IF NOT EXISTS "
+                           "`es_pack` TINYINT(1) NOT NULL DEFAULT 0;",
+                           conf->getConexionLocal());
+
+    // Asegurar columnas de límite global de usos/unidades en promociones y tracking local
+    base.ejecutarSentencia("ALTER TABLE `promociones` ADD COLUMN IF NOT EXISTS "
+                           "`limite_unidades` INT NOT NULL DEFAULT 0;",
+                           conf->getConexionLocal());
+    base.ejecutarSentencia("ALTER TABLE `promociones` ADD COLUMN IF NOT EXISTS "
+                           "`unidades_usadas` INT NOT NULL DEFAULT 0;",
+                           conf->getConexionLocal());
+    base.ejecutarSentencia("ALTER TABLE `tpv_lineas_promo` ADD COLUMN IF NOT EXISTS "
+                           "`unidades_consumidas` INT NOT NULL DEFAULT 0;",
                            conf->getConexionLocal());
   }
 
@@ -580,7 +681,10 @@ void Tienda::closeEvent(QCloseEvent *event) {
     on_pushButtonCopia_clicked();
   }
 
-  // Cerrar ventanas flotantes independientes antes de cerrar la ventana principal
+  // Cerrar ventanas flotantes e independientes antes de cerrar la ventana principal
+  if (T) {
+    T->close();
+  }
   if (m_dialogAsistenteIA) {
     m_dialogAsistenteIA->close();
   }
@@ -602,7 +706,9 @@ Tienda::~Tienda() {
     }
   }
 
-  // Liberar ventanas flotantes sin padre antes de destruir conf
+  // Liberar ventanas sin padre antes de destruir conf
+  delete T;
+  T = nullptr;
   delete m_dialogAsistenteIA;
   m_dialogAsistenteIA = nullptr;
   delete m_dialogNotasFlotante;
@@ -681,6 +787,7 @@ void Tienda::permisos(int rol) {
       {"gestionar_pedidos", ui->pushButtonGestionar},
       {"cajas", ui->cajasButton},
       {"generar_vales", ui->pushButtonGenerarVales},
+      {"promociones", ui->pushButtonPromociones},
       {"tienda_online", ui->pushButtonTiendaOnline},
 
       {"listado_ventas", ui->listadoVentasButton},
@@ -930,6 +1037,17 @@ void Tienda::on_movimientosButton_clicked() {
   dlg.exec();
 }
 
+void Tienda::on_pushButtonPromociones_clicked() {
+  // Doble comprobación de permiso además de la deshabilitación del botón en permisos()
+  if (!conf || !conf->permisos() || !conf->permisos()->tiene("promociones")) {
+    QMessageBox::warning(this, tr("Acceso restringido"),
+                         tr("Solo el administrador puede gestionar las promociones."));
+    return;
+  }
+  DialogPromociones dlg(this);
+  dlg.exec();
+}
+
 void Tienda::on_pushButtonTickets_clicked() {
   HistoricoTickets dlg(this);
   dlg.exec();
@@ -997,6 +1115,8 @@ void Tienda::on_pushButtonConfigWooCommerce_clicked() {
     return;
   }
   DialogConfigWooCommerce dlg(this);
+  connect(&dlg, &DialogConfigWooCommerce::pedidoOnlineSolicitadoParaTpv, this,
+          &Tienda::abrirPedidoOnlineEnTpv);
   dlg.exec();
   configurarMonitorPedidosWeb();
   comprobarPedidosOnlinePendientes();
@@ -1106,9 +1226,12 @@ void Tienda::comprobarPedidosOnlinePendientes() {
 
   QPointer<Tienda> self(this);
   m_wcMonitor->listarPedidos(
-      QStringLiteral("pending,on-hold,processing"), QString(), 1, 50,
+      QStringLiteral("pending,on-hold,processing"), QString(), 1, 100,
       [self](const WooCommerceRespuesta &resp) {
         if (!self || !resp.ok)
+          return;
+        if (!conf || conf->getRol() < 0 || !conf->permisos() ||
+            !conf->permisos()->tiene("tienda_online"))
           return;
         const QHash<int, QString> importados = baseDatos::obtenerPedidosWebImportados(
             QSqlDatabase::database(conf->getConexionLocal()));
@@ -1139,11 +1262,14 @@ void Tienda::comprobarPedidosOnlinePendientes() {
           }
         }
 
-        const QString tip =
+        QString tip =
             (pendientes > 0)
                 ? tr("Pedidos online pendientes de pasar al TPV:\n• %1\n\nHaz clic para abrir el listado.")
                       .arg(resumenTip.mid(0, 10).join(QStringLiteral("\n• ")))
                 : tr("No hay pedidos online pendientes de pasar al TPV.");
+        if (resp.totalPaginas > 1) {
+          tip += tr("\n\n⚠️ Hay más de 100 pedidos activos en WooCommerce (%1 páginas).").arg(resp.totalPaginas);
+        }
         self->actualizarBadgePedidosWeb(pendientes, tip);
 
         if (hayNuevo && pendientes > 0) {
@@ -1435,7 +1561,38 @@ void Tienda::on_pushButtonCopia_clicked() {
   }
 }
 
+void Tienda::cerrarVentanasSesion() {
+  auto cerrarYBorrar = [](auto *&ptr) {
+    if (ptr) {
+      ptr->close();
+      delete ptr;
+      ptr = nullptr;
+    }
+  };
+
+  cerrarYBorrar(T);
+  cerrarYBorrar(U);
+  cerrarYBorrar(A);
+  cerrarYBorrar(F);
+  cerrarYBorrar(Fab);
+  cerrarYBorrar(FPago);
+  cerrarYBorrar(Cli);
+  cerrarYBorrar(GestPed);
+  cerrarYBorrar(m_dialogAsistenteIA);
+  cerrarYBorrar(m_dialogNotasFlotante);
+  cerrarYBorrar(inventarioDialog);
+  cerrarYBorrar(estadisticasDialog);
+  cerrarYBorrar(estadisticasAfluenciaDialog);
+  cerrarYBorrar(estadisticasTiendasDialog);
+  cerrarYBorrar(estadisticasProductosDialog);
+  cerrarYBorrar(estadisticasStockMuertoDialog);
+  cerrarYBorrar(estadisticasClientesDialog);
+  cerrarYBorrar(estadisticasMermasDialog);
+  m_recomendacionesActivas.clear();
+}
+
 void Tienda::on_pushButtonSesion_clicked() {
+  cerrarVentanasSesion();
   conf->setUsuario("");
   conf->setRol(-1);
   permisos(-1); // Bloqueo preventivo de todos los controles
@@ -1602,8 +1759,8 @@ void Tienda::on_pushButtonEstadisticasInventario_clicked() {
 }
 
 void Tienda::on_pushButtonVentaArticulos_clicked() {
-  ListadoVentaArticulos *listVentArticulos = new ListadoVentaArticulos(this);
-  listVentArticulos->exec();
+  ListadoVentaArticulos listVentArticulos(this);
+  listVentArticulos.exec();
 }
 
 void Tienda::on_pushButtonUnificarGlobal_clicked() {
@@ -1666,6 +1823,10 @@ void Tienda::limpiarCopiasAntiguas(const QString &directorio) {
 
 void Tienda::onRecomendacionesListas(QList<RecomendacionCaducidad> recomendaciones)
 {
+    if (!conf || conf->getRol() < 0 || !conf->permisos() ||
+        !conf->permisos()->tiene("caducidades")) {
+        return;
+    }
     m_recomendacionesActivas = recomendaciones;
     btnMonitorCaducidades->setEnabled(true);
     
@@ -1728,6 +1889,10 @@ void Tienda::onBtnMonitorCaducidadesClicked() {
 }
 
 void Tienda::onMonitorCaducidadesError(QString msg) {
+    if (!conf || conf->getRol() < 0 || !conf->permisos() ||
+        !conf->permisos()->tiene("caducidades")) {
+        return;
+    }
     btnMonitorCaducidades->setEnabled(true);
     btnMonitorCaducidades->setText("🔍 Analizar Caducidades Inteligente");
     QMessageBox::warning(this, "Monitor de Caducidades", msg);

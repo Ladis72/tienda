@@ -89,14 +89,30 @@
         </property>
        </widget>
       </item>
-      <!-- Checkbox unificado "Incluir todas las tiendas" junto al nombre -->
+      <!-- Selector de ámbito / tienda (local, todas o tienda concreta de la nube) -->
       <item>
-       <widget class="QCheckBox" name="checkBoxTiendasConectadas">
-        <property name="toolTip">
-         <string>Incluir datos de todas las tiendas conectadas en Ventas y Productos</string>
+       <widget class="QLabel" name="labelOrigen">
+        <property name="styleSheet">
+         <string notr="true">font-weight: bold; color: #2e7d32;</string>
         </property>
         <property name="text">
-         <string>Múltiples tiendas</string>
+         <string>Ámbito / Tienda:</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QComboBox" name="comboBoxOrigen">
+        <property name="minimumSize">
+         <size>
+          <width>220</width>
+          <height>32</height>
+         </size>
+        </property>
+        <property name="toolTip">
+         <string>Seleccionar la tienda local, todas las tiendas o una tienda concreta de la nube en Ventas y Productos</string>
+        </property>
+        <property name="styleSheet">
+         <string notr="true">QComboBox { background-color: white; border: 1px solid #a5d6a7; border-radius: 4px; padding: 4px 8px; font-weight: bold; color: #2e7d32; }</string>
         </property>
        </widget>
       </item>

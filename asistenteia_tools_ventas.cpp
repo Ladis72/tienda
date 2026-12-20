@@ -7,9 +7,9 @@
 QJsonObject AsistenteIA::toolResumenVentas(const QJsonObject &args) {
   QJsonObject res;
 
-  // Validación de permisos
+  // Validación de permisos (alineada con tienePermisoParaTool)
   if (conf && conf->permisos() && !conf->permisos()->tiene("estadisticas") &&
-      !conf->permisos()->tiene("cajas")) {
+      !conf->permisos()->tiene("listado_ventas")) {
     res["error"] = "Permiso denegado: El usuario activo no tiene permiso para "
                    "consultar estadísticas o ventas.";
     return res;
@@ -955,9 +955,9 @@ QJsonObject AsistenteIA::toolUltimosArqueos(const QJsonObject &args) {
 QJsonObject AsistenteIA::toolProductosMasVendidos(const QJsonObject &args) {
   QJsonObject res;
 
-  // Validación de permisos
+  // Validación de permisos (alineada con tienePermisoParaTool)
   if (conf && conf->permisos() && !conf->permisos()->tiene("estadisticas") &&
-      !conf->permisos()->tiene("articulos")) {
+      !conf->permisos()->tiene("listado_ventas")) {
     res["error"] = "Permiso denegado: El usuario activo no tiene permiso para "
                    "consultar estadísticas de ventas.";
     return res;
@@ -1732,9 +1732,8 @@ QJsonObject AsistenteIA::toolProductosMasVendidos(const QJsonObject &args) {
 QJsonObject AsistenteIA::toolComparativaVentas(const QJsonObject &args) {
   QJsonObject res;
 
-  // Validación de permisos
-  if (conf && conf->permisos() && !conf->permisos()->tiene("estadisticas") &&
-      !conf->permisos()->tiene("cajas")) {
+  // Validación de permisos (alineada con tienePermisoParaTool)
+  if (conf && conf->permisos() && !conf->permisos()->tiene("estadisticas")) {
     res["error"] = "Permiso denegado: El usuario activo no tiene permiso para "
                    "consultar estadísticas o ventas.";
     return res;

@@ -107,11 +107,8 @@ void Login::on_pushButton_clicked()
         }
     }
 
-    // Establecer la conexión elegida como la conexión local activa
-    conf->setConexionLocal(connectionName);
-
-    // SEC-02: Consultar usuario, clave y salt (si existe la columna)
-    QSqlDatabase db = QSqlDatabase::database(conf->getConexionLocal());
+    // SEC-02: Consultar usuario, clave y salt usando connectionName sin mutar conf antes de autenticar
+    QSqlDatabase db = QSqlDatabase::database(connectionName);
     QSqlQuery consulta(db);
 
     // Comprobar si la columna salt existe en la tabla usuarios; si no existe, crearla para permitir migración
@@ -166,7 +163,8 @@ void Login::on_pushButton_clicked()
     }
 
     if (autenticado) {
-        // Login correcto: resetear contador y aceptar
+        // Login correcto: confirmar conexión, resetear contador y aceptar
+        conf->setConexionLocal(connectionName);
         m_intentosFallidos = 0;
         conf->setUsuario(usuario);
         conf->setRol(rol);
@@ -177,12 +175,11 @@ void Login::on_pushButton_clicked()
                          "Inicio de sesión correcto");
         accept();
     } else {
-        // SEC-05: Login fallido — incrementar contador y registrar
+        // SEC-05: Login fallido — incrementar contador y registrar sobre la conexión intentada
         m_intentosFallidos++;
 
-        // Registrar intento fallido en el log (SEC-05)
         baseDatos base;
-        base.insertarLog(conf->getConexionLocal(), "Seguridad", usuario,
+        base.insertarLog(connectionName, "Seguridad", usuario,
                          QString("Intento de login fallido (%1/%2)")
                              .arg(m_intentosFallidos)
                              .arg(MAX_INTENTOS));
@@ -223,6 +220,9 @@ static bool solicitarAutorizacionAdmin(QWidget *parent) {
     QDialog dialog(parent);
     Ui::DialogAutorizacionAdmin uiAuth;
     uiAuth.setupUi(&dialog);
+
+    int intentosFallidos = 0;
+    constexpr int kMaxIntentosAdmin = 3;
 
     while (dialog.exec() == QDialog::Accepted) {
         QString user = uiAuth.lineEditUsuario->text().trimmed();
@@ -268,8 +268,25 @@ static bool solicitarAutorizacionAdmin(QWidget *parent) {
             }
 
             if (ok) {
+                baseDatos baseLog;
+                baseLog.insertarLog(QStringLiteral("DB"), QStringLiteral("Seguridad"), user,
+                                    QStringLiteral("Autorización de administrador concedida para tienda remota"));
                 return true;
             }
+        }
+
+        ++intentosFallidos;
+        baseDatos baseLog;
+        baseLog.insertarLog(QStringLiteral("DB"), QStringLiteral("Seguridad"), user,
+                            QString("Intento fallido de autorización admin (%1/%2)")
+                                .arg(intentosFallidos)
+                                .arg(kMaxIntentosAdmin));
+        uiAuth.lineEditPassword->clear();
+
+        if (intentosFallidos >= kMaxIntentosAdmin) {
+            QMessageBox::critical(&dialog, QDialog::tr("Acceso bloqueado"),
+                                  QDialog::tr("Demasiados intentos fallidos de autorización de administrador."));
+            return false;
         }
 
         QMessageBox::warning(&dialog, QDialog::tr("Autorización fallida"),

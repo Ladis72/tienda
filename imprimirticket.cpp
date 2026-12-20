@@ -8,7 +8,7 @@ ImprimirTicket::ImprimirTicket(QString nTicket, QString formato, bool noTicketRe
     , esSerieB(esSerieB)
     , printer(new PrinterManager(this))
 {
-    consulta = base.datosTicket(conf->getConexionLocal(), nTicket);
+    consulta = base.datosTicket(conf->getConexionLocal(), nTicket, esSerieB);
     if (!consulta.first()) {
         qDebug() << "Ticket no encontrado: " << nTicket;
         return;
@@ -45,12 +45,12 @@ ImprimirTicket::ImprimirTicket(QString nTicket, QString formato, bool noTicketRe
         imprimirPie();
 
         // 7. Imprimir mensaje final
-        printer->imprimirLineaCentrada(confTicket.at(1));
+        printer->imprimirLineaCentrada(confTicket.value(1));
 
         // 8. Imprimir promoción si corresponde
-        if (confTicket.at(7) == "1" && !noTicketRegalo) {
+        if (confTicket.value(7) == "1" && !noTicketRegalo) {
             cortarPapel();
-            ImprimirTicketRegalo(confTicket.at(6));
+            ImprimirTicketRegalo(confTicket.value(6));
             printer->alimentarLineas(1);
         }
 
@@ -82,7 +82,7 @@ bool ImprimirTicket::ImprimirTicketRegalo(QString ruta)
 
 bool ImprimirTicket::cortarPapel()
 {
-    QString codCorte = confTicket.at(5);
+    QString codCorte = confTicket.value(5);
     if (!codCorte.isEmpty()) {
         // Si hay configuración de corte específica
         QStringList cadaCodCorte = codCorte.split(",");
@@ -138,7 +138,7 @@ bool ImprimirTicket::imprimirCabecera()
 
 bool ImprimirTicket::imprimirLineasProductos()
 {
-    consulta = base.consultarLineasTicket(conf->getConexionLocal(), ticket);
+    consulta = base.consultarLineasTicket(conf->getConexionLocal(), ticket, esSerieB);
 
     while (consulta.next()) {
         uds = consulta.value(4).toString();
@@ -176,11 +176,11 @@ bool ImprimirTicket::imprimirPie()
     printer->imprimirLinea("Forma de pago: " + fPago);
 
     // Entrega y cambio
-    if (!entrega.isEmpty() && entrega != "0.00") {
+    if (!entrega.isEmpty() && qAbs(entrega.toDouble()) > 0.001) {
         printer->imprimirLinea("Entregado: " + entrega);
     }
 
-    if (!cambio.isEmpty() && cambio != "0.00") {
+    if (!cambio.isEmpty() && qAbs(cambio.toDouble()) > 0.001) {
         printer->imprimirLinea("Cambio: " + cambio);
     }
 
@@ -234,7 +234,7 @@ bool ImprimirTicket::imprimirPie()
 bool ImprimirTicket::imprimirLogo()
 {
 
-    QString logoTicket = base.recuperarConfigTicket(conf->getConexionLocal()).at(2);
+    QString logoTicket = confTicket.value(2);
     if (!logoTicket.isEmpty() && QFile::exists(logoTicket)) {
         if (printer->imprimirImagen(logoTicket, true)) {
             return true;
@@ -455,7 +455,7 @@ bool ImprimirTicket::imprimirComprobanteEncargo(int idEncargo,
     printer.alimentarLineas(3);
 
     if (confTicket.size() > 5 && !confTicket.at(5).isEmpty()) {
-        QString codCorte = confTicket.at(5);
+        QString codCorte = confTicket.value(5);
         QStringList cadaCodCorte = codCorte.split(",");
         QByteArray comandoCorte;
         for (int i = 0; i < cadaCodCorte.size(); ++i) {

@@ -151,7 +151,9 @@ SOURCES += main.cpp\
     enlacetabla.cpp \
     woocommerceclient.cpp \
     dialogwoocommerce.cpp \
-    dialogconfigwoocommerce.cpp
+    dialogconfigwoocommerce.cpp \
+    dialogpromociones.cpp \
+    motorpromociones.cpp
 
 HEADERS  += tienda.h \
     ClickableLabel.h \
@@ -274,7 +276,9 @@ HEADERS  += tienda.h \
     enlacetabla.h \
     woocommerceclient.h \
     dialogwoocommerce.h \
-    dialogconfigwoocommerce.h
+    dialogconfigwoocommerce.h \
+    dialogpromociones.h \
+    motorpromociones.h
 
 FORMS    += tienda.ui \
     generarvales.ui \
@@ -372,7 +376,8 @@ FORMS    += tienda.ui \
     dialognotasflotante.ui \
     dialogrevisionfichaia.ui \
     dialogwoocommerce.ui \
-    dialogconfigwoocommerce.ui
+    dialogconfigwoocommerce.ui \
+    dialogpromociones.ui
 
 #include($$PWD/QtRptProject/QtRPT/QtRPT.pri)
 

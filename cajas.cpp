@@ -170,7 +170,13 @@ void Cajas::actualizarEfectivo()
 bool Cajas::recuperarDatosUltimoArqueo()
 {
     QSqlQuery resultado = base->recuperarDatosUltimoArqueo(conf->getConexionLocal());
-    resultado.first();
+    if (!resultado.first()) {
+        fechaUltimoArqueo.clear();
+        horaUltimoArqueo.clear();
+        saldoAnterior = 0.0;
+        ui->labelFUArqueo->setText(tr("Sin arqueos previos"));
+        return false;
+    }
 
     // En Qt 6.11 + MariaDB 12.x, el campo DATE llega como QDate.
     // toString() sin formato usa el locale del sistema (p.ej. "27/06/2026" en español)
@@ -275,8 +281,8 @@ void Cajas::keyPressEvent(QKeyEvent *e)
 
 void Cajas::on_pushButtonRetirarDinero_clicked()
 {
-    entSal = new EntradaSalida;
-    entSal->exec();
+    EntradaSalida dlg(this);
+    dlg.exec();
     ES();
     actualizarEfectivo();
 }
@@ -285,7 +291,7 @@ void Cajas::on_pushButtonAceptar_clicked()
 {
     actualizarEfectivo();
     QStringList datos;
-    QMessageBox *MsgBox = new QMessageBox;
+    QMessageBox msgBox(this);
     datos.append(QDate::currentDate().toString("yyyy-MM-dd"));
     datos.append(QTime::currentTime().toString("hh:mm:ss"));
     datos.append(QString::number(ventasEfectivo));
@@ -314,17 +320,17 @@ void Cajas::on_pushButtonAceptar_clicked()
     desglose.insert(0.02, ui->spinBox2c->value());
     desglose.insert(0.01, ui->spinBox1c->value());
 
-    MsgBox->setText("Confirmación");
-    MsgBox->setInformativeText("¿Quiere guardar el arqueo?.\nEsta operación no se puede deshacer");
-    MsgBox->setStandardButtons(QMessageBox::Save | QMessageBox::Cancel);
-    MsgBox->setDefaultButton(QMessageBox::Cancel);
-    int resp = MsgBox->exec();
+    msgBox.setText("Confirmación");
+    msgBox.setInformativeText("¿Quiere guardar el arqueo?.\nEsta operación no se puede deshacer");
+    msgBox.setStandardButtons(QMessageBox::Save | QMessageBox::Cancel);
+    msgBox.setDefaultButton(QMessageBox::Cancel);
+    int resp = msgBox.exec();
     switch (resp) {
     case QMessageBox::Save:
         if (!base->grabarArqueo(datos, conf->getConexionLocal(), desglose)) {
-            MsgBox->setText("ERROR");
-            MsgBox->setInformativeText("No se ha podido grabar la información.");
-            MsgBox->exec();
+            msgBox.setText("ERROR");
+            msgBox.setInformativeText("No se ha podido grabar la información.");
+            msgBox.exec();
         } else {
             // Iniciar envío remoto asíncrono a Google Sheets si está activado
             enviarArqueoGoogleSheets(datos, desglose);
@@ -380,5 +386,5 @@ void Cajas::on_lineEditVentasTarjeta_textChanged(const QString &arg1)
  */
 void Cajas::enviarArqueoGoogleSheets(const QStringList &datos, const QMap<double, int> &desglose)
 {
-    base->enviarArqueoGoogleSheets(datos, desglose, this);
+    base->enviarArqueoGoogleSheets(datos, desglose, qApp);
 }

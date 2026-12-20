@@ -29,15 +29,16 @@ ventasUsuarioWidget::ventasUsuarioWidget(QWidget *parent)
     ui->dateHasta->setDate(QDate::currentDate());
     ui->dateDesde->setDisplayFormat("yyyy-MM-dd");
     ui->dateHasta->setDisplayFormat("yyyy-MM-dd");
-    // Activar por defecto la vista global para mostrar las ventas del trabajador en todas las tiendas
-    ui->chkGlobal->setChecked(true);
+    // Inicializar desplegable de ámbito / tiendas (por defecto global en todas las tiendas)
+    inicializarOrigenes();
     connect(ui->radioDia, &QRadioButton::toggled, this, &ventasUsuarioWidget::actualizarResumen);
     connect(ui->radioMes, &QRadioButton::toggled, this, &ventasUsuarioWidget::actualizarResumen);
     connect(ui->radioAnio, &QRadioButton::toggled, this, &ventasUsuarioWidget::actualizarResumen);
 
     connect(ui->dateDesde, &QDateEdit::dateChanged, this, &ventasUsuarioWidget::actualizarResumen);
     connect(ui->dateHasta, &QDateEdit::dateChanged, this, &ventasUsuarioWidget::actualizarResumen);
-    connect(ui->chkGlobal, &QCheckBox::toggled, this, &ventasUsuarioWidget::actualizarResumen);
+    connect(ui->comboBoxOrigen, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &ventasUsuarioWidget::actualizarResumen);
     connect(ui->tabWidge, &QTabWidget::currentChanged, this, &ventasUsuarioWidget::actualizarResumen);
     usuario = "1";
     m_primeraCarga = true;
@@ -106,9 +107,97 @@ void ventasUsuarioWidget::actualizarResumen()
     actualizarEstadisticas(desde, hasta, usuario);
 }
 
-// Helper interno para obtener los IDs de tiendas comerciales registrados en la tabla 'tiendas'
-static QString construirCondicionTiendaNube(int idTiendaLocal, const QString &prefijoCol = "id_tienda")
+/**
+ * @brief Configura el desplegable de ámbito / tienda (Local, Nube o remoto directo).
+ *        Por defecto selecciona "Todas las tiendas" para mantener el comportamiento global previo.
+ */
+void ventasUsuarioWidget::inicializarOrigenes()
 {
+    ui->comboBoxOrigen->blockSignals(true);
+    ui->comboBoxOrigen->clear();
+
+    ui->comboBoxOrigen->addItem(tr("💾 Tienda Local"), QVariant(-1));
+    ui->comboBoxOrigen->setItemData(0, QStringLiteral("local"), Qt::UserRole + 1);
+
+    int idxDefecto = 0;
+
+    QSqlDatabase dbNube = base.obtenerConexionNube();
+    bool nubeLista = dbNube.isValid() && dbNube.isOpen();
+
+    if (nubeLista) {
+        int idxTodas = ui->comboBoxOrigen->count();
+        ui->comboBoxOrigen->addItem(tr("☁️ Nube: Todas las tiendas"), QVariant(0));
+        ui->comboBoxOrigen->setItemData(idxTodas, QStringLiteral("nube"), Qt::UserRole + 1);
+        idxDefecto = idxTodas;
+
+        QSqlQuery qT(dbNube);
+        if (qT.exec("SELECT id, nombre FROM tiendas ORDER BY id")) {
+            while (qT.next()) {
+                int idT = qT.value(0).toInt();
+                QString nomT = qT.value(1).toString().trimmed();
+                if (!nomT.isEmpty()) {
+                    int idx = ui->comboBoxOrigen->count();
+                    ui->comboBoxOrigen->addItem(tr("☁️ Nube: %1").arg(nomT), QVariant(idT));
+                    ui->comboBoxOrigen->setItemData(idx, QStringLiteral("nube"), Qt::UserRole + 1);
+                }
+            }
+        }
+    } else {
+        // Fallback: conexiones remotas directas activas si la nube no está disponible
+        QString localConn = conf ? conf->getConexionLocal() : QString("DB");
+        QString nombreTiendaLocal;
+        QSqlQuery qT(QSqlDatabase::database(localConn));
+        if (qT.exec("SELECT nombre FROM tiendas WHERE local = 1") && qT.next()) {
+            nombreTiendaLocal = qT.value(0).toString();
+        }
+        QStringList activas = conf ? conf->getNombreConexionesActivas() : QStringList();
+        QStringList remotas;
+        for (const QString &c : activas) {
+            if (c != nombreTiendaLocal && c != "DB" && c != localConn && !remotas.contains(c)) {
+                remotas << c;
+            }
+        }
+        if (!remotas.isEmpty()) {
+            int idxTodas = ui->comboBoxOrigen->count();
+            ui->comboBoxOrigen->addItem(tr("🔗 Todas las tiendas (Directo)"), QVariant(0));
+            ui->comboBoxOrigen->setItemData(idxTodas, QStringLiteral("remoto_todas"), Qt::UserRole + 1);
+            idxDefecto = idxTodas;
+            for (const QString &c : remotas) {
+                int idx = ui->comboBoxOrigen->count();
+                ui->comboBoxOrigen->addItem(tr("🔗 %1 [Directo]").arg(c), QVariant(0));
+                ui->comboBoxOrigen->setItemData(idx, QStringLiteral("remoto:") + c, Qt::UserRole + 1);
+            }
+        }
+    }
+
+    ui->comboBoxOrigen->setCurrentIndex(idxDefecto);
+    ui->comboBoxOrigen->blockSignals(false);
+}
+
+int ventasUsuarioWidget::idTiendaSeleccionada() const
+{
+    return ui->comboBoxOrigen->currentData(Qt::UserRole).toInt();
+}
+
+QString ventasUsuarioWidget::tipoOrigenSeleccionado() const
+{
+    return ui->comboBoxOrigen->currentData(Qt::UserRole + 1).toString();
+}
+
+bool ventasUsuarioWidget::usarConsultaNube() const
+{
+    return tipoOrigenSeleccionado() == QStringLiteral("nube");
+}
+
+// Helper interno para obtener los IDs de tiendas comerciales registrados en la tabla 'tiendas'
+// o filtrar directamente por una tienda concreta si idTiendaSel > 0.
+static QString construirCondicionTiendaNube(int idTiendaLocal, int idTiendaSel,
+                                            const QString &prefijoCol = "id_tienda")
+{
+    if (idTiendaSel > 0) {
+        return QString("%1 = %2").arg(prefijoCol).arg(idTiendaSel);
+    }
+
     QList<int> ids;
     QStringList idsStr;
     QString conn = (conf && !conf->getConexionLocal().isEmpty()) ? conf->getConexionLocal() : "DB";
@@ -197,12 +286,12 @@ void ventasUsuarioWidget::actualizarFechas(const QString &agrupacion,
         }
     }
 
-    // Si se activó modo global y la Nube está disponible, agregar desde tickets_nube y ticketss_nube
-    if (ui->chkGlobal->isChecked() && conexiones.size() <= 1) {
+    // Si se seleccionó ámbito Nube y la conexión está disponible, agregar desde tickets_nube y ticketss_nube
+    if (usarConsultaNube() && conexiones.size() <= 1) {
         QSqlDatabase dbNube = base.obtenerConexionNube();
         if (dbNube.isValid() && dbNube.isOpen()) {
             int idTiendaLocal = conf ? conf->getIdTienda() : 1;
-            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, "id_tienda");
+            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, idTiendaSeleccionada(), "id_tienda");
             QSqlQuery qNube(dbNube);
             QString sqlNube = QString(R"(
                 SELECT
@@ -320,11 +409,11 @@ void ventasUsuarioWidget::actualizarHoras(const QDate &desde, const QDate &hasta
     }
 
     // Si se activó modo global y la Nube está disponible, agregar ventas por hora desde tickets_nube y ticketss_nube
-    if (ui->chkGlobal->isChecked() && conexiones.size() <= 1) {
+    if (usarConsultaNube() && conexiones.size() <= 1) {
         QSqlDatabase dbNube = base.obtenerConexionNube();
         if (dbNube.isValid() && dbNube.isOpen()) {
             int idTiendaLocal = conf ? conf->getIdTienda() : 1;
-            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, "id_tienda");
+            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, idTiendaSeleccionada(), "id_tienda");
             QSqlQuery qNube(dbNube);
             qNube.prepare(QString("SELECT HOUR(hora) as h, SUM(total) as t1, 0 as t2 FROM tickets_nube "
                                   "WHERE usuario = :usuario AND fecha BETWEEN :desde AND :hasta AND %1 GROUP BY h "
@@ -421,12 +510,12 @@ void ventasUsuarioWidget::actualizarSemana(const QDate &desde, const QDate &hast
         }
     }
 
-    // Si se activó modo global y la Nube está disponible, agregar desde tickets_nube y ticketss_nube
-    if (ui->chkGlobal->isChecked() && conexiones.size() <= 1) {
+    // Si se seleccionó ámbito Nube y la conexión está disponible, agregar desde tickets_nube y ticketss_nube
+    if (usarConsultaNube() && conexiones.size() <= 1) {
         QSqlDatabase dbNube = base.obtenerConexionNube();
         if (dbNube.isValid() && dbNube.isOpen()) {
             int idTiendaLocal = conf ? conf->getIdTienda() : 1;
-            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, "id_tienda");
+            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, idTiendaSeleccionada(), "id_tienda");
             QSqlQuery qNube(dbNube);
             qNube.prepare(QString("SELECT DAYOFWEEK(fecha) as d, SUM(total) as t1, 0 as t2 FROM tickets_nube "
                                   "WHERE usuario = :usuario AND fecha BETWEEN :desde AND :hasta AND %1 GROUP BY d "
@@ -548,11 +637,11 @@ void ventasUsuarioWidget::actualizarTickets(const QDate &desde, const QDate &has
     }
 
     // Si se activó modo global y la Nube está disponible, agregar tickets desde tickets_nube (y ticketss_nube si B está activo)
-    if (ui->chkGlobal->isChecked() && conexiones.size() <= 1) {
+    if (usarConsultaNube() && conexiones.size() <= 1) {
         QSqlDatabase dbNube = base.obtenerConexionNube();
         if (dbNube.isValid() && dbNube.isOpen()) {
             int idTiendaLocal = conf ? conf->getIdTienda() : 1;
-            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, "t.id_tienda");
+            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, idTiendaSeleccionada(), "t.id_tienda");
 
             QString sqlNube = QString(
                 "SELECT COALESCE(ti.nombre, CONCAT('Tienda ', t.id_tienda)) AS tienda, "
@@ -677,11 +766,11 @@ void ventasUsuarioWidget::actualizarProductos(const QDate &desde, const QDate &h
     }
 
     // Si se activó modo global y la Nube está disponible, agregar ventas de productos desde lineasticket_nube
-    if (ui->chkGlobal->isChecked() && conexiones.size() <= 1) {
+    if (usarConsultaNube() && conexiones.size() <= 1) {
         QSqlDatabase dbNube = base.obtenerConexionNube();
         if (dbNube.isValid() && dbNube.isOpen()) {
             int idTiendaLocal = conf ? conf->getIdTienda() : 1;
-            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, "t.id_tienda");
+            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, idTiendaSeleccionada(), "t.id_tienda");
 
             QString sqlNube = QString(R"(
                 SELECT COALESCE(NULLIF(TRIM(l.cod), ''), TRIM(l.descripcion)) AS clave_prod,
@@ -767,13 +856,18 @@ void ventasUsuarioWidget::actualizarProductos(const QDate &desde, const QDate &h
 QStringList ventasUsuarioWidget::getListaConexiones()
 {
     QStringList conexiones;
+    const QString tipoOrigen = tipoOrigenSeleccionado();
+    const int idTiendaSel = idTiendaSeleccionada();
     int idTiendaLocal = conf ? conf->getIdTienda() : 1;
 
-    // Si estamos en modo global con Nube activa y la BD local no es una de las 3 tiendas reales (p.ej. id=4 de pruebas),
-    // consultar únicamente la Nube para no mezclar tickets de prueba locales.
-    if (ui->chkGlobal->isChecked()) {
+    if (tipoOrigen == QStringLiteral("nube")) {
         QSqlDatabase dbNube = base.obtenerConexionNube();
         if (dbNube.isValid() && dbNube.isOpen()) {
+            // Si se eligió una tienda concreta en la nube, no mezclar la BD local
+            if (idTiendaSel > 0) {
+                return conexiones;
+            }
+            // En modo global, incluir la BD local solo si corresponde a una tienda comercial real
             QSqlQuery qT(QSqlDatabase::database(conf->getConexionLocal()));
             qT.prepare("SELECT COUNT(*) FROM tiendas WHERE id = ? AND LOWER(COALESCE(nombre, '')) NOT LIKE '%ladiscasa%' AND LOWER(COALESCE(nombre, '')) NOT LIKE '%sucursal%' AND LOWER(COALESCE(nombre, '')) NOT LIKE '%prueba%'");
             qT.addBindValue(idTiendaLocal);
@@ -785,24 +879,29 @@ QStringList ventasUsuarioWidget::getListaConexiones()
         }
     }
 
-    conexiones << conf->getConexionLocal(); // "DB"
-
-    // Si se activó ver todas las tiendas pero la Nube NO está disponible, usar conexiones remotas directas como fallback
-    if (ui->chkGlobal->isChecked()) {
+    if (tipoOrigen == QStringLiteral("remoto_todas")) {
+        conexiones << conf->getConexionLocal();
         QString nombreTiendaLocal;
         QSqlQuery qT(QSqlDatabase::database(conf->getConexionLocal()));
         if (qT.exec("SELECT nombre FROM tiendas WHERE local = 1") && qT.next()) {
             nombreTiendaLocal = qT.value(0).toString();
         }
-
         QStringList activas = conf->getNombreConexionesActivas();
         for (const QString &c : activas) {
             if (c != nombreTiendaLocal && c != "DB") {
                 conexiones << c;
             }
         }
+        conexiones.removeDuplicates();
+        return conexiones;
     }
-    conexiones.removeDuplicates();
+
+    if (tipoOrigen.startsWith(QStringLiteral("remoto:"))) {
+        conexiones << tipoOrigen.mid(7);
+        return conexiones;
+    }
+
+    conexiones << conf->getConexionLocal(); // "DB"
     return conexiones;
 }
 
@@ -841,11 +940,11 @@ void ventasUsuarioWidget::actualizarEstadisticas(const QDate &desde, const QDate
     }
 
     // Si se activó modo global y la Nube está disponible, agregar estadísticas desde tickets_nube (y ticketss_nube si B está visible)
-    if (ui->chkGlobal->isChecked() && conexiones.size() <= 1) {
+    if (usarConsultaNube() && conexiones.size() <= 1) {
         QSqlDatabase dbNube = base.obtenerConexionNube();
         if (dbNube.isValid() && dbNube.isOpen()) {
             int idTiendaLocal = conf ? conf->getIdTienda() : 1;
-            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, "id_tienda");
+            QString condTiendaNube = construirCondicionTiendaNube(idTiendaLocal, idTiendaSeleccionada(), "id_tienda");
             QString sqlNube = QString("SELECT COUNT(*), COALESCE(SUM(total), 0) FROM tickets_nube "
                                       "WHERE usuario = :usuario AND fecha BETWEEN :desde AND :hasta AND %1")
                                   .arg(condTiendaNube);

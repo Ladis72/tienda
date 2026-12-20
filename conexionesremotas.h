@@ -17,9 +17,7 @@ public:
     QStringList listaOrdenadoresRemotos;
     QStringList listaConexionesRemotas;
     QStringList listaConexionesActivas;
-    baseDatos *base;
-    QSqlQuery tiendas;
-    QSqlQuery conexiones;
+    baseDatos *base = nullptr;
 
     QString conexionMaster();
 signals:

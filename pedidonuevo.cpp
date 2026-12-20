@@ -25,9 +25,9 @@ void PedidoNuevo::on_lineEditIdProveedor_editingFinished()
 
 void PedidoNuevo::on_lineEditProveedor_returnPressed()
 {
-    BuscarProveedor *proveedor = new BuscarProveedor(this, ui->lineEditProveedor->text());
-    proveedor->exec();
-    ui->lineEditIdProveedor->setText(proveedor->resultado);
+    BuscarProveedor proveedor(this, ui->lineEditProveedor->text());
+    proveedor.exec();
+    ui->lineEditIdProveedor->setText(proveedor.resultado);
     emit on_lineEditIdProveedor_editingFinished();
 }
 
@@ -35,11 +35,11 @@ void PedidoNuevo::on_pushButtonAceptar_clicked()
 {
     if (ui->lineEditDocumento->text().isEmpty())
         return;
-    if (base->nombreProveedor(ui->lineEditIdProveedor->text(), conf->getConexionLocal()).isNull())
+    if (base->nombreProveedor(ui->lineEditIdProveedor->text(), conf->getConexionLocal()).trimmed().isEmpty())
         return;
     if (base->crearPedido(ui->lineEditIdProveedor->text(),
                           ui->lineEditDocumento->text(),
-                          ui->dateEditDocumento->text(),
+                          ui->dateEditDocumento->date().toString("yyyy-MM-dd"),
                           conf->getConexionLocal())) {
         qDebug() << "Pedido creado correctamente";
     } else {

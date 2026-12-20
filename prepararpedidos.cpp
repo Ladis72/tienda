@@ -692,12 +692,16 @@ void PrepararPedidos::rellenarTablaPrincipal()
         if (modoAgrupacion != 0) {
             QTableWidgetItem *itPeriodo = new QTableWidgetItem(item.periodo);
             itPeriodo->setTextAlignment(Qt::AlignCenter);
+            itPeriodo->setData(Qt::UserRole, i);
             ui->tableWidgetPrincipal->setItem(i, col++, itPeriodo);
         }
 
         // 1. Código
         QTableWidgetItem *itCod = new QTableWidgetItem(item.cod);
         itCod->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        if (modoAgrupacion == 0) {
+            itCod->setData(Qt::UserRole, i);
+        }
         ui->tableWidgetPrincipal->setItem(i, col++, itCod);
 
         // 2. Descripción
@@ -812,10 +816,15 @@ void PrepararPedidos::actualizarTotales()
     double totSugerido = 0.0;
     int visibles = 0;
 
-    for (int i = 0; i < m_listaArticulos.size(); ++i) {
-        if (ui->tableWidgetPrincipal->isRowHidden(i)) continue;
+    const int totalFilas = ui->tableWidgetPrincipal->rowCount();
+    for (int r = 0; r < totalFilas; ++r) {
+        if (ui->tableWidgetPrincipal->isRowHidden(r)) continue;
+        QTableWidgetItem *it0 = ui->tableWidgetPrincipal->item(r, 0);
+        if (!it0) continue;
+        const int idx = it0->data(Qt::UserRole).toInt();
+        if (idx < 0 || idx >= m_listaArticulos.size()) continue;
         visibles++;
-        const ItemAnalisis &item = m_listaArticulos.at(i);
+        const ItemAnalisis &item = m_listaArticulos.at(idx);
         totUdsC += item.udsCompradas;
         totCompEur += item.comprasTotal;
         totUdsV += item.udsVendidas;
@@ -950,6 +959,7 @@ void PrepararPedidos::mostrarDetalleArticulo(const QString &cod, const QString &
         }
     } else {
         // Fallback: Si no hay nube, consultar stock en conexiones directas locales/remotas
+        const int idTiendaLocal = conf ? conf->getIdTienda() : 1;
         for (int idT : tiendasIds) {
             QString nombreT = obtenerNombreTienda(idT);
             if (QSqlDatabase::contains(nombreT) && QSqlDatabase::database(nombreT).isOpen()) {
@@ -957,7 +967,7 @@ void PrepararPedidos::mostrarDetalleArticulo(const QString &cod, const QString &
                 qStk.prepare("SELECT COALESCE(SUM(cantidad), 0) FROM lotes WHERE ean = ?");
                 qStk.bindValue(0, cod);
                 if (qStk.exec() && qStk.next()) stkPorTienda[idT] = qStk.value(0).toDouble();
-            } else if (db.isOpen()) {
+            } else if (idT == idTiendaLocal && db.isOpen()) {
                 QSqlQuery qStk(db);
                 qStk.prepare("SELECT COALESCE(SUM(cantidad), 0) FROM lotes WHERE ean = ?");
                 qStk.bindValue(0, cod);
@@ -991,29 +1001,31 @@ void PrepararPedidos::mostrarDetalleArticulo(const QString &cod, const QString &
     ui->tableWidgetHistCompras->setHorizontalHeaderLabels(
         QStringList() << "Fecha" << "Tienda" << "Albarán/Doc" << "Uds" << "Costo (€)" << "Total (€)");
 
-    QString sqlHistC = "";
+    QString sqlHistC;
     if (m_nubeDisponible) {
-        sqlHistC = QString(
+        sqlHistC = QStringLiteral(
             "SELECT p.fechaPedido, lp.id_tienda, lp.nDocumento, (lp.cantidad + lp.bonificacion) as uds, "
             "lp.costo, CASE WHEN lp.totalbase > 0 THEN lp.totalbase ELSE (lp.costo * lp.cantidad) END as total "
             "FROM lineaspedido_nube lp "
             "JOIN pedidos_nube p ON lp.id_tienda = p.id_tienda AND lp.nDocumento = p.npedido "
-            "WHERE lp.cod = '%1' "
-            "ORDER BY p.fechaPedido DESC LIMIT 50"
-        ).arg(cod);
+            "AND (lp.idProveedor = p.idProveedor OR lp.idProveedor IS NULL OR lp.idProveedor = 0) "
+            "WHERE lp.cod = ? "
+            "ORDER BY p.fechaPedido DESC LIMIT 50");
     } else {
-        sqlHistC = QString(
+        sqlHistC = QStringLiteral(
             "SELECT p.fechaPedido, 1 as id_tienda, lp.nDocumento, (lp.cantidad + lp.bonificacion) as uds, "
             "lp.costo, CASE WHEN lp.totalbase > 0 THEN lp.totalbase ELSE (lp.costo * lp.cantidad) END as total "
             "FROM lineaspedido lp "
             "JOIN pedidos p ON lp.nDocumento = p.npedido "
-            "WHERE lp.cod = '%1' "
-            "ORDER BY p.fechaPedido DESC LIMIT 50"
-        ).arg(cod);
+            "AND (lp.idProveedor = p.idProveedor OR lp.idProveedor IS NULL OR lp.idProveedor = 0) "
+            "WHERE lp.cod = ? "
+            "ORDER BY p.fechaPedido DESC LIMIT 50");
     }
 
     QSqlQuery qHc(db);
-    if (qHc.exec(sqlHistC)) {
+    qHc.prepare(sqlHistC);
+    qHc.bindValue(0, cod);
+    if (qHc.exec()) {
         int r = 0;
         while (qHc.next()) {
             ui->tableWidgetHistCompras->insertRow(r);
@@ -1035,25 +1047,25 @@ void PrepararPedidos::mostrarDetalleArticulo(const QString &cod, const QString &
     ui->tableWidgetHistVentas->setHorizontalHeaderLabels(
         QStringList() << "Fecha" << "Hora" << "Tienda" << "Ticket" << "Uds" << "PVP (€)" << "Total (€)");
 
-    QString sqlHistV = "";
+    QString sqlHistV;
     if (m_nubeDisponible) {
-        sqlHistV = QString(
+        sqlHistV = QStringLiteral(
             "SELECT fecha, hora, id_tienda, nticket, cantidad, precio, totallinea "
             "FROM lineasticket_nube "
-            "WHERE cod = '%1' "
-            "ORDER BY fecha DESC, hora DESC LIMIT 50"
-        ).arg(cod);
+            "WHERE cod = ? "
+            "ORDER BY fecha DESC, hora DESC LIMIT 50");
     } else {
-        sqlHistV = QString(
+        sqlHistV = QStringLiteral(
             "SELECT fecha, hora, 1 as id_tienda, nticket, cantidad, precio, totallinea "
             "FROM lineasticket "
-            "WHERE cod = '%1' "
-            "ORDER BY fecha DESC, hora DESC LIMIT 50"
-        ).arg(cod);
+            "WHERE cod = ? "
+            "ORDER BY fecha DESC, hora DESC LIMIT 50");
     }
 
     QSqlQuery qHv(db);
-    if (qHv.exec(sqlHistV)) {
+    qHv.prepare(sqlHistV);
+    qHv.bindValue(0, cod);
+    if (qHv.exec()) {
         int r = 0;
         while (qHv.next()) {
             ui->tableWidgetHistVentas->insertRow(r);

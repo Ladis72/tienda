@@ -45,8 +45,8 @@ private slots:
 
   void on_lineEditCod_editingFinished();
 
-  // Slot unificado: gestiona Ventas y Productos a la vez
-  void on_checkBoxTiendasConectadas_clicked();
+  // Slot unificado: gestiona Ventas y Productos según el ámbito/tienda elegido
+  void on_comboBoxOrigen_currentIndexChanged(int index);
 
   void on_tableView2_doubleClicked(const QModelIndex &index);
 
@@ -104,6 +104,13 @@ private:
   QStringList mapeoCategRango;
 
   void inicializarComponentes();
+  void inicializarOrigenes();
+  int idTiendaSeleccionada() const;
+  QString tipoOrigenSeleccionado() const;
+  void resolverAmbitoConsulta(bool &usarNubeParaRemotas, QSqlDatabase &dbNube,
+                              QStringList &conexionesConsultar,
+                              QString &condTiendaNube,
+                              const QString &aliasIdTienda = QString());
   void configurarMapeoColumnas();
   void recargarTabla();
   void borrarFormulario();

@@ -135,6 +135,19 @@
             </property>
            </widget>
           </item>
+          <item>
+           <widget class="QPushButton" name="pushButtonPromociones">
+            <property name="toolTip">
+             <string>Gestionar promociones, descuentos, regalos y disponibilidad por tienda (Administrador)</string>
+            </property>
+            <property name="styleSheet">
+             <string notr="true">background-color: #fff3e0; color: #e65100; border: 1px solid #ffcc80; font-weight: bold;</string>
+            </property>
+            <property name="text">
+             <string>Promociones</string>
+            </property>
+           </widget>
+          </item>
          </layout>
         </item>
         <item>

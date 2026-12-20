@@ -127,6 +127,15 @@ private slots:
 
     void on_pushButtonPublicarWooCommerce_clicked();
 
+    void on_pushButtonNuevaPromoArt_clicked();
+    void on_pushButtonGestionarPromoArt_clicked();
+    void on_pushButtonQuitarPromoArt_clicked();
+    void on_tableWidgetPromocionesArt_cellDoubleClicked(int row, int column);
+    void on_checkBoxEsPack_toggled(bool checked);
+    void on_pushButtonAnadirCompPack_clicked();
+    void on_pushButtonEditarCantPack_clicked();
+    void on_pushButtonQuitarCompPack_clicked();
+
 private:
     Ui::Articulos *ui;
 
@@ -147,6 +156,8 @@ private:
     int m_wcMediaIdActual = 0;
     QString m_wcMediaHashActual;
     WooCommerceClient *m_wcClient = nullptr;
+    double m_ultimoCosteCompraOnline = -1.0; ///< Último coste unitario con descuentos e IVA (-1 si no hay compras)
+    QString m_tooltipUltimoCosteOnline;      ///< Desglose detallado del cálculo para mostrar al pasar el ratón
     //Familias *F;
     void cargarDatosGrafico(DatosGrafico nuevosDatos);
 
@@ -155,6 +166,8 @@ private:
     DatosOnlineArticulo recogerDatosOnlineFormulario() const;
     void cargarDatosOnlineEnFormulario(const DatosOnlineArticulo &online);
     void actualizarPrecioFinalOnline();
+    void actualizarUltimoCosteCompraOnline();
+    void refrescarEtiquetaUltimoCosteOnline(double precioFinalOnline);
     bool validarFechasOfertaOnline();
     void sincronizarArticuloConWooCommerce(const QString &cod,
                                            const DatosOnlineArticulo &online,
@@ -165,6 +178,9 @@ private:
     void keyPressEvent(QKeyEvent *e);
     void cargarCompras();
     void cargarCodAux();
+    void cargarPromocionesArticulo();
+    void cargarComponentesPack();
+    void actualizarResumenPack();
     void llenarComboFormatos();
     void llenarStockRemoto(QString ean);
     DatosGrafico extraerVentasPorFechas(QSqlQueryModel *modelo);
