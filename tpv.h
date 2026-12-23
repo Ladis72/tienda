@@ -69,6 +69,7 @@ private slots:
     void on_lineEdit_cod_cliente_editingFinished();
 
     void on_lineEdit_nobre_cliente_returnPressed();
+    void on_btn_buscar_cliente_avanzado_clicked();
 
     void on_lineEdit_precio_returnPressed();
 
@@ -131,6 +132,7 @@ protected:
     QString formatearCadena(QString cadena, int tamano);
     void datosProducto(QString IdProducto);
     void aplicarPromocionesTicketActual();
+    void abrirBusquedaAvanzadaClientes(const QString &filtroInicial = QString());
     QString generarDatosFactura(const QStringList datos, const QString ultimoHash);
 
     QString generarHashFactura(const QString &datosFactura);

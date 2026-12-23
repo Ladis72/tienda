@@ -3,6 +3,7 @@
 
 #include <QDialog>
 #include <QSqlQueryModel>
+#include <QSortFilterProxyModel>
 #include <QModelIndex>
 
 namespace Ui {
@@ -134,12 +135,16 @@ private slots:
     /// Permite renombrar el registro seleccionado
     void on_pushButtonRenombrar_clicked();
 
+    /// Filtra la tabla en vivo según el texto introducido
+    void on_lineEditBuscar_textChanged(const QString &texto);
+
     /// Cierra el diálogo
     void on_pushButtonCerrar_clicked();
 
 private:
     Ui::UnificarMaestros *ui;
     QSqlQueryModel *modelo;
+    QSortFilterProxyModel *proxyModel = nullptr;
     UnificarMaestrosConfig m_config;
 
     /// Ejecuta la fusión técnica en la base de datos (transaccional)

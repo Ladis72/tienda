@@ -21,12 +21,22 @@ UnificarMaestros::UnificarMaestros(const UnificarMaestrosConfig &config, QWidget
     ui->labelTitle->setText(m_config.titulo);
 
     modelo = new QSqlQueryModel(this);
-    ui->tableView->setModel(modelo);
+    proxyModel = new QSortFilterProxyModel(this);
+    proxyModel->setSourceModel(modelo);
+    proxyModel->setFilterCaseSensitivity(Qt::CaseInsensitive);
+    // Filtrar simultáneamente en todas las columnas visibles
+    proxyModel->setFilterKeyColumn(-1);
+    ui->tableView->setModel(proxyModel);
+    ui->tableView->setSortingEnabled(true);
 
     // Ajustes visuales
     ui->tableView->setAlternatingRowColors(true);
     ui->tableView->setSelectionBehavior(QAbstractItemView::SelectRows);
     ui->tableView->setSelectionMode(QAbstractItemView::MultiSelection);
+
+    if (m_config.tablaMaestra == QLatin1String("clientes")) {
+        resize(1120, 640);
+    }
 
     // Iconos
     ui->pushButtonFusionar->setIcon(style()->standardIcon(QStyle::SP_DialogApplyButton));
@@ -53,34 +63,64 @@ void UnificarMaestros::refrescarTabla()
         return;
     }
 
-    // Construir la query dinámica. 
-    // Mostramos el conteo de la primera dependencia si existe.
-    QString subqueryArt = "0";
-    QString labelDep = "N/A";
-    if (!m_config.dependencias.isEmpty()) {
-        const auto &dep = m_config.dependencias.first();
-        QString colOrigen = dep.campoMaestroOrigen.isEmpty() ? m_config.campoId : dep.campoMaestroOrigen;
-        subqueryArt = QString("(SELECT count(*) FROM %1 WHERE %2 = f.%3)").arg(dep.tabla, dep.campo, colOrigen);
-        labelDep = "Uso"; // Genérico para "Artículos", "Tickets", etc.
-        if (dep.tabla == "articulos") labelDep = "Artículos";
+    QString sql;
+    const bool esClientes = (m_config.tablaMaestra == QLatin1String("clientes"));
+    if (esClientes) {
+        // Para clientes mostramos todos los datos clave para distinguir duplicados homónimos
+        sql = QStringLiteral(
+            "SELECT f.idCliente AS 'ID', "
+            "       COALESCE(f.nombre, '') AS 'Nombre', "
+            "       COALESCE(f.apellidos, '') AS 'Apellidos', "
+            "       COALESCE(f.nif, '') AS 'NIF', "
+            "       COALESCE(f.telefono, '') AS 'Teléfono', "
+            "       COALESCE(f.mail, '') AS 'Email', "
+            "       COALESCE(f.localidad, '') AS 'Localidad', "
+            "       CASE WHEN COALESCE(f.wc_customer_id, 0) > 0 "
+            "            THEN CONCAT('#', f.wc_customer_id) "
+            "            ELSE '' END AS 'Web', "
+            "       ((SELECT COUNT(*) FROM tickets WHERE cliente = f.idCliente) + "
+            "        (SELECT COUNT(*) FROM ticketss WHERE cliente = f.idCliente)) AS 'Tickets' "
+            "FROM clientes f "
+            "ORDER BY f.nombre ASC, f.apellidos ASC");
+    } else {
+        // Construir la query dinámica para el resto de tablas maestras.
+        // Mostramos el conteo de la primera dependencia si existe.
+        QString subqueryArt = "0";
+        QString labelDep = "N/A";
+        if (!m_config.dependencias.isEmpty()) {
+            const auto &dep = m_config.dependencias.first();
+            QString colOrigen = dep.campoMaestroOrigen.isEmpty() ? m_config.campoId : dep.campoMaestroOrigen;
+            subqueryArt = QString("(SELECT count(*) FROM %1 WHERE %2 = f.%3)").arg(dep.tabla, dep.campo, colOrigen);
+            labelDep = "Uso"; // Genérico para "Artículos", "Tickets", etc.
+            if (dep.tabla == "articulos") labelDep = "Artículos";
+        }
+
+        sql = QString("SELECT f.%1, f.%2 as 'Nombre', %3 as '%4' "
+                      "FROM %5 f ORDER BY f.%2 ASC")
+                  .arg(m_config.campoId, m_config.campoNombre, subqueryArt, labelDep, m_config.tablaMaestra);
     }
 
-    QString sql = QString("SELECT f.%1, f.%2 as 'Nombre', %3 as '%4' "
-                          "FROM %5 f ORDER BY f.%2 ASC")
-                  .arg(m_config.campoId, m_config.campoNombre, subqueryArt, labelDep, m_config.tablaMaestra);
-    
     qDebug() << "[UnificarMaestros] Ejecutando SQL de refresco:" << sql;
     modelo->setQuery(sql, db);
-    
+
     if (modelo->lastError().isValid()) {
         qDebug() << "[UnificarMaestros] Error refrescando maestros:" << modelo->lastError().text();
     }
-    
+
     qDebug() << "[UnificarMaestros] Tabla refrescada con" << modelo->rowCount() << "filas.";
-    
-    ui->tableView->setColumnWidth(0, 60);  // ID
-    ui->tableView->setColumnWidth(2, 90);  // Conteo
-    ui->tableView->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+
+    if (esClientes) {
+        ui->tableView->resizeColumnsToContents();
+        ui->tableView->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+        ui->tableView->horizontalHeader()->setStretchLastSection(false);
+        ui->tableView->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+        ui->tableView->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+        ui->tableView->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
+    } else {
+        ui->tableView->setColumnWidth(0, 60);  // ID
+        ui->tableView->setColumnWidth(2, 90);  // Conteo
+        ui->tableView->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    }
 }
 
 void UnificarMaestros::on_pushButtonFusionar_clicked()
@@ -92,14 +132,34 @@ void UnificarMaestros::on_pushButtonFusionar_clicked()
         return;
     }
 
-    // 1. Identificar IDs y etiquetas unívocas (incluyendo ID para distinguir duplicados homónimos)
+    // 1. Identificar IDs y etiquetas unívocas mapeando desde el proxy al modelo origen
     QList<int> ids;
     QStringList nombres;
+    const bool esClientes = (m_config.tablaMaestra == QLatin1String("clientes"));
     for (const QModelIndex &idx : seleccion) {
-        const int idReg = modelo->data(modelo->index(idx.row(), 0)).toInt();
-        const QString nomReg = modelo->data(modelo->index(idx.row(), 1)).toString();
+        const QModelIndex srcIdx = proxyModel->mapToSource(idx);
+        const int fila = srcIdx.row();
+        const int idReg = modelo->data(modelo->index(fila, 0)).toInt();
+        const QString nomReg = modelo->data(modelo->index(fila, 1)).toString().trimmed();
         ids << idReg;
-        nombres << QString("%1 (ID: %2)").arg(nomReg).arg(idReg);
+
+        if (esClientes) {
+            const QString apellidos = modelo->data(modelo->index(fila, 2)).toString().trimmed();
+            const QString nif = modelo->data(modelo->index(fila, 3)).toString().trimmed();
+            const QString tel = modelo->data(modelo->index(fila, 4)).toString().trimmed();
+            const QString email = modelo->data(modelo->index(fila, 5)).toString().trimmed();
+            const QString web = modelo->data(modelo->index(fila, 7)).toString().trimmed();
+
+            QStringList partes;
+            partes << (apellidos.isEmpty() ? nomReg : QString("%1 %2").arg(nomReg, apellidos));
+            if (!tel.isEmpty()) partes << QString("Tel: %1").arg(tel);
+            if (!email.isEmpty()) partes << QString("Email: %1").arg(email);
+            if (!nif.isEmpty()) partes << QString("NIF: %1").arg(nif);
+            if (!web.isEmpty()) partes << QString("Web: %1").arg(web);
+            nombres << QString("%1 (ID: %2)").arg(partes.join(" | ")).arg(idReg);
+        } else {
+            nombres << QString("%1 (ID: %2)").arg(nomReg).arg(idReg);
+        }
     }
 
     // 2. Preguntar cuál sobrevive
@@ -392,8 +452,9 @@ void UnificarMaestros::on_pushButtonRenombrar_clicked()
         return;
     }
 
-    int id = modelo->data(modelo->index(seleccion.at(0).row(), 0)).toInt();
-    QString nombreActual = modelo->data(modelo->index(seleccion.at(0).row(), 1)).toString();
+    const QModelIndex srcIdx = proxyModel->mapToSource(seleccion.at(0));
+    int id = modelo->data(modelo->index(srcIdx.row(), 0)).toInt();
+    QString nombreActual = modelo->data(modelo->index(srcIdx.row(), 1)).toString();
 
     bool ok;
     QString nuevoNombre = QInputDialog::getText(this, tr("Renombrar"),
@@ -412,6 +473,13 @@ void UnificarMaestros::on_pushButtonRenombrar_clicked()
         } else {
             QMessageBox::critical(this, tr("Error"), tr("No se pudo actualizar el nombre:\n") + q.lastError().text());
         }
+    }
+}
+
+void UnificarMaestros::on_lineEditBuscar_textChanged(const QString &texto)
+{
+    if (proxyModel) {
+        proxyModel->setFilterFixedString(texto.trimmed());
     }
 }
 

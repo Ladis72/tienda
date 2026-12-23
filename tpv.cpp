@@ -1620,20 +1620,39 @@ void Tpv::on_lineEdit_cod_cliente_editingFinished() {
     ui->lineEdit_cod->setFocus();
 }
 
+void Tpv::abrirBusquedaAvanzadaClientes(const QString &filtroInicial)
+{
+    QSqlQuery q(QSqlDatabase::database(conf->getConexionLocal()));
+    if (!q.exec("SELECT * FROM clientes ORDER BY nombre ASC, apellidos ASC")) {
+        qWarning() << "Error cargando clientes para búsqueda avanzada:" << q.lastError().text();
+        return;
+    }
+    BuscarCliente buscarDlg(this, std::move(q));
+    if (!filtroInicial.trimmed().isEmpty()) {
+        buscarDlg.establecerFiltroInicial(filtroInicial.trimmed());
+    }
+    if (buscarDlg.exec() == QDialog::Accepted && !buscarDlg.resultado.trimmed().isEmpty()) {
+        ui->lineEdit_cod_cliente->setText(buscarDlg.resultado.trimmed());
+        emit on_lineEdit_cod_cliente_editingFinished();
+    } else {
+        ui->lineEdit_cod->setFocus();
+    }
+}
+
+void Tpv::on_btn_buscar_cliente_avanzado_clicked()
+{
+    abrirBusquedaAvanzadaClientes();
+}
+
 void Tpv::on_lineEdit_nobre_cliente_returnPressed()
 {
-    consulta = base.buscarEnTabla(QSqlDatabase::database(conf->getConexionLocal()),
-                                  "clientes",
-                                  "nombre",
-                                  ui->lineEdit_nobre_cliente->text());
-    consulta.first();
-    qDebug() << consulta.lastError().text();
-    BuscarCliente *buscar = new BuscarCliente(this, consulta);
-    buscar->exec();
-    qDebug() << buscar->resultado;
-    ui->lineEdit_cod_cliente->setText(buscar->resultado);
-    emit on_lineEdit_cod_cliente_editingFinished();
-    delete buscar;
+    const QString texto = ui->lineEdit_nobre_cliente->text().trimmed();
+    const QString nombreActual = base.nombreCliente(ui->lineEdit_cod_cliente->text()).trimmed();
+    // Si coincide con el cliente ya asignado, abrir la lista completa sin restringir
+    const QString filtro = (texto.compare(nombreActual, Qt::CaseInsensitive) == 0)
+                               ? QString()
+                               : texto;
+    abrirBusquedaAvanzadaClientes(filtro);
 }
 
 void Tpv::on_lineEdit_precio_returnPressed() {}

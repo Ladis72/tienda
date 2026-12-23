@@ -270,13 +270,6 @@
       <string>Datos del cliente</string>
      </property>
      <layout class="QGridLayout" name="gridLayout_2">
-      <item row="0" column="3">
-       <widget class="QLabel" name="labelAcumulado">
-        <property name="text">
-         <string>Acumulado</string>
-        </property>
-       </widget>
-      </item>
       <item row="0" column="0">
        <widget class="QLineEdit" name="lineEdit_cod_cliente">
         <property name="maximumSize">
@@ -291,9 +284,33 @@
        </widget>
       </item>
       <item row="0" column="2">
-       <widget class="QLineEdit" name="lineEdit_nobre_cliente"/>
+       <widget class="QLineEdit" name="lineEdit_nobre_cliente">
+        <property name="placeholderText">
+         <string>Nombre, teléfono, NIF o email + Enter...</string>
+        </property>
+       </widget>
+      </item>
+      <item row="0" column="3">
+       <widget class="QPushButton" name="btn_buscar_cliente_avanzado">
+        <property name="toolTip">
+         <string>Búsqueda avanzada de clientes (nombre, apellidos, teléfono, email, NIF, localidad...)</string>
+        </property>
+        <property name="text">
+         <string>Buscar...</string>
+        </property>
+        <property name="autoDefault">
+         <bool>false</bool>
+        </property>
+       </widget>
       </item>
       <item row="0" column="4">
+       <widget class="QLabel" name="labelAcumulado">
+        <property name="text">
+         <string>Acumulado</string>
+        </property>
+       </widget>
+      </item>
+      <item row="0" column="5">
        <widget class="QLabel" name="labelVale">
         <property name="text">
          <string>0</string>

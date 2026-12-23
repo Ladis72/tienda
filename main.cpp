@@ -6,13 +6,50 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QDoubleSpinBox>
+#include <QEvent>
 #include <QFile>
 #include <QIcon>
+#include <QLocale>
+
+/**
+ * @brief Filtro global de eventos que fuerza el punto (.) como separador
+ *        decimal en todos los QDoubleSpinBox de la aplicación sin alterar el
+ *        idioma español del resto de controles (como calendarios o fechas).
+ */
+class FiltroDecimalPuntoDoubleSpinBox : public QObject
+{
+public:
+    explicit FiltroDecimalPuntoDoubleSpinBox(QObject *parent = nullptr)
+        : QObject(parent), m_localePunto(QLocale::c())
+    {
+        // Omitir separadores de miles para evitar ambigüedad al editar precios
+        m_localePunto.setNumberOptions(QLocale::OmitGroupSeparator);
+    }
+
+protected:
+    bool eventFilter(QObject *obj, QEvent *event) override
+    {
+        if (event->type() == QEvent::Polish) {
+            if (auto *spin = qobject_cast<QDoubleSpinBox *>(obj)) {
+                spin->setLocale(m_localePunto);
+            }
+        }
+        return QObject::eventFilter(obj, event);
+    }
+
+private:
+    QLocale m_localePunto;
+};
 
 Configuracion *conf;
 int main(int argc, char *argv[])
 {
     QApplication a(argc, argv);
+
+    // Forzar el punto como separador decimal en todos los QDoubleSpinBox
+    FiltroDecimalPuntoDoubleSpinBox filtroDecimal(&a);
+    a.installEventFilter(&filtroDecimal);
 
     // Establecer el icono global de la aplicación para todas las ventanas y diálogos
     a.setWindowIcon(QIcon(":/imagenes/Solo_Logo.svg"));

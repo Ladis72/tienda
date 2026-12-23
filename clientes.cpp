@@ -1142,18 +1142,30 @@ void Clientes::on_pushButtonModificar_clicked() {
       if (auto *sm = SyncManager::instance()) {
         sm->sincronizar();
       }
-      if (datosOnline.wcCustomerId > 0 && datos.size() >= 12) {
-        const QJsonObject payloadDespues =
-            WooCommerceClient::construirPayloadCliente(
-                idCli, datos.at(1), datos.at(2), datos.at(3), datos.at(4),
-                datos.at(5), datos.at(6), datos.at(7), datos.at(8),
-                datos.at(10).trimmed(), datos.at(11).toDouble(), datosOnline,
-                cfgWc);
-        if (!habiaAntes || payloadAntes != payloadDespues) {
-          sincronizarClienteConWooCommerceSiEnlazado(idCli, datos, datosOnline);
+      if (datos.size() >= 12) {
+        if (datosOnline.wcCustomerId > 0) {
+          const QJsonObject payloadDespues =
+              WooCommerceClient::construirPayloadCliente(
+                  idCli, datos.at(1), datos.at(2), datos.at(3), datos.at(4),
+                  datos.at(5), datos.at(6), datos.at(7), datos.at(8),
+                  datos.at(10).trimmed(), datos.at(11).toDouble(), datosOnline,
+                  cfgWc);
+          if (!habiaAntes || payloadAntes != payloadDespues) {
+            sincronizarClienteConWooCommerceSiEnlazado(idCli, datos,
+                                                       datosOnline);
+          } else {
+            qDebug() << "Omitida sincronización WooCommerce para cliente"
+                     << idCli << ": sin modificaciones en campos web.";
+          }
         } else {
-          qDebug() << "Omitida sincronización WooCommerce para cliente" << idCli
-                   << ": sin modificaciones en campos web.";
+          // Si no estaba enlazado aún pero tiene email válido, buscarlo en la
+          // web por correo electrónico; si existe, enlazarlo y actualizarlo.
+          const QString mail = datos.at(10).trimmed();
+          const int at = mail.indexOf(QLatin1Char('@'));
+          if (at > 0 && mail.indexOf(QLatin1Char('.'), at + 2) > at + 1) {
+            sincronizarClienteConWooCommerceSiEnlazado(idCli, datos,
+                                                       datosOnline);
+          }
         }
       }
     }
@@ -1166,7 +1178,7 @@ void Clientes::on_pushButtonModificar_clicked() {
 
 void Clientes::sincronizarClienteConWooCommerceSiEnlazado(
     int idCliente, const QStringList &datos, const DatosOnlineCliente &online) {
-  if (online.wcCustomerId <= 0 || datos.size() < 12)
+  if (idCliente <= 0 || datos.size() < 12)
     return;
 
   const QString mail = datos.at(10).trimmed();
@@ -1197,23 +1209,83 @@ void Clientes::sincronizarClienteConWooCommerceSiEnlazado(
       datos.at(5), datos.at(6), datos.at(7), datos.at(8), mail,
       datos.at(11).toDouble(), online, cfg);
 
-  const int wcId = online.wcCustomerId;
-  ui->labelWcCustomerId->setText(tr("WC ID: #%1 ⏳").arg(wcId));
-
   QPointer<Clientes> self(this);
-  m_wcClient->actualizarCliente(
-      wcId, payload, [self, wcId, idCliente](const WooCommerceRespuesta &resp) {
+  auto enviarActualizacion = [self, idCliente, payload](int wcId) {
+    if (!self || !self->m_wcClient || wcId <= 0)
+      return;
+    if (self->ui->lineEditCod->text().trimmed().toInt() == idCliente) {
+      self->m_wcCustomerIdActual = wcId;
+      self->ui->labelWcCustomerId->setText(tr("WC ID: #%1 ⏳").arg(wcId));
+    }
+    self->m_wcClient->actualizarCliente(
+        wcId, payload,
+        [self, wcId, idCliente](const WooCommerceRespuesta &resp) {
+          if (!self)
+            return;
+          if (self->ui->lineEditCod->text().trimmed().toInt() != idCliente)
+            return;
+          if (resp.ok) {
+            self->ui->labelWcCustomerId->setText(tr("WC ID: #%1 ✓").arg(wcId));
+            self->ui->labelWcCustomerId->setToolTip(QString());
+          } else {
+            qWarning() << "Error actualizando cliente WC #" << wcId << ":"
+                       << resp.error;
+            self->ui->labelWcCustomerId->setText(
+                tr("WC ID: #%1 ⚠️").arg(wcId));
+            self->ui->labelWcCustomerId->setToolTip(resp.error);
+          }
+        });
+  };
+
+  if (online.wcCustomerId > 0) {
+    enviarActualizacion(online.wcCustomerId);
+    return;
+  }
+
+  // Sin wc_customer_id local: comprobar si existe en WooCommerce por email
+  m_wcClient->listarClientes(
+      1, 10, QString(), mail,
+      [self, idCliente, mail,
+       enviarActualizacion](const WooCommerceRespuesta &resp) {
         if (!self)
           return;
-        if (self->ui->lineEditCod->text().trimmed().toInt() != idCliente)
+        if (!resp.ok) {
+          qWarning() << "Error buscando cliente por email en WooCommerce ("
+                     << mail << "):" << resp.error;
           return;
-        if (resp.ok) {
-          self->ui->labelWcCustomerId->setText(tr("WC ID: #%1 ✓").arg(wcId));
-        } else {
-          qWarning() << "Error actualizando cliente WC #" << wcId << ":" << resp.error;
-          self->ui->labelWcCustomerId->setText(tr("WC ID: #%1 ⚠️").arg(wcId));
-          self->ui->labelWcCustomerId->setToolTip(resp.error);
         }
+        int wcIdEncontrado = 0;
+        const QJsonArray arr = resp.json.array();
+        for (const QJsonValue &val : arr) {
+          const QJsonObject obj = val.toObject();
+          const QString emailWeb = obj.value("email").toString().trimmed();
+          const int idWeb = obj.value("id").toInt();
+          if (idWeb > 0 &&
+              emailWeb.compare(mail, Qt::CaseInsensitive) == 0) {
+            wcIdEncontrado = idWeb;
+            break;
+          }
+        }
+        if (wcIdEncontrado <= 0) {
+          return;
+        }
+
+        // Enlazar en BD local el wc_customer_id encontrado y propagarlo vía nube
+        QSqlQuery qLink(QSqlDatabase::database(self->nombreConexionLocal));
+        qLink.prepare("UPDATE clientes SET wc_customer_id = ?, origen_web = 1 "
+                      "WHERE idCliente = ?");
+        qLink.addBindValue(wcIdEncontrado);
+        qLink.addBindValue(idCliente);
+        if (!qLink.exec()) {
+          qWarning() << "Error enlazando wc_customer_id" << wcIdEncontrado
+                     << "al cliente local" << idCliente << ":"
+                     << qLink.lastError().text();
+        } else if (auto *sm = SyncManager::instance()) {
+          sm->sincronizar();
+        }
+
+        // Enviar los cambios locales al cliente ya encontrado en WooCommerce
+        enviarActualizacion(wcIdEncontrado);
       });
 }
 

@@ -1,0 +1,47 @@
+[BaseDatos]
+baseDatos=tiendaNueva
+clave=meganizado
+host=localhost
+puerto=3306
+usuario=root
+
+[GoogleSearch]
+apiKey=AIzaSyBFKXmXk3tJmBR1bTgL63gjozOivuCOeOw
+cx=a6999b54f9ad14c24
+
+[GoogleSheets]
+enviarGoogleSheets=true
+urlGoogleSheets=https://script.google.com/macros/s/AKfycbw6HeWkBntXzhwG8labXQRxLlMjAxFgDajpZUPmYnEmJVwr7OS4nDzZGGNnwoYBYjfr/exec
+
+[Local]
+nombreTienda=Sucursal 2
+puertoImpresora=/dev/usb/lp0
+
+[Nube]
+baseDatos=nubeCervantes
+clave=meganizado72
+host=100.80.74.48
+puerto=3306
+usuario=ladis
+
+[Ollama]
+modelo=qwen3:14b
+url=http://localhost:11434
+
+[Serper]
+apiKey=a250c4725ab75077019c9a7a4a1bae9f7ac96252
+
+[Tavily]
+apiKey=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
+
+[TiendasRemotas]
+conectar_automatico=true
+tiendas_seleccionadas=Emeicjac, Casablanca, Cervantes
+
+[VeriFactu]
+certificado_clave=
+certificado_ruta=
+emisor_nif=20196639V
+emisor_nombre=Ladislao Pascual Bonilla
+entorno=0
+modo=0

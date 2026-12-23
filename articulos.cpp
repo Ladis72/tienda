@@ -784,17 +784,53 @@ void Articulos::cargarDatosOnlineEnFormulario(
 }
 
 void Articulos::actualizarPrecioFinalOnline() {
+  // Aceptar coma o punto decimal en el PVP de tienda (TPV)
+  QString pvpStr = ui->lineEditPvp->text().trimmed();
+  pvpStr.replace(',', '.');
+  const double pvpTpv = pvpStr.toDouble();
+
   double precioBase = ui->doubleSpinBoxPrecioOnline->value();
   if (precioBase <= 0.0) {
-    // Aceptar coma o punto decimal en el PVP de tienda
-    QString pvpStr = ui->lineEditPvp->text().trimmed();
-    pvpStr.replace(',', '.');
-    precioBase = pvpStr.toDouble();
+    precioBase = pvpTpv;
   }
-  double descuento = ui->doubleSpinBoxDescuentoOnline->value();
+  const double descuento = ui->doubleSpinBoxDescuentoOnline->value();
   double precioFinal = precioBase * (1.0 - (descuento / 100.0));
   if (precioFinal < 0.0)
     precioFinal = 0.0;
+
+  // Comparar el precio base web (antes de descuento) con el PVP del TPV
+  // redondeado a céntimos para que el color coincida con los valores mostrados
+  const qint64 centsBaseWeb = qRound64(precioBase * 100.0);
+  const qint64 centsTpv = qRound64(pvpTpv * 100.0);
+  QString colorPrecioBaseWeb;
+  QString tooltipComparativa;
+  const QString avisoCero =
+      tr("Dejar a 0 para utilizar el PVP habitual de la tienda.");
+  if (centsBaseWeb > centsTpv) {
+    // Verde: precio web base mayor que el PVP del TPV
+    colorPrecioBaseWeb = QStringLiteral("#1b5e20");
+    tooltipComparativa =
+        tr("Precio web mayor que el PVP del TPV (%1 €).\n%2")
+            .arg(pvpTpv, 0, 'f', 2)
+            .arg(avisoCero);
+  } else if (centsBaseWeb < centsTpv) {
+    // Rojo: precio web base menor que el PVP del TPV
+    colorPrecioBaseWeb = QStringLiteral("#c62828");
+    tooltipComparativa =
+        tr("Precio web menor que el PVP del TPV (%1 €).\n%2")
+            .arg(pvpTpv, 0, 'f', 2)
+            .arg(avisoCero);
+  } else {
+    // Gris oscuro neutro: precio web base igual al PVP del TPV
+    colorPrecioBaseWeb = QStringLiteral("#263238");
+    tooltipComparativa =
+        tr("Precio web igual al PVP del TPV (%1 €).\n%2")
+            .arg(pvpTpv, 0, 'f', 2)
+            .arg(avisoCero);
+  }
+  ui->doubleSpinBoxPrecioOnline->setStyleSheet(
+      QString("color: %1;").arg(colorPrecioBaseWeb));
+  ui->doubleSpinBoxPrecioOnline->setToolTip(tooltipComparativa);
 
   ui->labelPrecioFinalOnline->setText(
       QString("%1 €").arg(precioFinal, 0, 'f', 2));
