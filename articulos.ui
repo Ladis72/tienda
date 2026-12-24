@@ -1087,7 +1087,7 @@ QPushButton#pushButtonFotosLote:pressed {
            <item>
             <widget class="QPushButton" name="pushButtonPublicarWooCommerce">
              <property name="toolTip">
-              <string>Publica o actualiza este artículo en WooCommerce sin modificar las imágenes ni marcas existentes en la web.</string>
+              <string>Publica o actualiza este artículo en WooCommerce (GTIN, título limpio, precio por unidad, marca nativa e imagen).</string>
              </property>
              <property name="text">
               <string>⬆ Publicar / Actualizar en Web</string>

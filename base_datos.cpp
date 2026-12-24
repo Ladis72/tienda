@@ -1,4 +1,6 @@
 #include "base_datos.h"
+#include <QMutex>
+#include <QMutexLocker>
 #include "hashutil.h"
 #include "qprocess.h"
 #include "skip_sync_guard.h"
@@ -101,6 +103,8 @@ bool baseDatos::conectar(QString host, QString puerto, QString baseDatos,
   asegurarColumnasOnlineClientes(db);
   // Asegurar tabla de control de pedidos online importados
   asegurarTablaPedidosWoo(db);
+  // Migrar de forma idempotente tipos de datos (DECIMAL), longitudes y PK/índices duplicados
+  asegurarTiposDatosYLongitudes(db);
 
   return true;
 }
@@ -156,6 +160,25 @@ void baseDatos::asegurarColumnasOnlineArticulos(QSqlDatabase db) {
       if (!qAlter.exec(sql)) {
         qWarning() << "Error añadiendo columna online" << col.nombre
                    << "en articulos:" << qAlter.lastError().text();
+      }
+    }
+  }
+
+  // Asegurar que articulos.descripcion admita hasta 255 caracteres (antes CHAR(90))
+  // para títulos largos sin truncado en el TPV ni en la sincronización web.
+  QSqlQuery qDesc(db);
+  if (qDesc.exec("SELECT LOWER(data_type), COALESCE(character_maximum_length, 0) "
+                 "FROM information_schema.columns "
+                 "WHERE table_schema = DATABASE() AND table_name = 'articulos' "
+                 "AND column_name = 'descripcion'") &&
+      qDesc.next()) {
+    const QString tipoDesc = qDesc.value(0).toString();
+    const int longDesc = qDesc.value(1).toInt();
+    if (tipoDesc != QLatin1String("varchar") || longDesc < 255) {
+      QSqlQuery qModDesc(db);
+      if (!qModDesc.exec("ALTER TABLE `articulos` MODIFY COLUMN `descripcion` VARCHAR(255) DEFAULT NULL")) {
+        qWarning() << "Error ampliando articulos.descripcion a VARCHAR(255):"
+                   << qModDesc.lastError().text();
       }
     }
   }
@@ -233,6 +256,23 @@ QStringList baseDatos::verificarEsquemaCatalogoOnline(QSqlDatabase db) {
     discrepancias << QStringLiteral("Falta columna 'articulos.wc_media_id'");
   if (!existeCol(QStringLiteral("articulos"), QStringLiteral("wc_media_hash")))
     discrepancias << QStringLiteral("Falta columna 'articulos.wc_media_hash'");
+  {
+    QSqlQuery qDesc(db);
+    if (qDesc.exec("SELECT LOWER(data_type), COALESCE(character_maximum_length, 0) "
+                   "FROM information_schema.columns "
+                   "WHERE table_schema = DATABASE() AND table_name = 'articulos' "
+                   "AND column_name = 'descripcion'") &&
+        qDesc.next()) {
+      const QString tipoDesc = qDesc.value(0).toString();
+      const int longDesc = qDesc.value(1).toInt();
+      if (tipoDesc != QLatin1String("varchar") || longDesc < 255) {
+        discrepancias << QStringLiteral(
+            "La columna 'articulos.descripcion' es %1(%2); se recomienda VARCHAR(255)")
+                             .arg(tipoDesc.toUpper())
+                             .arg(longDesc);
+      }
+    }
+  }
   if (!existeIdx(QStringLiteral("articulos"), QStringLiteral("idx_articulos_wc_product_id")))
     discrepancias << QStringLiteral("Falta índice 'idx_articulos_wc_product_id' en articulos");
   if (!existeCol(QStringLiteral("familias"), QStringLiteral("wc_category_id")))
@@ -245,6 +285,483 @@ QStringList baseDatos::verificarEsquemaCatalogoOnline(QSqlDatabase db) {
                "WHERE table_schema = DATABASE() AND table_name = 'wc_pedidos_importados'");
   if (!qTab.exec() || !qTab.next() || qTab.value(0).toInt() == 0)
     discrepancias << QStringLiteral("Falta tabla 'wc_pedidos_importados'");
+
+  return discrepancias;
+}
+
+namespace {
+
+struct InfoColumnaEsquema {
+  QString tipo;             // En minúsculas: varchar, char, decimal, float, double, text...
+  qint64 maxLen = 0;        // character_maximum_length
+  int precision = 0;        // numeric_precision
+  int escala = 0;           // numeric_scale
+  QString colDefault;       // column_default (si no es NULL)
+  bool tieneDefault = false;
+};
+
+struct ReglaColumnaEsquema {
+  const char *tabla;
+  const char *columna;
+  const char *tipoEsperado; // "varchar", "decimal"
+  int longitudMin = 0;      // Para varchar
+  int precisionEsp = 0;     // Para decimal
+  int escalaEsp = 0;        // Para decimal
+  const char *defaultProhibido; // nullptr si no aplica (ej. "\"\"" para arqueos.usuario)
+  const char *alterSql;     // Sentencia ALTER TABLE completa
+};
+
+/// @brief Lista canónica de columnas cuyos tipos/longitudes se actualizan automáticamente.
+/// No incluye columnas con FK (articulos.cod / lotes.ean), nticket serie B ni arqueos.hora.
+const QVector<ReglaColumnaEsquema> &reglasColumnasEsquema() {
+  static const QVector<ReglaColumnaEsquema> kReglas = {
+      // Descripciones de artículos y líneas (evitar truncado con articulos.descripcion VARCHAR(255))
+      {"articulos", "descripcion", "varchar", 255, 0, 0, nullptr,
+       "ALTER TABLE `articulos` MODIFY COLUMN `descripcion` VARCHAR(255) DEFAULT NULL"},
+      {"lineasticket", "descripcion", "varchar", 255, 0, 0, nullptr,
+       "ALTER TABLE `lineasticket` MODIFY COLUMN `descripcion` VARCHAR(255) NOT NULL"},
+      {"lineasticket_tmp", "descripcion", "varchar", 255, 0, 0, nullptr,
+       "ALTER TABLE `lineasticket_tmp` MODIFY COLUMN `descripcion` VARCHAR(255) NOT NULL"},
+      {"lineaspedido", "descripcion", "varchar", 255, 0, 0, nullptr,
+       "ALTER TABLE `lineaspedido` MODIFY COLUMN `descripcion` VARCHAR(255) NOT NULL"},
+      {"lineaspedido_tmp", "descripcion", "varchar", 255, 0, 0, nullptr,
+       "ALTER TABLE `lineaspedido_tmp` MODIFY COLUMN `descripcion` VARCHAR(255) NOT NULL"},
+      {"entradaGenero", "descripcion", "varchar", 255, 0, 0, nullptr,
+       "ALTER TABLE `entradaGenero` MODIFY COLUMN `descripcion` VARCHAR(255) NOT NULL"},
+      {"entradaGenero_tmp", "descripcion", "varchar", 255, 0, 0, nullptr,
+       "ALTER TABLE `entradaGenero_tmp` MODIFY COLUMN `descripcion` VARCHAR(255) NOT NULL"},
+      {"salidaGenero", "descripcion", "varchar", 255, 0, 0, nullptr,
+       "ALTER TABLE `salidaGenero` MODIFY COLUMN `descripcion` VARCHAR(255) NOT NULL"},
+      {"salidaGenero_tmp", "descripcion", "varchar", 255, 0, 0, nullptr,
+       "ALTER TABLE `salidaGenero_tmp` MODIFY COLUMN `descripcion` VARCHAR(255) NOT NULL"},
+      {"prestamos", "producto", "varchar", 255, 0, 0, nullptr,
+       "ALTER TABLE `prestamos` MODIFY COLUMN `producto` VARCHAR(255) DEFAULT NULL"},
+
+      // Identificadores textuales unificados (nticket conserva texto para Serie B 'B' + num)
+      {"lineasticket", "nticket", "varchar", 32, 0, 0, nullptr,
+       "ALTER TABLE `lineasticket` MODIFY COLUMN `nticket` VARCHAR(32) NOT NULL"},
+      {"facturas", "nFactura", "varchar", 50, 0, 0, nullptr,
+       "ALTER TABLE `facturas` MODIFY COLUMN `nFactura` VARCHAR(50) NOT NULL"},
+
+      // Corrección del default literal '""' en arqueos.usuario
+      {"arqueos", "usuario", "varchar", 50, 0, 0, "\"\"",
+       "ALTER TABLE `arqueos` MODIFY COLUMN `usuario` VARCHAR(50) DEFAULT ''"},
+
+      // Alineación de usuarios.clave (hash SHA-256) y tiendas.usuario entre nube y local
+      {"usuarios", "clave", "varchar", 64, 0, 0, nullptr,
+       "ALTER TABLE `usuarios` MODIFY COLUMN `clave` VARCHAR(64) NOT NULL"},
+      {"tiendas", "usuario", "varchar", 100, 0, 0, nullptr,
+       "ALTER TABLE `tiendas` MODIFY COLUMN `usuario` VARCHAR(100) DEFAULT NULL"},
+
+      // Importes, costes y porcentajes: FLOAT/DOUBLE -> DECIMAL exacto
+      {"articulos", "pvp", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `articulos` MODIFY COLUMN `pvp` DECIMAL(10,2) NOT NULL"},
+
+      {"pedidos", "descuento", "decimal", 0, 5, 2, nullptr,
+       "ALTER TABLE `pedidos` MODIFY COLUMN `descuento` DECIMAL(5,2) NOT NULL DEFAULT 0.00"},
+      {"pedidos", "totalbase", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `pedidos` MODIFY COLUMN `totalbase` DECIMAL(12,2) NOT NULL DEFAULT 0.00"},
+      {"pedidos", "totaliva", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `pedidos` MODIFY COLUMN `totaliva` DECIMAL(12,2) NOT NULL DEFAULT 0.00"},
+      {"pedidos", "totalre", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `pedidos` MODIFY COLUMN `totalre` DECIMAL(12,2) NOT NULL DEFAULT 0.00"},
+      {"pedidos", "total", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `pedidos` MODIFY COLUMN `total` DECIMAL(12,2) NOT NULL DEFAULT 0.00"},
+
+      {"albaranes", "totalBase", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `albaranes` MODIFY COLUMN `totalBase` DECIMAL(12,2) NOT NULL"},
+      {"albaranes", "totalIva", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `albaranes` MODIFY COLUMN `totalIva` DECIMAL(12,2) NOT NULL"},
+      {"albaranes", "totalRe", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `albaranes` MODIFY COLUMN `totalRe` DECIMAL(12,2) NOT NULL"},
+      {"albaranes", "total", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `albaranes` MODIFY COLUMN `total` DECIMAL(12,2) NOT NULL"},
+
+      {"facturas", "totalBase", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `facturas` MODIFY COLUMN `totalBase` DECIMAL(12,2) NOT NULL"},
+      {"facturas", "totalIva", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `facturas` MODIFY COLUMN `totalIva` DECIMAL(12,2) NOT NULL"},
+      {"facturas", "totalRe", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `facturas` MODIFY COLUMN `totalRe` DECIMAL(12,2) NOT NULL"},
+      {"facturas", "total", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `facturas` MODIFY COLUMN `total` DECIMAL(12,2) NOT NULL"},
+
+      {"arqueos", "ventasEfectivo", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `arqueos` MODIFY COLUMN `ventasEfectivo` DECIMAL(12,2) DEFAULT NULL"},
+      {"arqueos", "ventasTarjeta", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `arqueos` MODIFY COLUMN `ventasTarjeta` DECIMAL(12,2) DEFAULT NULL"},
+      {"arqueos", "entradas", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `arqueos` MODIFY COLUMN `entradas` DECIMAL(12,2) DEFAULT NULL"},
+      {"arqueos", "efectivoReal", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `arqueos` MODIFY COLUMN `efectivoReal` DECIMAL(12,2) DEFAULT NULL"},
+      {"arqueos", "descuadre", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `arqueos` MODIFY COLUMN `descuadre` DECIMAL(12,2) DEFAULT NULL"},
+      {"arqueos", "efectivoContado", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `arqueos` MODIFY COLUMN `efectivoContado` DECIMAL(12,2) DEFAULT 0.00"},
+
+      {"lineaspedido", "costo", "decimal", 0, 10, 3, nullptr,
+       "ALTER TABLE `lineaspedido` MODIFY COLUMN `costo` DECIMAL(10,3) NOT NULL"},
+      {"lineaspedido", "descuento1", "decimal", 0, 5, 2, nullptr,
+       "ALTER TABLE `lineaspedido` MODIFY COLUMN `descuento1` DECIMAL(5,2) NOT NULL"},
+      {"lineaspedido", "base", "decimal", 0, 10, 3, nullptr,
+       "ALTER TABLE `lineaspedido` MODIFY COLUMN `base` DECIMAL(10,3) NOT NULL"},
+      {"lineaspedido", "tipoIva", "decimal", 0, 5, 2, nullptr,
+       "ALTER TABLE `lineaspedido` MODIFY COLUMN `tipoIva` DECIMAL(5,2) NOT NULL DEFAULT 0.00"},
+      {"lineaspedido", "totalbase", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `lineaspedido` MODIFY COLUMN `totalbase` DECIMAL(10,2) NOT NULL"},
+      {"lineaspedido", "iva", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `lineaspedido` MODIFY COLUMN `iva` DECIMAL(10,2) NOT NULL"},
+      {"lineaspedido", "re", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `lineaspedido` MODIFY COLUMN `re` DECIMAL(10,2) NOT NULL"},
+      {"lineaspedido", "pvp", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `lineaspedido` MODIFY COLUMN `pvp` DECIMAL(10,2) NOT NULL"},
+
+      {"lineaspedido_tmp", "costo", "decimal", 0, 10, 3, nullptr,
+       "ALTER TABLE `lineaspedido_tmp` MODIFY COLUMN `costo` DECIMAL(10,3) NOT NULL"},
+      {"lineaspedido_tmp", "descuento1", "decimal", 0, 5, 2, nullptr,
+       "ALTER TABLE `lineaspedido_tmp` MODIFY COLUMN `descuento1` DECIMAL(5,2) NOT NULL"},
+      {"lineaspedido_tmp", "base", "decimal", 0, 10, 3, nullptr,
+       "ALTER TABLE `lineaspedido_tmp` MODIFY COLUMN `base` DECIMAL(10,3) NOT NULL"},
+      {"lineaspedido_tmp", "tipoIva", "decimal", 0, 5, 2, nullptr,
+       "ALTER TABLE `lineaspedido_tmp` MODIFY COLUMN `tipoIva` DECIMAL(5,2) NOT NULL DEFAULT 0.00"},
+      {"lineaspedido_tmp", "totalbase", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `lineaspedido_tmp` MODIFY COLUMN `totalbase` DECIMAL(10,2) NOT NULL"},
+      {"lineaspedido_tmp", "iva", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `lineaspedido_tmp` MODIFY COLUMN `iva` DECIMAL(10,2) NOT NULL"},
+      {"lineaspedido_tmp", "re", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `lineaspedido_tmp` MODIFY COLUMN `re` DECIMAL(10,2) NOT NULL"},
+      {"lineaspedido_tmp", "pvp", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `lineaspedido_tmp` MODIFY COLUMN `pvp` DECIMAL(10,2) NOT NULL"},
+
+      {"lineasticket_tmp", "iva", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `lineasticket_tmp` MODIFY COLUMN `iva` DECIMAL(10,2) NOT NULL DEFAULT 0.00"},
+      {"lineasticket_tmp", "precio", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `lineasticket_tmp` MODIFY COLUMN `precio` DECIMAL(10,2) NOT NULL DEFAULT 0.00"},
+      {"lineasticket_tmp", "descuento", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `lineasticket_tmp` MODIFY COLUMN `descuento` DECIMAL(10,2) NOT NULL DEFAULT 0.00"},
+      {"lineasticket_tmp", "totallinea", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `lineasticket_tmp` MODIFY COLUMN `totallinea` DECIMAL(10,2) NOT NULL DEFAULT 0.00"},
+
+      {"entradasSalidas", "cantidad", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `entradasSalidas` MODIFY COLUMN `cantidad` DECIMAL(10,2) DEFAULT NULL"},
+      {"entradaGenero", "pvp", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `entradaGenero` MODIFY COLUMN `pvp` DECIMAL(10,2) NOT NULL"},
+      {"entradaGenero_tmp", "pvp", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `entradaGenero_tmp` MODIFY COLUMN `pvp` DECIMAL(10,2) NOT NULL"},
+      {"salidaGenero", "pvp", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `salidaGenero` MODIFY COLUMN `pvp` DECIMAL(10,2) NOT NULL"},
+      {"salidaGenero_tmp", "pvp", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `salidaGenero_tmp` MODIFY COLUMN `pvp` DECIMAL(10,2) NOT NULL"},
+      {"vales", "cantidad", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `vales` MODIFY COLUMN `cantidad` DECIMAL(10,2) DEFAULT NULL"},
+      {"encargos", "anticipo", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `encargos` MODIFY COLUMN `anticipo` DECIMAL(10,2) DEFAULT 0.00"},
+      {"comprasClienteTMP", "cantidad", "decimal", 0, 10, 2, nullptr,
+       "ALTER TABLE `comprasClienteTMP` MODIFY COLUMN `cantidad` DECIMAL(10,2) DEFAULT NULL"},
+      {"ventasClienteTMP", "cantidad", "decimal", 0, 12, 2, nullptr,
+       "ALTER TABLE `ventasClienteTMP` MODIFY COLUMN `cantidad` DECIMAL(12,2) DEFAULT NULL"},
+      {"impuestos", "porcentaje", "decimal", 0, 5, 2, nullptr,
+       "ALTER TABLE `impuestos` MODIFY COLUMN `porcentaje` DECIMAL(5,2) DEFAULT NULL"},
+      {"impuestos", "recargo", "decimal", 0, 5, 2, nullptr,
+       "ALTER TABLE `impuestos` MODIFY COLUMN `recargo` DECIMAL(5,2) DEFAULT NULL"},
+      {"historico_precios", "precio_viejo", "decimal", 0, 10, 3, nullptr,
+       "ALTER TABLE `historico_precios` MODIFY COLUMN `precio_viejo` DECIMAL(10,3) DEFAULT NULL"},
+      {"historico_precios", "precio_nuevo", "decimal", 0, 10, 3, nullptr,
+       "ALTER TABLE `historico_precios` MODIFY COLUMN `precio_nuevo` DECIMAL(10,3) DEFAULT NULL"},
+      {"precios_tienda", "pvp", "decimal", 0, 10, 3, nullptr,
+       "ALTER TABLE `precios_tienda` MODIFY COLUMN `pvp` DECIMAL(10,3) DEFAULT 0.000"},
+      {"precios_tienda", "precio_venta", "decimal", 0, 10, 3, nullptr,
+       "ALTER TABLE `precios_tienda` MODIFY COLUMN `precio_venta` DECIMAL(10,3) DEFAULT 0.000"},
+  };
+  return kReglas;
+}
+
+bool cumpleReglaColumna(const InfoColumnaEsquema &info,
+                        const ReglaColumnaEsquema &regla) {
+  const QString tipoEsp = QString::fromLatin1(regla.tipoEsperado);
+  if (info.tipo != tipoEsp)
+    return false;
+  if (tipoEsp == QLatin1String("varchar")) {
+    if (info.maxLen < regla.longitudMin)
+      return false;
+  } else if (tipoEsp == QLatin1String("decimal")) {
+    if (info.precision < regla.precisionEsp || info.escala != regla.escalaEsp)
+      return false;
+  }
+  if (regla.defaultProhibido != nullptr && info.tieneDefault) {
+    // En MariaDB column_default puede venir con o sin comillas simples alrededor
+    QString defLimpio = info.colDefault.trimmed();
+    if (defLimpio.startsWith(QLatin1Char('\'')) &&
+        defLimpio.endsWith(QLatin1Char('\'')) && defLimpio.size() >= 2) {
+      defLimpio = defLimpio.mid(1, defLimpio.size() - 2);
+    }
+    if (defLimpio == QString::fromLatin1(regla.defaultProhibido))
+      return false;
+  }
+  return true;
+}
+
+/// @brief Índices estrictamente duplicados que se pueden eliminar si existe el índice equivalente.
+struct ReglaIndiceDuplicado {
+  const char *tabla;
+  const char *indiceSobrar;
+  const char *indiceRequerido; // Debe existir en la tabla para poder borrar el duplicado
+};
+
+const QVector<ReglaIndiceDuplicado> &reglasIndicesDuplicados() {
+  static const QVector<ReglaIndiceDuplicado> kIndices = {
+      {"articulos", "ka", "PRIMARY"},
+      {"articulos", "idx_ean", "PRIMARY"},
+      {"articulos", "idx_articulos_updated", "updated_at"},
+      {"articulos", "updated_at_2", "updated_at"},
+      {"clientes", "idCliente", "PRIMARY"},
+      {"clientes", "idx_clientes_updated", "updated_at"},
+      {"clientes", "updated_at_2", "updated_at"},
+      {"lineasticket", "id", "PRIMARY"},
+      {"lineasticket_tmp", "id", "PRIMARY"},
+      {"codaux", "idx_codaux_updated", "updated_at"},
+      {"codaux", "updated_at_2", "updated_at"},
+      {"fabricantes", "idx_fabricantes_updated", "updated_at"},
+      {"fabricantes", "updated_at_2", "updated_at"},
+      {"familias", "idx_familias_updated", "updated_at"},
+      {"familias", "updated_at_2", "updated_at"},
+      {"formatos", "idx_formatos_updated", "updated_at"},
+      {"formatos", "updated_at_2", "updated_at"},
+      {"fpago", "idx_fpago_updated", "updated_at"},
+      {"fpago", "updated_at_2", "updated_at"},
+      {"impuestos", "idx_impuestos_updated", "updated_at"},
+      {"impuestos", "updated_at_2", "updated_at"},
+      {"motivosEntrada", "idx_motivosEntrada_updated", "updated_at"},
+      {"motivosEntrada", "updated_at_2", "updated_at"},
+      {"permisos", "idx_permisos_updated", "updated_at"},
+      {"permisos", "updated_at_2", "updated_at"},
+      {"proveedores", "idx_proveedores_updated", "updated_at"},
+      {"proveedores", "updated_at_2", "updated_at"},
+      {"usuarios", "idx_usuarios_updated", "updated_at"},
+      {"usuarios", "updated_at_2", "updated_at"},
+      {"vales", "idx_vales_updated", "updated_at"},
+      {"vales", "updated_at_2", "updated_at"},
+  };
+  return kIndices;
+}
+
+QHash<QString, InfoColumnaEsquema> cargarMetadatosColumnas(QSqlDatabase db) {
+  QHash<QString, InfoColumnaEsquema> mapa;
+  QSqlQuery q(db);
+  if (!q.exec("SELECT TABLE_NAME, COLUMN_NAME, LOWER(DATA_TYPE), "
+              "COALESCE(CHARACTER_MAXIMUM_LENGTH, 0), "
+              "COALESCE(NUMERIC_PRECISION, 0), COALESCE(NUMERIC_SCALE, 0), "
+              "COLUMN_DEFAULT "
+              "FROM information_schema.columns "
+              "WHERE table_schema = DATABASE()")) {
+    return mapa;
+  }
+  while (q.next()) {
+    const QString clave = q.value(0).toString().toLower() + QLatin1Char('.') +
+                          q.value(1).toString().toLower();
+    InfoColumnaEsquema info;
+    info.tipo = q.value(2).toString();
+    info.maxLen = q.value(3).toLongLong();
+    info.precision = q.value(4).toInt();
+    info.escala = q.value(5).toInt();
+    info.tieneDefault = !q.value(6).isNull();
+    info.colDefault = info.tieneDefault ? q.value(6).toString() : QString();
+    mapa.insert(clave, info);
+  }
+  return mapa;
+}
+
+QHash<QString, QSet<QString>> cargarIndicesPorTabla(QSqlDatabase db) {
+  QHash<QString, QSet<QString>> mapa;
+  QSqlQuery q(db);
+  if (!q.exec("SELECT DISTINCT TABLE_NAME, INDEX_NAME "
+              "FROM information_schema.statistics "
+              "WHERE table_schema = DATABASE()")) {
+    return mapa;
+  }
+  while (q.next()) {
+    mapa[q.value(0).toString().toLower()].insert(q.value(1).toString());
+  }
+  return mapa;
+}
+
+} // namespace
+
+void baseDatos::asegurarTiposDatosYLongitudes(QSqlDatabase db, bool forzar) {
+  if (!db.isValid() || !db.isOpen())
+    return;
+
+  // Evitar repetir la comprobación en el mismo arranque/sesión (p. ej. conectar() + SyncManager)
+  static QMutex s_mutexBds;
+  static QSet<QString> s_bdsComprobadas;
+  const QString claveBd = QStringLiteral("%1:%2/%3")
+                              .arg(db.hostName().trimmed().toLower())
+                              .arg(db.port())
+                              .arg(db.databaseName().trimmed().toLower());
+  {
+    QMutexLocker locker(&s_mutexBds);
+    if (!forzar && s_bdsComprobadas.contains(claveBd))
+      return;
+  }
+
+  // 1. Cargar metadatos actuales de columnas e índices en dos consultas únicas
+  const QHash<QString, InfoColumnaEsquema> columnas = cargarMetadatosColumnas(db);
+  if (columnas.isEmpty())
+    return;
+  QHash<QString, QSet<QString>> indices = cargarIndicesPorTabla(db);
+
+  // Acumular cláusulas ALTER por tabla para ejecutar UNA sola reconstrucción por tabla
+  struct PlanTabla {
+    QString nombreReal;
+    QStringList clausulas;
+  };
+  QHash<QString, PlanTabla> planes;
+  QStringList ordenTablas;
+  auto agregarClausula = [&planes, &ordenTablas](const QString &tabla,
+                                                 const QString &clausula) {
+    const QString tLow = tabla.toLower();
+    if (!planes.contains(tLow)) {
+      planes.insert(tLow, PlanTabla{tabla, {}});
+      ordenTablas.append(tLow);
+    }
+    planes[tLow].clausulas.append(clausula);
+  };
+
+  for (const auto &regla : reglasColumnasEsquema()) {
+    const QString tabla = QString::fromLatin1(regla.tabla);
+    const QString clave =
+        tabla.toLower() + QLatin1Char('.') +
+        QString::fromLatin1(regla.columna).toLower();
+    auto it = columnas.constFind(clave);
+    if (it == columnas.constEnd())
+      continue; // La tabla/columna no existe en esta BD (p. ej. nube sin facturas)
+    if (cumpleReglaColumna(it.value(), regla))
+      continue;
+
+    // Extraer la cláusula "MODIFY COLUMN ..." de alterSql para agruparla con el resto de la tabla
+    const QString sqlCompleto = QString::fromLatin1(regla.alterSql);
+    const int posModify =
+        sqlCompleto.indexOf(QStringLiteral("MODIFY COLUMN"), 0, Qt::CaseInsensitive);
+    if (posModify >= 0) {
+      agregarClausula(tabla, sqlCompleto.mid(posModify).trimmed());
+    }
+  }
+
+  // 2. Añadir PRIMARY KEY (id) en albaranes y facturas si aún no la tienen,
+  //    y eliminar sus índices id_2 / id redundantes en el mismo ALTER TABLE
+  for (const QString &tabla : {QStringLiteral("albaranes"), QStringLiteral("facturas")}) {
+    const QString tLow = tabla.toLower();
+    if (!indices.contains(tLow))
+      continue;
+    QSet<QString> &idxSet = indices[tLow];
+    const bool tienePk = idxSet.contains(QStringLiteral("PRIMARY"));
+    bool tendraPk = tienePk;
+    if (!tienePk && columnas.contains(tLow + QStringLiteral(".id"))) {
+      agregarClausula(tabla, QStringLiteral("ADD PRIMARY KEY (`id`)"));
+      tendraPk = true;
+    }
+    if (tendraPk) {
+      for (const QString &idxRed : {QStringLiteral("id_2"), QStringLiteral("id")}) {
+        if (idxSet.contains(idxRed)) {
+          agregarClausula(tabla, QStringLiteral("DROP INDEX `%1`").arg(idxRed));
+          idxSet.remove(idxRed);
+        }
+      }
+    }
+  }
+
+  // 3. Eliminar índices estrictamente duplicados cuando ya existe el equivalente
+  for (const auto &reglaIdx : reglasIndicesDuplicados()) {
+    const QString tabla = QString::fromLatin1(reglaIdx.tabla);
+    const QString tLow = tabla.toLower();
+    auto it = indices.find(tLow);
+    if (it == indices.end())
+      continue;
+    const QString idxSobrar = QString::fromLatin1(reglaIdx.indiceSobrar);
+    const QString idxReq = QString::fromLatin1(reglaIdx.indiceRequerido);
+    if (it->contains(idxSobrar) && it->contains(idxReq)) {
+      agregarClausula(tabla, QStringLiteral("DROP INDEX `%1`").arg(idxSobrar));
+      it->remove(idxSobrar);
+    }
+  }
+
+  // 4. Ejecutar un único ALTER TABLE por cada tabla que necesite cambios
+  for (const QString &tLow : ordenTablas) {
+    const PlanTabla &plan = planes.value(tLow);
+    if (plan.clausulas.isEmpty())
+      continue;
+
+    const QString sqlAgrupado =
+        QStringLiteral("ALTER TABLE `%1` %2")
+            .arg(plan.nombreReal, plan.clausulas.join(QStringLiteral(", ")));
+    QSqlQuery qAlter(db);
+    if (qAlter.exec(sqlAgrupado)) {
+      qInfo() << "Migración agrupada aplicada en" << plan.nombreReal << "("
+              << plan.clausulas.size() << "cambios)";
+    } else {
+      qWarning() << "ALTER agrupado falló en" << plan.nombreReal
+                 << ", reintentando cláusula a cláusula:"
+                 << qAlter.lastError().text();
+      // Fallback individual para que un único fallo aislado no bloquee el resto
+      for (const QString &clausula : plan.clausulas) {
+        QSqlQuery qInd(db);
+        const QString sqlInd =
+            QStringLiteral("ALTER TABLE `%1` %2").arg(plan.nombreReal, clausula);
+        if (!qInd.exec(sqlInd)) {
+          qWarning() << "Error migrando" << plan.nombreReal << clausula << ":"
+                     << qInd.lastError().text();
+        }
+      }
+    }
+  }
+
+  // Marcar esta BD como comprobada en la sesión actual
+  {
+    QMutexLocker locker(&s_mutexBds);
+    s_bdsComprobadas.insert(claveBd);
+  }
+}
+
+QStringList baseDatos::verificarTiposDatosYLongitudes(QSqlDatabase db) {
+  QStringList discrepancias;
+  if (!db.isValid() || !db.isOpen()) {
+    discrepancias << QStringLiteral("Conexión de base de datos no disponible.");
+    return discrepancias;
+  }
+
+  const QHash<QString, InfoColumnaEsquema> columnas = cargarMetadatosColumnas(db);
+  for (const auto &regla : reglasColumnasEsquema()) {
+    const QString clave = QString::fromLatin1(regla.tabla).toLower() +
+                          QLatin1Char('.') +
+                          QString::fromLatin1(regla.columna).toLower();
+    auto it = columnas.constFind(clave);
+    if (it == columnas.constEnd())
+      continue;
+    if (!cumpleReglaColumna(it.value(), regla)) {
+      discrepancias << QStringLiteral("%1.%2 tiene tipo %3 (se actualizará automáticamente)")
+                           .arg(QString::fromLatin1(regla.tabla),
+                                QString::fromLatin1(regla.columna),
+                                it.value().tipo.toUpper());
+    }
+  }
+
+  const QHash<QString, QSet<QString>> indices = cargarIndicesPorTabla(db);
+  for (const QString &tabla : {QStringLiteral("albaranes"), QStringLiteral("facturas")}) {
+    const QString tLow = tabla.toLower();
+    if (indices.contains(tLow) && !indices[tLow].contains(QStringLiteral("PRIMARY"))) {
+      discrepancias << QStringLiteral("%1 sin PRIMARY KEY (id)").arg(tabla);
+    }
+  }
+  for (const auto &reglaIdx : reglasIndicesDuplicados()) {
+    const QString tLow = QString::fromLatin1(reglaIdx.tabla).toLower();
+    if (indices.contains(tLow) &&
+        indices[tLow].contains(QString::fromLatin1(reglaIdx.indiceSobrar)) &&
+        indices[tLow].contains(QString::fromLatin1(reglaIdx.indiceRequerido))) {
+      discrepancias << QStringLiteral("Índice duplicado %1.%2")
+                           .arg(QString::fromLatin1(reglaIdx.tabla),
+                                QString::fromLatin1(reglaIdx.indiceSobrar));
+    }
+  }
 
   return discrepancias;
 }

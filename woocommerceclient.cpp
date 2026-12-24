@@ -13,6 +13,7 @@
 #include <QNetworkRequest>
 #include <QPainter>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QUrlQuery>
 
@@ -228,8 +229,11 @@ void WooCommerceClient::setConfiguracion(const WooCommerceConfig &cfg) {
   const QString urlAnterior = normalizarUrlBase(m_config.urlTienda);
   const QString urlNueva = normalizarUrlBase(cfg.urlTienda);
   if (urlAnterior != urlNueva || m_config.modoApi != cfg.modoApi) {
-    // Reiniciar la autodetección de ruta si cambia el servidor o el modo elegido
+    // Reiniciar la autodetección de ruta y la caché de marcas si cambia el servidor o el modo elegido
     m_rutaDetectada.clear();
+    m_cacheMarcas.clear();
+    m_marcasCargadas = false;
+    m_marcasApiNoDisponible = false;
   }
   m_config = cfg;
 }
@@ -641,6 +645,171 @@ void WooCommerceClient::crearCategoria(const QString &nombre, int parentId,
                  QueryParams(), body, std::move(cb));
 }
 
+// ── Marcas nativas (/wc/v3/products/brands) ──
+
+void WooCommerceClient::listarMarcas(int pagina, int porPagina, Callback cb) {
+  QueryParams params;
+  params.append({QStringLiteral("page"), QString::number(qMax(1, pagina))});
+  params.append(
+      {QStringLiteral("per_page"), QString::number(qBound(1, porPagina, 100))});
+  enviarPeticion(QStringLiteral("GET"), QStringLiteral("products/brands"),
+                 params, QJsonObject(), std::move(cb));
+}
+
+void WooCommerceClient::listarTodasLasMarcas(
+    std::function<void(bool ok, const QJsonArray &marcas,
+                       const QString &error)> cb) {
+  auto acumulado = std::make_shared<QJsonArray>();
+  descargarPaginaMarcas(1, acumulado, std::move(cb));
+}
+
+void WooCommerceClient::descargarPaginaMarcas(
+    int pagina, std::shared_ptr<QJsonArray> acumulado,
+    std::function<void(bool ok, const QJsonArray &marcas,
+                       const QString &error)> cb) {
+  constexpr int kMaxPaginasMarcas = 20;
+  constexpr int kPorPagina = 100;
+
+  QPointer<WooCommerceClient> self(this);
+  listarMarcas(
+      pagina, kPorPagina,
+      [self, pagina, acumulado, cb](const WooCommerceRespuesta &resp) {
+        if (!self)
+          return;
+        if (!resp.ok) {
+          if (cb)
+            cb(false, QJsonArray(), resp.error);
+          return;
+        }
+        const QJsonArray lote = resp.json.array();
+        for (const QJsonValue &v : lote) {
+          acumulado->append(v);
+        }
+
+        const bool hayMasPorHeader =
+            (resp.totalPaginas > 0 && pagina < resp.totalPaginas);
+        const bool hayMasPorTamano =
+            (resp.totalPaginas <= 0 && lote.size() == kPorPagina);
+        if (hayMasPorHeader || hayMasPorTamano) {
+          if (pagina < kMaxPaginasMarcas) {
+            self->descargarPaginaMarcas(pagina + 1, acumulado, cb);
+            return;
+          }
+          if (cb) {
+            cb(false, QJsonArray(),
+               tr("Descarga de marcas truncada: se alcanzó el límite de %1 páginas.")
+                   .arg(kMaxPaginasMarcas));
+          }
+          return;
+        }
+
+        if (cb)
+          cb(true, *acumulado, QString());
+      });
+}
+
+void WooCommerceClient::crearMarca(const QString &nombre, Callback cb) {
+  QJsonObject body;
+  body[QStringLiteral("name")] = nombre.trimmed();
+  enviarPeticion(QStringLiteral("POST"), QStringLiteral("products/brands"),
+                 QueryParams(), body, std::move(cb));
+}
+
+void WooCommerceClient::resolverMarcaWoo(
+    const QString &nombreMarca, std::function<void(int wcBrandId)> cb) {
+  const QString nombreLimpio = nombreMarca.trimmed();
+  const QString clave = nombreLimpio.toLower();
+  if (nombreLimpio.isEmpty() || clave == QLatin1String("sin fabricante") ||
+      m_marcasApiNoDisponible) {
+    if (cb)
+      cb(0);
+    return;
+  }
+
+  if (m_cacheMarcas.contains(clave)) {
+    if (cb)
+      cb(m_cacheMarcas.value(clave));
+    return;
+  }
+
+  QPointer<WooCommerceClient> self(this);
+  auto crearSiNoExiste = [self, nombreLimpio, clave, cb]() {
+    if (!self)
+      return;
+    if (self->m_cacheMarcas.contains(clave)) {
+      if (cb)
+        cb(self->m_cacheMarcas.value(clave));
+      return;
+    }
+    self->crearMarca(
+        nombreLimpio,
+        [self, nombreLimpio, clave, cb](const WooCommerceRespuesta &resp) {
+          if (!self)
+            return;
+          if (resp.ok) {
+            const int newId =
+                resp.json.object().value(QStringLiteral("id")).toInt();
+            if (newId > 0) {
+              self->m_cacheMarcas.insert(clave, newId);
+              if (cb)
+                cb(newId);
+              return;
+            }
+          } else {
+            // Si el término ya existe en WooCommerce, intentar extraer resource_id
+            const QJsonObject dataObj =
+                resp.json.object().value(QStringLiteral("data")).toObject();
+            const int existingId =
+                dataObj.value(QStringLiteral("resource_id")).toInt();
+            if (existingId > 0) {
+              self->m_cacheMarcas.insert(clave, existingId);
+              if (cb)
+                cb(existingId);
+              return;
+            }
+            if (resp.httpStatus == 404) {
+              self->m_marcasApiNoDisponible = true;
+            }
+            qWarning() << "No se pudo crear la marca WooCommerce" << nombreLimpio
+                       << ":" << resp.error;
+          }
+          if (cb)
+            cb(0);
+        });
+  };
+
+  if (m_marcasCargadas) {
+    crearSiNoExiste();
+    return;
+  }
+
+  listarTodasLasMarcas(
+      [self, crearSiNoExiste, cb](bool ok, const QJsonArray &marcas,
+                                  const QString &error) {
+        if (!self)
+          return;
+        if (!ok) {
+          // No bloquear la publicación del producto si la API de marcas no responde
+          self->m_marcasApiNoDisponible = true;
+          qWarning() << "No se pudieron listar las marcas WooCommerce:" << error;
+          if (cb)
+            cb(0);
+          return;
+        }
+        self->m_marcasCargadas = true;
+        for (const QJsonValue &v : marcas) {
+          const QJsonObject obj = v.toObject();
+          const int id = obj.value(QStringLiteral("id")).toInt();
+          const QString n =
+              obj.value(QStringLiteral("name")).toString().trimmed().toLower();
+          if (id > 0 && !n.isEmpty()) {
+            self->m_cacheMarcas.insert(n, id);
+          }
+        }
+        crearSiNoExiste();
+      });
+}
+
 QString WooCommerceClient::mapearClaseIvaWoo(int iva) {
   if (iva == 0)
     return QStringLiteral("zero-rate");
@@ -651,28 +820,162 @@ QString WooCommerceClient::mapearClaseIvaWoo(int iva) {
   return QString(); // Tasa estándar (21%)
 }
 
+bool WooCommerceClient::esGtinValido(const QString &cod) {
+  static const QRegularExpression reGtin(QStringLiteral("^\\d{8}$|^\\d{12,14}$"));
+  return reGtin.match(cod.trimmed()).hasMatch();
+}
+
+QString WooCommerceClient::limpiarTituloWeb(const QString &titulo) {
+  QString out = titulo.trimmed();
+  if (out.isEmpty())
+    return out;
+
+  struct ReglaAbrev {
+    QRegularExpression regex;
+    const char *reemplazo;
+  };
+  static const QVector<ReglaAbrev> reglas = {
+      {QRegularExpression(QStringLiteral("(\\d)\\s*(?:cap|c)\\.(?=\\s|$)"),
+                          QRegularExpression::CaseInsensitiveOption),
+       "\\1 cápsulas"},
+      {QRegularExpression(QStringLiteral("(\\d)\\s*v\\.(?=\\s|$)"),
+                          QRegularExpression::CaseInsensitiveOption),
+       "\\1 viales"},
+      {QRegularExpression(QStringLiteral("(\\d)\\s*(?:sob|s)\\.(?=\\s|$)"),
+                          QRegularExpression::CaseInsensitiveOption),
+       "\\1 sobres"},
+      {QRegularExpression(QStringLiteral("(\\d)\\s*p\\.(?=\\s|$)"),
+                          QRegularExpression::CaseInsensitiveOption),
+       "\\1 perlas"},
+      {QRegularExpression(QStringLiteral("(\\d)\\s*comp\\.(?=\\s|$)"),
+                          QRegularExpression::CaseInsensitiveOption),
+       "\\1 comprimidos"},
+      {QRegularExpression(QStringLiteral("(\\d)\\s*ml\\.(?=\\s|$)"),
+                          QRegularExpression::CaseInsensitiveOption),
+       "\\1 ml"},
+      {QRegularExpression(QStringLiteral("(\\d)\\s*gr\\.(?=\\s|$)"),
+                          QRegularExpression::CaseInsensitiveOption),
+       "\\1 g"},
+  };
+  for (const auto &r : reglas) {
+    out.replace(r.regex, QString::fromUtf8(r.reemplazo));
+  }
+  return out;
+}
+
+QString WooCommerceClient::limpiarHtmlDescripcion(const QString &html) {
+  QString s = html.trimmed();
+  if (s.isEmpty())
+    return QString();
+
+  // Si no parece contener etiquetas HTML, devolver el texto plano tal cual
+  if (!s.contains(QLatin1Char('<')) || !s.contains(QLatin1Char('>'))) {
+    return s;
+  }
+
+  // Extraer solo el contenido de <body> si proviene de QTextEdit::toHtml()
+  static const QRegularExpression reBody(
+      QStringLiteral("<body[^>]*>(.*)</body>"),
+      QRegularExpression::CaseInsensitiveOption |
+          QRegularExpression::DotMatchesEverythingOption);
+  const QRegularExpressionMatch mBody = reBody.match(s);
+  if (mBody.hasMatch()) {
+    s = mBody.captured(1);
+  }
+
+  // Eliminar <!DOCTYPE>, <head>...</head>, <style>...</style> y <script>...</script>
+  static const QRegularExpression reDoctype(
+      QStringLiteral("<!DOCTYPE[^>]*>"),
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression reHead(
+      QStringLiteral("<head\\b[^>]*>.*?</head>"),
+      QRegularExpression::CaseInsensitiveOption |
+          QRegularExpression::DotMatchesEverythingOption);
+  static const QRegularExpression reStyle(
+      QStringLiteral("<style\\b[^>]*>.*?</style>"),
+      QRegularExpression::CaseInsensitiveOption |
+          QRegularExpression::DotMatchesEverythingOption);
+  static const QRegularExpression reScript(
+      QStringLiteral("<script\\b[^>]*>.*?</script>"),
+      QRegularExpression::CaseInsensitiveOption |
+          QRegularExpression::DotMatchesEverythingOption);
+  s.remove(reDoctype);
+  s.remove(reHead);
+  s.remove(reStyle);
+  s.remove(reScript);
+
+  // Normalizar <b>/<i> a <strong>/<em>
+  static const QRegularExpression reBOpen(
+      QStringLiteral("<b(\\s+[^>]*)?>"),
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression reBClose(
+      QStringLiteral("</b>"), QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression reIOpen(
+      QStringLiteral("<i(\\s+[^>]*)?>"),
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression reIClose(
+      QStringLiteral("</i>"), QRegularExpression::CaseInsensitiveOption);
+  s.replace(reBOpen, QStringLiteral("<strong>"));
+  s.replace(reBClose, QStringLiteral("</strong>"));
+  s.replace(reIOpen, QStringLiteral("<em>"));
+  s.replace(reIClose, QStringLiteral("</em>"));
+
+  // Conservar únicamente las etiquetas permitidas y descartar cualquier otra
+  static const QRegularExpression reCualquierTag(
+      QStringLiteral("</?([a-zA-Z0-9]+)(?:\\s+[^>]*)?>"));
+  QString limpia;
+  limpia.reserve(s.size());
+  int lastPos = 0;
+  auto it = reCualquierTag.globalMatch(s);
+  while (it.hasNext()) {
+    const QRegularExpressionMatch m = it.next();
+    limpia.append(s.mid(lastPos, m.capturedStart() - lastPos));
+    const QString fullTag = m.captured(0);
+    const QString tagName = m.captured(1).toLower();
+    if (tagName == QLatin1String("p") || tagName == QLatin1String("strong") ||
+        tagName == QLatin1String("em") || tagName == QLatin1String("ul") ||
+        tagName == QLatin1String("li")) {
+      const bool esCierre = fullTag.startsWith(QLatin1String("</"));
+      limpia.append(esCierre ? QStringLiteral("</%1>").arg(tagName)
+                             : QStringLiteral("<%1>").arg(tagName));
+    } else if (tagName == QLatin1String("br")) {
+      limpia.append(QStringLiteral("<br>"));
+    }
+    lastPos = m.capturedEnd();
+  }
+  limpia.append(s.mid(lastPos));
+  return limpia.trimmed();
+}
+
 QJsonObject WooCommerceClient::construirPayloadProducto(
     const QString &cod, const QString &descripcionTpv, const QString &notas,
     double pvp, int iva, int stockWeb, int familiaId, int wcCategoryId,
     const QString &fabricanteNombre, const DatosOnlineArticulo &online,
     bool publicar, const QString &updatedAtStr, AccionImagenWoo accionImagen,
-    int wcMediaId, bool preciosConIva) {
+    int wcMediaId, bool preciosConIva, const QString &formato,
+    double cantFormato, int wcBrandId) {
   QJsonObject obj;
+  const QString codLimpio = cod.trimmed();
   const QString nombre = online.nombreOnline.trimmed().isEmpty()
-                             ? descripcionTpv.trimmed()
+                             ? limpiarTituloWeb(descripcionTpv)
                              : online.nombreOnline.trimmed();
   obj[QStringLiteral("name")] = nombre;
-  obj[QStringLiteral("sku")] = cod.trimmed();
+  obj[QStringLiteral("sku")] = codLimpio;
+  // GTIN para Google Merchant Center si el código es EAN-8, UPC-A, EAN-13 o GTIN-14
+  if (esGtinValido(codLimpio)) {
+    obj[QStringLiteral("global_unique_id")] = codLimpio;
+  }
   obj[QStringLiteral("type")] = QStringLiteral("simple");
   obj[QStringLiteral("status")] =
       publicar ? QStringLiteral("publish") : QStringLiteral("draft");
   obj[QStringLiteral("featured")] = online.destacadoOnline;
 
-  const QString desc = online.descripcionOnline.trimmed().isEmpty()
-                           ? notas
-                           : online.descripcionOnline;
-  if (!desc.trimmed().isEmpty()) {
-    obj[QStringLiteral("description")] = desc;
+  const QString descCruda = online.descripcionOnline.trimmed().isEmpty()
+                                ? notas
+                                : online.descripcionOnline;
+  const QString descLimpia = limpiarHtmlDescripcion(descCruda);
+  if (!descLimpia.isEmpty()) {
+    obj[QStringLiteral("description")] = descLimpia;
   }
 
   double precioBase = (online.precioOnline > 0.0) ? online.precioOnline : pvp;
@@ -718,7 +1021,16 @@ QJsonObject WooCommerceClient::construirPayloadProducto(
     obj[QStringLiteral("categories")] = cats;
   }
 
-  // Gestión explícita de la imagen destacada del producto (nunca se toca 'brands')
+  // Marca nativa de WooCommerce (/wc/v3/products/brands) para Google Merchant Center
+  if (wcBrandId > 0) {
+    QJsonArray brands;
+    QJsonObject brand;
+    brand[QStringLiteral("id")] = wcBrandId;
+    brands.append(brand);
+    obj[QStringLiteral("brands")] = brands;
+  }
+
+  // Gestión explícita de la imagen destacada del producto
   if (accionImagen == AccionImagenWoo::AsignarMediaId && wcMediaId > 0) {
     QJsonArray imgs;
     QJsonObject img;
@@ -729,7 +1041,7 @@ QJsonObject WooCommerceClient::construirPayloadProducto(
     obj[QStringLiteral("images")] = QJsonArray();
   }
 
-  // Metadatos compatibles con shop.emeicjac.com (sin tocar nunca 'brands')
+  // Metadatos compatibles con shop.emeicjac.com y Google for WooCommerce
   QJsonArray meta;
   auto addMeta = [&meta](const QString &key, const QString &val) {
     QJsonObject m;
@@ -742,6 +1054,13 @@ QJsonObject WooCommerceClient::construirPayloadProducto(
   }
   if (familiaId > 0) {
     addMeta(QStringLiteral("_nube_familia_id"), QString::number(familiaId));
+  }
+  if (!formato.trimmed().isEmpty()) {
+    addMeta(QStringLiteral("_nube_formato"), formato.trimmed());
+  }
+  if (cantFormato > 0.0) {
+    addMeta(QStringLiteral("_nube_cantformato"),
+            QString::number(cantFormato, 'g', 10));
   }
   addMeta(QStringLiteral("_nube_descuento_online"),
           QString::number(online.descuentoOnline, 'f', 2));

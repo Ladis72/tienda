@@ -258,6 +258,19 @@ void VerificadorBaseDatos::inicializarComprobaciones()
         c.totalErrores = 0;
         m_comprobaciones.append(c);
     }
+
+    // 16. Tipos de datos exactos (DECIMAL), longitudes de descripción, PK e índices duplicados
+    {
+        ComprobacionBD c;
+        c.id = "esquema_tipos_datos";
+        c.titulo = tr("Tipos de datos (DECIMAL), longitudes (VARCHAR 255), PK e índices duplicados");
+        c.consultaCheck = "DYNAMIC_TIPOS_DATOS_CHECK";
+        c.consultaFix = "DYNAMIC_TIPOS_DATOS_FIX";
+        c.consultaDetalle = "";
+        c.esCorregible = true;
+        c.totalErrores = 0;
+        m_comprobaciones.append(c);
+    }
 }
 
 /**
@@ -332,6 +345,15 @@ void VerificadorBaseDatos::ejecutarAnalisis()
 
         if (c.id == "esquema_catalogo_online") {
             const QStringList discrepancias = baseDatos::verificarEsquemaCatalogoOnline(db);
+            c.totalErrores = discrepancias.size();
+            c.detalles = discrepancias;
+            erroresTotales += c.totalErrores;
+            qDebug() << "Check" << c.id << "completado en" << timerCheck.elapsed() << "ms — Errores:" << c.totalErrores;
+            continue;
+        }
+
+        if (c.id == "esquema_tipos_datos") {
+            const QStringList discrepancias = baseDatos::verificarTiposDatosYLongitudes(db);
             c.totalErrores = discrepancias.size();
             c.detalles = discrepancias;
             erroresTotales += c.totalErrores;
@@ -511,6 +533,9 @@ void VerificadorBaseDatos::on_pushButtonCorregir_clicked()
     bool ejecutarCatalogoDdl = false;
     QString tituloCatalogoDdl;
     int totalCatalogoDdl = 0;
+    bool ejecutarTiposDatosDdl = false;
+    QString tituloTiposDatosDdl;
+    int totalTiposDatosDdl = 0;
 
     db.transaction();
     bool todoOk = true;
@@ -629,6 +654,13 @@ void VerificadorBaseDatos::on_pushButtonCorregir_clicked()
                 continue;
             }
 
+            if (c.id == "esquema_tipos_datos") {
+                ejecutarTiposDatosDdl = true;
+                tituloTiposDatosDdl = c.titulo;
+                totalTiposDatosDdl = c.totalErrores;
+                continue;
+            }
+
             QSqlQuery q(db);
             // Soporte para múltiples consultas separadas por ';' en una sola corrección
             QStringList consultas = c.consultaFix.split(';', Qt::SkipEmptyParts);
@@ -681,6 +713,12 @@ void VerificadorBaseDatos::on_pushButtonCorregir_clicked()
             baseDatos::asegurarColumnasOnlineFamilias(db);
             baseDatos::asegurarTablaPedidosWoo(db);
             correccionesRealizadas.append(QString("%1 (%2 ajustes)").arg(tituloCatalogoDdl).arg(totalCatalogoDdl));
+        }
+
+        if (ejecutarTiposDatosDdl) {
+            // Forzar comprobación aunque ya se ejecutara en el arranque de esta sesión
+            baseDatos::asegurarTiposDatosYLongitudes(db, true);
+            correccionesRealizadas.append(QString("%1 (%2 ajustes)").arg(tituloTiposDatosDdl).arg(totalTiposDatosDdl));
         }
 
         // Registrar las correcciones en el log de auditoría local tras confirmar la transacción

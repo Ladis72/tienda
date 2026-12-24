@@ -157,6 +157,8 @@ void SyncManager::crearTablasSyncLocal() {
   baseDatos::asegurarColumnasOnlineClientes(db);
   // Asegurar tabla de pedidos online importados (local)
   baseDatos::asegurarTablaPedidosWoo(db);
+  // Migrar de forma segura e idempotente tipos de datos (DECIMAL), longitudes y PK/índices duplicados
+  baseDatos::asegurarTiposDatosYLongitudes(db);
 
   q.exec("CREATE TABLE IF NOT EXISTS sync_cola ("
          "  id          BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,"
@@ -2615,6 +2617,8 @@ void SyncManager::prepararTablasRemotas() {
   baseDatos::asegurarColumnasOnlineClientes(dbNube);
   // Asegurar tabla de pedidos online importados en la nube
   baseDatos::asegurarTablaPedidosWoo(dbNube);
+  // Migrar de forma segura e idempotente tipos de datos (DECIMAL), longitudes e índices duplicados en la nube
+  baseDatos::asegurarTiposDatosYLongitudes(dbNube);
 
   // ── Tablas de sincronización en la nube ────────────────────────────────
   // sync_unificaciones: recibe las fusiones de maestros de cualquier tienda.

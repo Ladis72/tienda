@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include "base_datos.h"
+#include <QHash>
 #include <QObject>
 #include <QPair>
 #include <QString>
@@ -142,11 +143,32 @@ public:
                          const QString &error)> cb);
   void crearCategoria(const QString &nombre, int parentId, Callback cb);
 
+  // ── Marcas nativas (/wc/v3/products/brands) ──
+  void listarMarcas(int pagina, int porPagina, Callback cb);
+  /// @brief Recorre paginadamente todas las marcas de WooCommerce (máx. 20 páginas).
+  void listarTodasLasMarcas(
+      std::function<void(bool ok, const QJsonArray &marcas,
+                         const QString &error)> cb);
+  void crearMarca(const QString &nombre, Callback cb);
+  /// @brief Busca o crea la marca nativa en WooCommerce usando caché local por sesión.
+  /// Devuelve 0 (sin bloquear la publicación) si está vacía, es "Sin fabricante" o falla la API.
+  void resolverMarcaWoo(const QString &nombreMarca,
+                        std::function<void(int wcBrandId)> cb);
+
   /// @brief Mapea el % de IVA del TPV al slug de clase fiscal real de WooCommerce.
   static QString mapearClaseIvaWoo(int iva);
 
-  /// @brief Construye el JSON de producto compatible con shop.emeicjac.com.
-  /// Nunca incluye 'brands' para no sobrescribir las marcas ya existentes en la web.
+  /// @brief Comprueba si el código cumple formato GTIN (8, 12, 13 o 14 dígitos).
+  static bool esGtinValido(const QString &cod);
+
+  /// @brief Expande abreviaturas habituales del TPV para generar un título web limpio.
+  static QString limpiarTituloWeb(const QString &titulo);
+
+  /// @brief Limpia el HTML generado por Qt (qrichtext), dejando solo etiquetas semánticas básicas.
+  static QString limpiarHtmlDescripcion(const QString &html);
+
+  /// @brief Construye el JSON de producto compatible con shop.emeicjac.com y Google Merchant Center.
+  /// La clave 'brands' solo se incluye cuando wcBrandId > 0.
   /// La clave 'images' solo se incluye cuando accionImagen != AccionImagenWoo::NoTocar.
   static QJsonObject construirPayloadProducto(
       const QString &cod, const QString &descripcionTpv, const QString &notas,
@@ -154,7 +176,9 @@ public:
       const QString &fabricanteNombre, const DatosOnlineArticulo &online,
       bool publicar, const QString &updatedAtStr = QString(),
       AccionImagenWoo accionImagen = AccionImagenWoo::NoTocar,
-      int wcMediaId = 0, bool preciosConIva = true);
+      int wcMediaId = 0, bool preciosConIva = true,
+      const QString &formato = QString(), double cantFormato = 0.0,
+      int wcBrandId = 0);
 
   /// @brief Construye el JSON de cliente compatible con WooCommerce (/wc/v3/customers).
   static QJsonObject construirPayloadCliente(
@@ -240,10 +264,20 @@ private:
       std::function<void(bool ok, const QJsonArray &categorias,
                          const QString &error)> cb);
 
+  /// @brief Helper recursivo para descargar todas las páginas de marcas.
+  void descargarPaginaMarcas(
+      int pagina, std::shared_ptr<QJsonArray> acumulado,
+      std::function<void(bool ok, const QJsonArray &marcas,
+                         const QString &error)> cb);
+
   WooCommerceConfig m_config;
   QNetworkAccessManager m_nam;
   /// Caché de ruta detectada automáticamente ("wp_json" o "rest_route") cuando modoApi == "auto"
   QString m_rutaDetectada;
+  /// Caché de sesión de marcas nativas WooCommerce (nombre en minúsculas -> term_id)
+  QHash<QString, int> m_cacheMarcas;
+  bool m_marcasCargadas = false;
+  bool m_marcasApiNoDisponible = false;
 };
 
 #endif // WOOCOMMERCECLIENT_H

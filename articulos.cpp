@@ -1719,7 +1719,9 @@ void Articulos::on_pushButtonModificar_clicked() {
             recAntes.value("iva").toInt(), 0, recAntes.value("familia").toInt(),
             recAntes.value("fam_wc_cat_id").toInt(),
             recAntes.value("fab_nombre").toString().trimmed(), onlineAntes,
-            onlineAntes.disponibleOnline, QString());
+            onlineAntes.disponibleOnline, QString(), AccionImagenWoo::NoTocar,
+            0, true, recAntes.value("formato").toString().trimmed(),
+            recAntes.value("cantformato").toDouble());
       }
     }
 
@@ -1804,11 +1806,15 @@ void Articulos::on_pushButtonModificar_clicked() {
         }
       }
 
+      QString cantFormatoStr = datos.at(17).trimmed();
+      cantFormatoStr.replace(',', '.');
       const QJsonObject payloadWebDespues =
           WooCommerceClient::construirPayloadProducto(
               cod, datos.at(1).trimmed(), datos.at(15), pvpEfectivoDespues,
               datos.at(3).toInt(), 0, famDespues, wcCatDespues, fabDespues,
-              datosOnline, datosOnline.disponibleOnline, QString());
+              datosOnline, datosOnline.disponibleOnline, QString(),
+              AccionImagenWoo::NoTocar, 0, true, datos.at(16).trimmed(),
+              cantFormatoStr.toDouble());
 
       bool cambioFoto = false;
       const QString fotoDespues = datos.at(14).trimmed();
@@ -2977,6 +2983,8 @@ void Articulos::sincronizarArticuloConWooCommerce(
   int wcCategoryId = 0;
   QString fabricanteNombre;
   QString updatedAtStr;
+  QString formato;
+  double cantFormato = 0.0;
   QString fotoBd;
   int wcIdActual = online.wcProductId;
   int wcMediaIdActual = online.wcMediaId;
@@ -2986,7 +2994,7 @@ void Articulos::sincronizarArticuloConWooCommerce(
   qArt.prepare(
       "SELECT a.descripcion, a.notas, a.pvp, a.iva, a.familia, f.wc_category_id, "
       "fab.nombre, a.updated_at, a.foto, a.wc_product_id, a.wc_media_id, "
-      "a.wc_media_hash "
+      "a.wc_media_hash, a.formato, a.cantformato "
       "FROM articulos a "
       "LEFT JOIN familias f ON a.familia = f.id "
       "LEFT JOIN fabricantes fab ON a.fabricante = fab.id "
@@ -3012,6 +3020,8 @@ void Articulos::sincronizarArticuloConWooCommerce(
       wcMediaIdActual = qArt.value(10).toInt();
     if (wcMediaHashActual.isEmpty() && !qArt.value(11).isNull())
       wcMediaHashActual = qArt.value(11).toString().trimmed();
+    formato = qArt.value(12).toString().trimmed();
+    cantFormato = qArt.value(13).toDouble();
   }
 
   // En modo automático: permitir si está disponible online, si debe pasar a borrador
@@ -3078,7 +3088,7 @@ void Articulos::sincronizarArticuloConWooCommerce(
                "• Stock web: %3 uds. (%4)\n"
                "• Imagen: %5\n\n"
                "Recuerda guardar la ficha si has hecho cambios locales antes de publicar.\n"
-               "No se modificarán las marcas existentes en la web.\n¿Continuar?")
+               "Se sincronizarán GTIN, título limpio, precio por unidad y marca nativa si están disponibles.\n¿Continuar?")
                 .arg(accionTxt, publicar ? tr("Publicado") : tr("Borrador"))
                 .arg(stockWeb)
                 .arg(cfg.origenStock == QLatin1String("nube_total") ? tr("Nube") : tr("Local"),
@@ -3096,38 +3106,141 @@ void Articulos::sincronizarArticuloConWooCommerce(
   }
 
   QPointer<Articulos> self(this);
+  // Estado mutable compartido para poder recuperarse de un wc_product_id obsoleto
+  // (error woocommerce_rest_product_invalid_id) sin entrar en bucle de reintentos.
+  auto wcMediaIdRef = std::make_shared<int>(wcMediaIdActual);
+  auto wcMediaHashRef = std::make_shared<QString>(wcMediaHashActual);
+  auto yaReintentoIdInvalido = std::make_shared<bool>(false);
+  auto buscarPorSkuYResolver =
+      std::make_shared<std::function<void(const QString &)>>();
+
+  auto esProductoInvalidoWoo = [](const WooCommerceRespuesta &resp) {
+    return resp.httpStatus == 404 &&
+           resp.error.contains(
+               QStringLiteral("woocommerce_rest_product_invalid_id"),
+               Qt::CaseInsensitive);
+  };
+
+  auto limpiarEnlaceObsoleto = [self, cod, wcMediaIdRef, wcMediaHashRef]() {
+    *wcMediaIdRef = 0;
+    wcMediaHashRef->clear();
+
+    if (self && self->ui->lineEditCod->text().trimmed() == cod) {
+      self->m_wcProductIdActual = 0;
+      self->m_wcMediaIdActual = 0;
+      self->m_wcMediaHashActual.clear();
+    }
+
+    if (!conf)
+      return;
+    QSqlDatabase dbClear = QSqlDatabase::database(conf->getConexionLocal());
+    if (!dbClear.isValid() || !dbClear.isOpen())
+      return;
+
+    QSqlQuery qClear(dbClear);
+    qClear.prepare(QStringLiteral(
+        "UPDATE articulos "
+        "SET wc_product_id = NULL, wc_media_id = NULL, wc_media_hash = NULL "
+        "WHERE cod = ?"));
+    qClear.addBindValue(cod);
+    if (!qClear.exec()) {
+      qWarning() << "No se pudo limpiar el enlace WooCommerce obsoleto para"
+                 << cod << ":" << qClear.lastError().text();
+    }
+  };
+
+  auto manejarIdInvalido = [self, cod, silencioso, yaReintentoIdInvalido,
+                            limpiarEnlaceObsoleto,
+                            buscarPorSkuYResolver](int idObsoleto) {
+    *yaReintentoIdInvalido = true;
+    qWarning() << "El producto WC #" << idObsoleto << "para el artículo" << cod
+               << "no existe en WooCommerce (woocommerce_rest_product_invalid_id)."
+               << "Se limpia el enlace obsoleto.";
+    limpiarEnlaceObsoleto();
+
+    const bool esArticuloVisible =
+        (self && self->ui->lineEditCod->text().trimmed() == cod);
+
+    if (!silencioso && self) {
+      const auto respuesta = QMessageBox::question(
+          self, tr("Producto no encontrado en WooCommerce"),
+          tr("El producto WooCommerce #%1 ya no existe en la tienda online "
+             "(ID no válido).\n\n"
+             "Se ha limpiado el enlace antiguo en este equipo.\n"
+             "¿Deseas buscar el artículo por SKU '%2' o crearlo de nuevo ahora?")
+              .arg(idObsoleto)
+              .arg(cod),
+          QMessageBox::Yes | QMessageBox::No);
+      if (respuesta != QMessageBox::Yes) {
+        self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
+        if (esArticuloVisible && self->ui->labelEstadoWcArticulo) {
+          self->ui->labelEstadoWcArticulo->setText(
+              tr("Sin enlazar en WooCommerce (ID #%1 obsoleto limpiado)")
+                  .arg(idObsoleto));
+        }
+        if (auto *sm = SyncManager::instance()) {
+          sm->sincronizar();
+        }
+        return;
+      }
+    }
+
+    if (esArticuloVisible && self && self->ui->labelEstadoWcArticulo) {
+      self->ui->labelEstadoWcArticulo->setText(
+          tr("⏳ ID #%1 no válido; buscando por SKU '%2'...")
+              .arg(idObsoleto)
+              .arg(cod));
+    }
+
+    if (*buscarPorSkuYResolver) {
+      (*buscarPorSkuYResolver)(
+          tr("ID anterior #%1 obsoleto").arg(idObsoleto));
+    }
+  };
+
   auto construirBody = [cod, descTpv, notas, pvp, iva, stockWeb, familiaId,
                         wcCategoryId, fabricanteNombre, online, publicar,
-                        updatedAtStr, cfg](AccionImagenWoo accionImg, int mediaId) {
+                        updatedAtStr, cfg, formato,
+                        cantFormato](AccionImagenWoo accionImg, int mediaId,
+                                     int wcBrandId) {
     return WooCommerceClient::construirPayloadProducto(
         cod, descTpv, notas, pvp, iva, stockWeb, familiaId, wcCategoryId,
         fabricanteNombre, online, publicar, updatedAtStr, accionImg, mediaId,
-        cfg.preciosConIva);
+        cfg.preciosConIva, formato, cantFormato, wcBrandId);
   };
 
   auto finalizarProducto =
-      [self, cod, silencioso, publicar, cfg, construirBody](
+      [self, cod, silencioso, publicar, cfg, fabricanteNombre, construirBody,
+       yaReintentoIdInvalido, esProductoInvalidoWoo, manejarIdInvalido](
           int wcIdExistente, AccionImagenWoo accionImg, int mediaIdEnviar,
           bool actualizarMediaBd, int mediaIdGuardar,
           const QString &hashGuardar, int mediaIdEliminarSiOk,
           const QString &avisoExtra) {
-        if (!self)
+        if (!self || !self->m_wcClient)
           return;
-        const QJsonObject body = construirBody(accionImg, mediaIdEnviar);
-        auto alTerminar = [self, cod, wcIdExistente, silencioso, publicar, cfg,
-                           actualizarMediaBd, mediaIdGuardar, hashGuardar,
-                           mediaIdEliminarSiOk,
-                           avisoExtra](const WooCommerceRespuesta &resp) {
+        self->m_wcClient->resolverMarcaWoo(
+            fabricanteNombre,
+            [self, cod, wcIdExistente, silencioso, publicar, cfg, construirBody,
+             accionImg, mediaIdEnviar, actualizarMediaBd, mediaIdGuardar,
+             hashGuardar, mediaIdEliminarSiOk, avisoExtra,
+             yaReintentoIdInvalido, esProductoInvalidoWoo,
+             manejarIdInvalido](int wcBrandId) {
+              if (!self || !self->m_wcClient)
+                return;
+              const QJsonObject body =
+                  construirBody(accionImg, mediaIdEnviar, wcBrandId);
+              auto alTerminar = [self, cod, wcIdExistente, silencioso, publicar,
+                                 cfg, actualizarMediaBd, mediaIdGuardar,
+                                 hashGuardar, mediaIdEliminarSiOk, avisoExtra,
+                                 yaReintentoIdInvalido, esProductoInvalidoWoo,
+                                 manejarIdInvalido](
+                                    const WooCommerceRespuesta &resp) {
           if (!self)
             return;
           const bool esArticuloVisible =
               (self->ui->lineEditCod->text().trimmed() == cod);
-          if (!silencioso) {
-            self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
-          }
           if (!resp.ok) {
-            qWarning() << "Error sincronizando artículo" << cod
-                       << "con WooCommerce:" << resp.error;
+            // Limpiar cualquier imagen nueva que no llegó a enlazarse
             if (actualizarMediaBd && mediaIdGuardar > 0 &&
                 cfg.tieneCredencialesWpMedia() && self->m_wcClient) {
               self->m_wcClient->eliminarImagenWp(
@@ -3135,6 +3248,17 @@ void Articulos::sincronizarArticuloConWooCommerce(
                     qDebug() << "Medio WP huérfano limpiado tras error en" << cod;
                   });
             }
+            // Recuperación automática si el ID de producto guardado ya no existe en la web
+            if (wcIdExistente > 0 && !*yaReintentoIdInvalido &&
+                esProductoInvalidoWoo(resp)) {
+              manejarIdInvalido(wcIdExistente);
+              return;
+            }
+            if (!silencioso) {
+              self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
+            }
+            qWarning() << "Error sincronizando artículo" << cod
+                       << "con WooCommerce:" << resp.error;
             if (esArticuloVisible && self->ui->labelEstadoWcArticulo) {
               self->ui->labelEstadoWcArticulo->setText(
                   tr("⚠️ Error WooCommerce: %1").arg(resp.error));
@@ -3143,6 +3267,9 @@ void Articulos::sincronizarArticuloConWooCommerce(
               QMessageBox::warning(self, tr("Error WooCommerce"), resp.error);
             }
             return;
+          }
+          if (!silencioso) {
+            self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
           }
 
           const int idFinal = resp.json.object().value("id").toInt();
@@ -3162,8 +3289,8 @@ void Articulos::sincronizarArticuloConWooCommerce(
                 dbSave, cod, idFinal, actualizarMediaBd, mediaIdGuardar,
                 hashGuardar);
 
-            // Propagar a nubeCervantes si cambió el ID de producto o la imagen enlazada
-            if (cambioId || actualizarMediaBd) {
+            // Propagar a nubeCervantes si cambió el ID, la imagen o se recuperó de un ID obsoleto
+            if (cambioId || actualizarMediaBd || *yaReintentoIdInvalido) {
               if (auto *sm = SyncManager::instance()) {
                 sm->sincronizar();
               }
@@ -3213,14 +3340,27 @@ void Articulos::sincronizarArticuloConWooCommerce(
         } else {
           self->m_wcClient->crearProducto(body, alTerminar);
         }
+            });
       };
 
   auto resolverImagenYEnviar =
       [self, cod, cfg, fotoBd, rutaFotoLocal, hashLocal, fotoBdSinArchivoLocal,
-       wcMediaIdActual, wcMediaHashActual, silencioso,
-       finalizarProducto](int wcIdExistente, int webImageId) {
+       wcMediaIdRef, wcMediaHashRef, silencioso,
+       finalizarProducto](int wcIdExistente, int webImageId,
+                          const QString &avisoBase = QString()) {
         if (!self)
           return;
+
+        const int wcMediaIdActual = *wcMediaIdRef;
+        const QString wcMediaHashActual = *wcMediaHashRef;
+
+        auto combinarAviso = [&avisoBase](const QString &extra) -> QString {
+          if (avisoBase.isEmpty())
+            return extra;
+          if (extra.isEmpty())
+            return avisoBase;
+          return avisoBase + QStringLiteral(" · ") + extra;
+        };
 
         // Regla de seguridad: si la BD indica una foto que no existe en este equipo, no tocar la web
         if (fotoBdSinArchivoLocal) {
@@ -3228,7 +3368,7 @@ void Articulos::sincronizarArticuloConWooCommerce(
                                     .arg(fotoBd);
           qWarning() << aviso << "(cod:" << cod << ")";
           finalizarProducto(wcIdExistente, AccionImagenWoo::NoTocar, 0, false,
-                            0, QString(), 0, aviso);
+                            0, QString(), 0, combinarAviso(aviso));
           return;
         }
 
@@ -3242,22 +3382,23 @@ void Articulos::sincronizarArticuloConWooCommerce(
               aviso = tr("Foto quitada del producto (sin credenciales WP para borrar el archivo de la biblioteca).");
             }
             finalizarProducto(wcIdExistente, AccionImagenWoo::BorrarImagen, 0,
-                              true, 0, QString(), mediaBorrar, aviso);
+                              true, 0, QString(), mediaBorrar,
+                              combinarAviso(aviso));
           } else {
             const bool limpiarSucio =
                 (wcMediaIdActual > 0 || !wcMediaHashActual.isEmpty());
             finalizarProducto(wcIdExistente, AccionImagenWoo::NoTocar, 0,
-                              limpiarSucio, 0, QString(), 0, QString());
+                              limpiarSucio, 0, QString(), 0, avisoBase);
           }
           return;
         }
 
-        // Caso 1: Adopción inicial (los 22 artículos ya publicados con foto en la web)
+        // Caso 1: Adopción inicial (los artículos ya publicados con foto en la web)
         if (wcMediaIdActual <= 0 && wcMediaHashActual.isEmpty() &&
             wcIdExistente > 0 && webImageId > 0) {
           finalizarProducto(wcIdExistente, AccionImagenWoo::NoTocar, 0, true,
                             webImageId, hashLocal, 0,
-                            tr("Foto web existente adoptada"));
+                            combinarAviso(tr("Foto web existente adoptada")));
           return;
         }
 
@@ -3266,10 +3407,10 @@ void Articulos::sincronizarArticuloConWooCommerce(
           if (wcIdExistente <= 0 || webImageId == 0) {
             finalizarProducto(wcIdExistente, AccionImagenWoo::AsignarMediaId,
                               wcMediaIdActual, false, 0, QString(), 0,
-                              QString());
+                              avisoBase);
           } else {
             finalizarProducto(wcIdExistente, AccionImagenWoo::NoTocar, 0, false,
-                              0, QString(), 0, QString());
+                              0, QString(), 0, avisoBase);
           }
           return;
         }
@@ -3278,7 +3419,9 @@ void Articulos::sincronizarArticuloConWooCommerce(
         if (!cfg.tieneCredencialesWpMedia()) {
           finalizarProducto(
               wcIdExistente, AccionImagenWoo::NoTocar, 0, false, 0, QString(),
-              0, tr("Sin credenciales de Medios WordPress; foto no subida."));
+              0,
+              combinarAviso(
+                  tr("Sin credenciales de Medios WordPress; foto no subida.")));
           return;
         }
 
@@ -3296,7 +3439,7 @@ void Articulos::sincronizarArticuloConWooCommerce(
         self->m_wcClient->subirImagenWp(
             rutaFotoLocal, nombreDestino,
             [self, cod, wcIdExistente, hashLocal, oldMediaId, silencioso,
-             finalizarProducto](const WooCommerceRespuesta &upResp) {
+             finalizarProducto, combinarAviso](const WooCommerceRespuesta &upResp) {
               if (!self)
                 return;
               if (!upResp.ok) {
@@ -3305,7 +3448,7 @@ void Articulos::sincronizarArticuloConWooCommerce(
                 qWarning() << "Error subiendo imagen de" << cod
                            << "a WordPress:" << upResp.error;
                 finalizarProducto(wcIdExistente, AccionImagenWoo::NoTocar, 0,
-                                  false, 0, QString(), 0, aviso);
+                                  false, 0, QString(), 0, combinarAviso(aviso));
                 return;
               }
               const int nuevoMediaId = upResp.json.object().value("id").toInt();
@@ -3313,7 +3456,8 @@ void Articulos::sincronizarArticuloConWooCommerce(
                 finalizarProducto(
                     wcIdExistente, AccionImagenWoo::NoTocar, 0, false, 0,
                     QString(), 0,
-                    tr("WordPress no devolvió un ID válido para la imagen."));
+                    combinarAviso(tr(
+                        "WordPress no devolvió un ID válido para la imagen.")));
                 return;
               }
               const int eliminarLuego =
@@ -3321,7 +3465,7 @@ void Articulos::sincronizarArticuloConWooCommerce(
                                                                  : 0;
               finalizarProducto(wcIdExistente, AccionImagenWoo::AsignarMediaId,
                                 nuevoMediaId, true, nuevoMediaId, hashLocal,
-                                eliminarLuego, QString());
+                                eliminarLuego, combinarAviso(QString()));
             });
       };
 
@@ -3332,44 +3476,15 @@ void Articulos::sincronizarArticuloConWooCommerce(
     return imgs.first().toObject().value(QStringLiteral("id")).toInt();
   };
 
-  if (wcIdActual > 0) {
-    const bool necesitaConsultarWeb =
-        (!hashLocal.isEmpty() && wcMediaIdActual <= 0 &&
-         wcMediaHashActual.isEmpty()) ||
-        (fotoBd.isEmpty() && wcMediaIdActual <= 0);
-    if (necesitaConsultarWeb) {
-      m_wcClient->obtenerProducto(
-          wcIdActual,
-          [self, cod, wcIdActual, resolverImagenYEnviar, extraerWebImageId,
-           silencioso](const WooCommerceRespuesta &resp) {
-            if (!self)
-              return;
-            if (!resp.ok) {
-              qWarning() << "Error consultando producto WC #" << wcIdActual
-                         << "para" << cod << ":" << resp.error;
-              if (!silencioso) {
-                self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
-                QMessageBox::warning(self, tr("Error WooCommerce"), resp.error);
-              }
-              if (self->ui->labelEstadoWcArticulo) {
-                self->ui->labelEstadoWcArticulo->setText(
-                    tr("⚠️ Error WooCommerce: %1").arg(resp.error));
-              }
-              return;
-            }
-            const int webImgId = extraerWebImageId(resp.json.object());
-            resolverImagenYEnviar(wcIdActual, webImgId);
-          });
-    } else {
-      // No se consultó la web (-1 = desconocido): no reenviar 'images' para preservar la galería
-      resolverImagenYEnviar(wcIdActual, -1);
-    }
-  } else {
+  *buscarPorSkuYResolver = [self, cod, resolverImagenYEnviar, extraerWebImageId,
+                            silencioso](const QString &avisoBase) {
+    if (!self || !self->m_wcClient)
+      return;
     // Evitar duplicados: comprobar antes por SKU si ya existe en la web
-    m_wcClient->listarProductos(
+    self->m_wcClient->listarProductos(
         1, 1, QString(), cod,
-        [self, cod, resolverImagenYEnviar, extraerWebImageId,
-         silencioso](const WooCommerceRespuesta &resp) {
+        [self, cod, resolverImagenYEnviar, extraerWebImageId, silencioso,
+         avisoBase](const WooCommerceRespuesta &resp) {
           if (!self)
             return;
           if (!resp.ok) {
@@ -3395,8 +3510,50 @@ void Articulos::sincronizarArticuloConWooCommerce(
             wcEncontrado = pObj.value("id").toInt();
             webImgId = extraerWebImageId(pObj);
           }
-          resolverImagenYEnviar(wcEncontrado, webImgId);
+          resolverImagenYEnviar(wcEncontrado, webImgId, avisoBase);
         });
+  };
+
+  if (wcIdActual > 0) {
+    const bool necesitaConsultarWeb =
+        (!hashLocal.isEmpty() && wcMediaIdActual <= 0 &&
+         wcMediaHashActual.isEmpty()) ||
+        (fotoBd.isEmpty() && wcMediaIdActual <= 0);
+    if (necesitaConsultarWeb) {
+      m_wcClient->obtenerProducto(
+          wcIdActual,
+          [self, cod, wcIdActual, resolverImagenYEnviar, extraerWebImageId,
+           silencioso, yaReintentoIdInvalido, esProductoInvalidoWoo,
+           manejarIdInvalido](const WooCommerceRespuesta &resp) {
+            if (!self)
+              return;
+            if (!resp.ok) {
+              // Recuperación automática si el ID de producto guardado ya no existe en la web
+              if (!*yaReintentoIdInvalido && esProductoInvalidoWoo(resp)) {
+                manejarIdInvalido(wcIdActual);
+                return;
+              }
+              qWarning() << "Error consultando producto WC #" << wcIdActual
+                         << "para" << cod << ":" << resp.error;
+              if (!silencioso) {
+                self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
+                QMessageBox::warning(self, tr("Error WooCommerce"), resp.error);
+              }
+              if (self->ui->labelEstadoWcArticulo) {
+                self->ui->labelEstadoWcArticulo->setText(
+                    tr("⚠️ Error WooCommerce: %1").arg(resp.error));
+              }
+              return;
+            }
+            const int webImgId = extraerWebImageId(resp.json.object());
+            resolverImagenYEnviar(wcIdActual, webImgId);
+          });
+    } else {
+      // No se consultó la web (-1 = desconocido): no reenviar 'images' para preservar la galería
+      resolverImagenYEnviar(wcIdActual, -1);
+    }
+  } else {
+    (*buscarPorSkuYResolver)(QString());
   }
 }
 

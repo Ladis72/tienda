@@ -115,6 +115,15 @@ public:
     static void asegurarColumnasOnlineFamilias(QSqlDatabase db);
     /// @brief Comprueba si `articulos` y `familias` tienen los enlaces WooCommerce requeridos.
     static QStringList verificarEsquemaCatalogoOnline(QSqlDatabase db);
+    /// @brief Migra de forma segura e idempotente tipos de datos (FLOAT/DOUBLE→DECIMAL),
+    /// longitudes de descripción (→VARCHAR(255)), default de arqueos.usuario,
+    /// claves primarias de albaranes/facturas e índices duplicados.
+    /// Agrupa todos los cambios en un único ALTER TABLE por tabla y solo se ejecuta
+    /// una vez por base de datos y sesión (salvo si forzar == true).
+    static void asegurarTiposDatosYLongitudes(QSqlDatabase db, bool forzar = false);
+    /// @brief Comprueba si quedan tipos de datos, longitudes, PK o índices duplicados por migrar.
+    /// Devuelve lista de discrepancias (vacía si la base de datos ya está al día).
+    static QStringList verificarTiposDatosYLongitudes(QSqlDatabase db);
     /// @brief Extrae de un QSqlRecord los campos de tienda online con valores por defecto seguros.
     static DatosOnlineArticulo extraerDatosOnline(const QSqlRecord &rec);
     /// @brief Calcula el hash SHA-256 hexadecimal (64 caracteres) del contenido de un archivo local.

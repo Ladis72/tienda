@@ -141,6 +141,8 @@ private:
     QString familiaNombre;
     int wcCategoryId = 0;
     QString fabricanteNombre;
+    QString formato;
+    double cantFormato = 0.0;
     QString updatedAtStr;
     QString fotoBd;
     QString rutaFotoLocal;

@@ -512,6 +512,8 @@ void DialogWooCommerce::cargarArticulosLocales() {
     loc.familiaNombre = rec.value("familia_nombre").toString().trimmed();
     loc.wcCategoryId = rec.value("fam_wc_cat_id").toInt();
     loc.fabricanteNombre = rec.value("fabricante_nombre").toString().trimmed();
+    loc.formato = rec.value("formato").toString().trimmed();
+    loc.cantFormato = rec.value("cantformato").toDouble();
     const QDateTime dtUpd = rec.value("updated_at").toDateTime();
     loc.updatedAtStr = dtUpd.isValid()
                            ? dtUpd.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
@@ -1150,7 +1152,7 @@ void DialogWooCommerce::on_pushButtonPublicarArticulos_clicked() {
              "• %1 producto(s) nuevo(s)\n"
              "• %2 actualización(es) de precio/stock/estado/foto\n"
              "• %3 producto(s) a borrador\n\n"
-             "%4\nNo se modificarán las marcas ya subidas en la web.\n¿Deseas continuar?")
+             "%4\nSe sincronizarán GTIN, título limpio, precio por unidad y marca nativa si están disponibles.\n¿Deseas continuar?")
               .arg(nCrear).arg(nAct).arg(nBorr).arg(infoImgConfirm),
           QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
     return;
@@ -1232,73 +1234,87 @@ void DialogWooCommerce::procesarSiguienteArticuloPublicar(int pos) {
           AccionImagenWoo accionImg, int mediaIdEnviar, bool actualizarMediaBd,
           int mediaIdGuardar, const QString &hashGuardar,
           int mediaIdEliminarSiOk, bool esSubidaFoto, bool esBorradoFoto) {
-        if (!self)
+        if (!self || !self->m_wcClient)
           return;
-        const QJsonObject payload = WooCommerceClient::construirPayloadProducto(
-            loc.cod, loc.descripcionTpv, loc.notas, loc.pvp, loc.iva, stockWeb,
-            loc.familiaId, loc.wcCategoryId, loc.fabricanteNombre, loc.online,
-            publicar, loc.updatedAtStr, accionImg, mediaIdEnviar,
-            cfg.preciosConIva);
+        self->m_wcClient->resolverMarcaWoo(
+            loc.fabricanteNombre,
+            [self, pos, fila, loc, stockWeb, publicar, cfg, accionImg,
+             mediaIdEnviar, actualizarMediaBd, mediaIdGuardar, hashGuardar,
+             mediaIdEliminarSiOk, esSubidaFoto,
+             esBorradoFoto](int wcBrandId) {
+              if (!self)
+                return;
+              const QJsonObject payload =
+                  WooCommerceClient::construirPayloadProducto(
+                      loc.cod, loc.descripcionTpv, loc.notas, loc.pvp, loc.iva,
+                      stockWeb, loc.familiaId, loc.wcCategoryId,
+                      loc.fabricanteNombre, loc.online, publicar,
+                      loc.updatedAtStr, accionImg, mediaIdEnviar,
+                      cfg.preciosConIva, loc.formato, loc.cantFormato,
+                      wcBrandId);
 
-        auto alTerminar = [self, pos, fila, cfg, actualizarMediaBd,
-                           mediaIdGuardar, hashGuardar, mediaIdEliminarSiOk,
-                           esSubidaFoto,
-                           esBorradoFoto](const WooCommerceRespuesta &resp) {
-          if (!self)
-            return;
-          if (!resp.ok) {
-            ++self->m_artErrores;
-            self->m_artMensajesError
-                << tr("%1: %2").arg(fila.local.cod, resp.error);
-            // Evitar dejar huérfana la imagen recién subida a WP si falló crear/actualizar el producto
-            if (esSubidaFoto && mediaIdGuardar > 0 &&
-                cfg.tieneCredencialesWpMedia() && self->m_wcClient) {
-              self->m_wcClient->eliminarImagenWp(
-                  mediaIdGuardar, [](const WooCommerceRespuesta &) {});
-            }
-          } else {
-            const int wcIdResp = resp.json.object().value("id").toInt();
-            if (fila.estado == EstadoSyncArticulo::NuevoParaPublicar)
-              ++self->m_artCreados;
-            else if (fila.estado == EstadoSyncArticulo::PasarABorrador)
-              ++self->m_artBorrador;
-            else
-              ++self->m_artActualizados;
+              auto alTerminar = [self, pos, fila, cfg, actualizarMediaBd,
+                                 mediaIdGuardar, hashGuardar,
+                                 mediaIdEliminarSiOk, esSubidaFoto,
+                                 esBorradoFoto](const WooCommerceRespuesta &resp) {
+                if (!self)
+                  return;
+                if (!resp.ok) {
+                  ++self->m_artErrores;
+                  self->m_artMensajesError
+                      << tr("%1: %2").arg(fila.local.cod, resp.error);
+                  // Evitar dejar huérfana la imagen recién subida a WP si falló crear/actualizar el producto
+                  if (esSubidaFoto && mediaIdGuardar > 0 &&
+                      cfg.tieneCredencialesWpMedia() && self->m_wcClient) {
+                    self->m_wcClient->eliminarImagenWp(
+                        mediaIdGuardar, [](const WooCommerceRespuesta &) {});
+                  }
+                } else {
+                  const int wcIdResp = resp.json.object().value("id").toInt();
+                  if (fila.estado == EstadoSyncArticulo::NuevoParaPublicar)
+                    ++self->m_artCreados;
+                  else if (fila.estado == EstadoSyncArticulo::PasarABorrador)
+                    ++self->m_artBorrador;
+                  else
+                    ++self->m_artActualizados;
 
-            if (esSubidaFoto)
-              ++self->m_artFotosSubidas;
-            if (esBorradoFoto)
-              ++self->m_artFotosBorradas;
+                  if (esSubidaFoto)
+                    ++self->m_artFotosSubidas;
+                  if (esBorradoFoto)
+                    ++self->m_artFotosBorradas;
 
-            if (wcIdResp > 0 && conf) {
-              QSqlDatabase dbLoc = QSqlDatabase::database(conf->getConexionLocal());
-              baseDatos::actualizarEstadoMediaWoo(
-                  dbLoc, fila.local.cod, wcIdResp, actualizarMediaBd,
-                  mediaIdGuardar, hashGuardar);
-            }
+                  if (wcIdResp > 0 && conf) {
+                    QSqlDatabase dbLoc =
+                        QSqlDatabase::database(conf->getConexionLocal());
+                    baseDatos::actualizarEstadoMediaWoo(
+                        dbLoc, fila.local.cod, wcIdResp, actualizarMediaBd,
+                        mediaIdGuardar, hashGuardar);
+                  }
 
-            if (mediaIdEliminarSiOk > 0 && cfg.tieneCredencialesWpMedia() &&
-                self->m_wcClient) {
-              const QString codLog = fila.local.cod;
-              self->m_wcClient->eliminarImagenWp(
-                  mediaIdEliminarSiOk,
-                  [codLog](const WooCommerceRespuesta &delResp) {
-                    if (!delResp.ok) {
-                      qWarning() << "No se pudo borrar el medio antiguo WP para"
-                                 << codLog << ":" << delResp.error;
-                    }
-                  });
-            }
-          }
-          self->procesarSiguienteArticuloPublicar(pos + 1);
-        };
+                  if (mediaIdEliminarSiOk > 0 &&
+                      cfg.tieneCredencialesWpMedia() && self->m_wcClient) {
+                    const QString codLog = fila.local.cod;
+                    self->m_wcClient->eliminarImagenWp(
+                        mediaIdEliminarSiOk,
+                        [codLog](const WooCommerceRespuesta &delResp) {
+                          if (!delResp.ok) {
+                            qWarning()
+                                << "No se pudo borrar el medio antiguo WP para"
+                                << codLog << ":" << delResp.error;
+                          }
+                        });
+                  }
+                }
+                self->procesarSiguienteArticuloPublicar(pos + 1);
+              };
 
-        if (fila.tieneWeb && fila.web.wcId > 0) {
-          self->m_wcClient->actualizarProducto(fila.web.wcId, payload,
-                                               alTerminar);
-        } else {
-          self->m_wcClient->crearProducto(payload, alTerminar);
-        }
+              if (fila.tieneWeb && fila.web.wcId > 0) {
+                self->m_wcClient->actualizarProducto(fila.web.wcId, payload,
+                                                     alTerminar);
+              } else {
+                self->m_wcClient->crearProducto(payload, alTerminar);
+              }
+            });
       };
 
   // Decisión sobre la imagen del producto:
