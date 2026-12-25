@@ -1085,6 +1085,19 @@ QPushButton#pushButtonFotosLote:pressed {
             </widget>
            </item>
            <item>
+            <widget class="QCheckBox" name="checkBoxRegenerarFichaWeb">
+             <property name="toolTip">
+              <string>Si está desmarcado, al actualizar un producto ya existente en WooCommerce solo se sincronizan precio, stock, estado/visibilidad, GTIN y precio por unidad (sin pisar la descripción ni la imagen web). Al crear un producto nuevo siempre se envía la ficha completa.</string>
+             </property>
+             <property name="text">
+              <string>Regenerar ficha completa (descripción e imagen)</string>
+             </property>
+             <property name="checked">
+              <bool>false</bool>
+             </property>
+            </widget>
+           </item>
+           <item>
             <widget class="QPushButton" name="pushButtonPublicarWooCommerce">
              <property name="toolTip">
               <string>Publica o actualiza este artículo en WooCommerce (GTIN, título limpio, precio por unidad, marca nativa e imagen).</string>

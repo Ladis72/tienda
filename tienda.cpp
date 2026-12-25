@@ -255,7 +255,7 @@ Tienda::Tienda(QWidget *parent) : QMainWindow(parent), ui(new Ui::Tienda) {
                          "  UNIQUE KEY `uk_pack_comp` (`cod_pack`, `cod_componente`),"
                          "  INDEX `idx_pack` (`cod_pack`),"
                          "  INDEX `idx_componente` (`cod_componente`)"
-                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
                          conf->getConexionLocal());
 
   base.ejecutarSentencia("CREATE TABLE IF NOT EXISTS `promociones` ("
@@ -284,7 +284,7 @@ Tienda::Tienda(QWidget *parent) : QMainWindow(parent), ui(new Ui::Tienda) {
                          "  `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
                          "  INDEX `idx_promo_activa_fechas` (`activa`, `fecha_inicio`, `fecha_fin`),"
                          "  INDEX `idx_promo_tipo` (`tipo`)"
-                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
                          conf->getConexionLocal());
 
   base.ejecutarSentencia("CREATE TABLE IF NOT EXISTS `promocion_articulos` ("
@@ -298,7 +298,7 @@ Tienda::Tienda(QWidget *parent) : QMainWindow(parent), ui(new Ui::Tienda) {
                          "  UNIQUE KEY `uk_pa_promo_art_rol` (`promo_uuid`, `cod_articulo`, `rol`),"
                          "  INDEX `idx_pa_promo` (`promo_uuid`),"
                          "  INDEX `idx_pa_art` (`cod_articulo`)"
-                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
                          conf->getConexionLocal());
 
   base.ejecutarSentencia("CREATE TABLE IF NOT EXISTS `promocion_tiendas` ("
@@ -310,7 +310,7 @@ Tienda::Tienda(QWidget *parent) : QMainWindow(parent), ui(new Ui::Tienda) {
                          "  UNIQUE KEY `uk_pt_promo_tienda` (`promo_uuid`, `id_tienda`),"
                          "  INDEX `idx_pt_promo` (`promo_uuid`),"
                          "  INDEX `idx_pt_tienda` (`id_tienda`)"
-                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
                          conf->getConexionLocal());
 
   // Tabla local auxiliar (no sincronizada) para rastrear las líneas modificadas
@@ -325,7 +325,7 @@ Tienda::Tienda(QWidget *parent) : QMainWindow(parent), ui(new Ui::Tienda) {
                          "  `totallinea_orig` DOUBLE DEFAULT NULL,"
                          "  `unidades_consumidas` INT NOT NULL DEFAULT 0,"
                          "  INDEX `idx_tlp_orden` (`orden`)"
-                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+                         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
                          conf->getConexionLocal());
 
   // Solo el puesto principal de la tienda ejecuta recreación de triggers y migraciones DDL al arranque,
@@ -409,6 +409,29 @@ Tienda::Tienda(QWidget *parent) : QMainWindow(parent), ui(new Ui::Tienda) {
     base.ejecutarSentencia("ALTER TABLE `tpv_lineas_promo` ADD COLUMN IF NOT EXISTS "
                            "`unidades_consumidas` INT NOT NULL DEFAULT 0;",
                            conf->getConexionLocal());
+
+    // Unificar colación de tablas de promociones y packs a utf8mb4_unicode_ci
+    // para evitar ERROR 1267 al cruzar con articulos, lotes, tiendas o lineasticket_tmp.
+    {
+      const QStringList tablasColacion = {
+          "articulo_packs", "promociones", "promocion_articulos",
+          "promocion_tiendas", "tpv_lineas_promo"};
+      QSqlDatabase dbLocal = QSqlDatabase::database(conf->getConexionLocal());
+      for (const QString &t : tablasColacion) {
+        QSqlQuery qCol(dbLocal);
+        qCol.prepare("SELECT TABLE_COLLATION FROM information_schema.TABLES "
+                     "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?");
+        qCol.addBindValue(t);
+        if (qCol.exec() && qCol.next() &&
+            qCol.value(0).toString() != QLatin1String("utf8mb4_unicode_ci")) {
+          base.ejecutarSentencia(
+              QString("ALTER TABLE `%1` CONVERT TO CHARACTER SET utf8mb4 "
+                      "COLLATE utf8mb4_unicode_ci;")
+                  .arg(t),
+              conf->getConexionLocal());
+        }
+      }
+    }
   }
 
   /******************************************************************************

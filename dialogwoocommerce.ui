@@ -302,12 +302,25 @@
           </widget>
          </item>
          <item>
-          <widget class="QCheckBox" name="checkBoxForzarImagenes">
+          <widget class="QCheckBox" name="checkBoxActualizarFichaCompleta">
            <property name="toolTip">
-            <string>Vuelve a subir las imágenes de los artículos seleccionados aunque el archivo local no haya cambiado (útil para reemplazar fotos ya enlazadas en la web).</string>
+            <string>Envía también título, descripción, categoría, peso y marca para productos que ya existen en la web. Si está desmarcado, las actualizaciones rutinarias solo sincronizan precio, stock, estado/visibilidad, GTIN y precio por unidad.</string>
            </property>
            <property name="text">
-            <string>Forzar resubida de imágenes</string>
+            <string>Sobrescribir descripción y ficha</string>
+           </property>
+           <property name="checked">
+            <bool>false</bool>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QCheckBox" name="checkBoxForzarImagenes">
+           <property name="toolTip">
+            <string>Permite subir o actualizar imágenes en productos que ya existen en la web. Si está desmarcado, solo se suben imágenes al crear productos nuevos.</string>
+           </property>
+           <property name="text">
+            <string>Sobrescribir imágenes en web</string>
            </property>
            <property name="checked">
             <bool>false</bool>

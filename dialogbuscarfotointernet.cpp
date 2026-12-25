@@ -11,6 +11,7 @@
 #include <QUrlQuery>
 #include <QTextDocument>
 #include <QDebug>
+#include <algorithm>
 
 /**
  * @brief Constructor de DialogBuscarFotoInternet.
@@ -209,15 +210,47 @@ void DialogBuscarFotoInternet::onImagesSearchReplyFinished(QNetworkReply *reply)
         }
 
         m_candidatas.append(cand);
+    }
+
+    // Priorizar resolución apta para Google Merchant Center:
+    // 1) >= 800x800 px (recomendado), 2) >= 500x500 px (mínimo), 3) resto
+    auto prioridadGmc = [](const FotoCandidata &c) -> int {
+        if (c.ancho >= 800 && c.alto >= 800)
+            return 2;
+        if (c.ancho >= 500 && c.alto >= 500)
+            return 1;
+        return 0;
+    };
+    std::stable_sort(m_candidatas.begin(), m_candidatas.end(),
+                     [&prioridadGmc](const FotoCandidata &a, const FotoCandidata &b) {
+                         return prioridadGmc(a) > prioridadGmc(b);
+                     });
+
+    for (const FotoCandidata &cand : std::as_const(m_candidatas)) {
+        const bool tieneDims = (cand.ancho > 0 && cand.alto > 0);
+        const bool esRecomendada = (cand.ancho >= 800 && cand.alto >= 800);
+        const bool esBajaRes = (tieneDims && (cand.ancho < 500 || cand.alto < 500));
+
+        QString etiquetaRes = QStringLiteral("%1x%2").arg(cand.ancho).arg(cand.alto);
+        QString avisoTip;
+        if (esRecomendada) {
+            etiquetaRes = QStringLiteral("★ ") + etiquetaRes;
+            avisoTip = tr("\n✅ Resolución recomendada para Google Shopping (>= 800x800 px)");
+        } else if (esBajaRes) {
+            etiquetaRes = tr("⚠️ Baja res. ") + etiquetaRes;
+            avisoTip = tr("\n⚠️ Resolución inferior a 500x500 px (riesgo de rechazo en Google Shopping)");
+        }
 
         // Crear item en la lista con icono temporal
         QListWidgetItem *item = new QListWidgetItem();
-        item->setText(QString("%1\n%2x%3")
-                          .arg(cand.titulo.left(25) + (cand.titulo.length() > 25 ? "..." : ""))
-                          .arg(cand.ancho)
-                          .arg(cand.alto));
+        item->setText(QString("%1\n%2")
+                          .arg(cand.titulo.left(25) + (cand.titulo.length() > 25 ? "..." : ""),
+                               etiquetaRes));
         item->setTextAlignment(Qt::AlignHCenter | Qt::AlignBottom);
-        item->setToolTip(cand.titulo + "\n" + cand.urlImagen);
+        item->setToolTip(cand.titulo + "\n" + cand.urlImagen + avisoTip);
+        if (esBajaRes) {
+            item->setForeground(QBrush(QColor("#b45309")));
+        }
         ui->listWidgetFotos->addItem(item);
     }
 

@@ -809,22 +809,8 @@ void DialogWooCommerce::compararCatalogoConWeb() {
                 if (fila.local.online.disponibleOnline &&
                     fila.web.status != QLatin1String("publish"))
                   diffs << tr("Estado (%1→publish)").arg(fila.web.status);
-
-                const QString nombreLocal =
-                    fila.local.online.nombreOnline.trimmed().isEmpty()
-                        ? fila.local.descripcionTpv.trimmed()
-                        : fila.local.online.nombreOnline.trimmed();
-                if (nombreLocal != fila.web.name.trimmed())
-                  diffs << tr("Nombre");
                 if (fila.local.online.destacadoOnline != fila.web.featured)
                   diffs << tr("Destacado");
-                if (fila.local.online.pesoGramos > 0 &&
-                    qFabs((fila.local.online.pesoGramos / 1000.0) -
-                          fila.web.weightKg) > 0.001)
-                  diffs << tr("Peso");
-                if (fila.local.wcCategoryId > 0 &&
-                    !fila.web.categoryIds.contains(fila.local.wcCategoryId))
-                  diffs << tr("Categoría");
 
                 // Adopción inicial automática de fotos ya existentes en WooCommerce:
                 // evita resubir los artículos actuales y permite detectar cualquier cambio futuro por SHA-256.
@@ -842,16 +828,8 @@ void DialogWooCommerce::compararCatalogoConWeb() {
                   }
                 }
 
-                // Detección de diferencias de imagen por contenido (SHA-256) o borrado local
-                if (!fila.local.hashFotoLocal.isEmpty()) {
-                  if (fila.web.wcImageId <= 0) {
-                    diffs << tr("Falta foto en web");
-                  } else if (fila.local.online.wcMediaHash != fila.local.hashFotoLocal) {
-                    diffs << tr("Foto modificada");
-                  }
-                } else if (fila.local.fotoBd.isEmpty() && fila.web.wcImageId > 0) {
-                  diffs << tr("Borrar foto en web");
-                }
+                // Nota: no marcamos diferencias de nombre, categoría, peso o foto como
+                // pendientes rutinarios para no sobrescribir mejoras ya hechas en la web.
 
                 if (diffs.isEmpty()) {
                   fila.estado = EstadoSyncArticulo::EnlazadoAlDia;
@@ -1111,6 +1089,8 @@ void DialogWooCommerce::on_pushButtonPublicarArticulos_clicked() {
   }
 
   int nCrear = 0, nAct = 0, nBorr = 0;
+  int nNuevosSinCategoria = 0;
+  int nFotosBajaRes = 0;
   m_colaPublicarIndices.clear();
   for (int idx : elegidos) {
     const auto &f = m_filasArticulos[idx];
@@ -1118,12 +1098,12 @@ void DialogWooCommerce::on_pushButtonPublicarArticulos_clicked() {
       ++nBorr;
       m_colaPublicarIndices.append(idx);
     } else if (f.tieneWeb) {
-      // Incluye ActualizarEnWeb y EnlazadoAlDia (permite forzar re-envío de HTML, categoría, peso o metadatos)
       ++nAct;
       m_colaPublicarIndices.append(idx);
     } else {
-      // Incluye NuevoParaPublicar y SoloLocal
       ++nCrear;
+      if (f.local.wcCategoryId <= 0)
+        ++nNuevosSinCategoria;
       m_colaPublicarIndices.append(idx);
     }
   }
@@ -1136,24 +1116,62 @@ void DialogWooCommerce::on_pushButtonPublicarArticulos_clicked() {
   }
 
   const WooCommerceConfig cfg = m_wcClient->configuracion();
-  const bool forzarImagenes = ui->checkBoxForzarImagenes->isChecked();
-  QString infoImgConfirm;
-  if (cfg.tieneCredencialesWpMedia()) {
-    infoImgConfirm = forzarImagenes
-                         ? tr("Imágenes: se FORZARÁ la resubida de todas las fotos locales de los artículos seleccionados.")
-                         : tr("Imágenes: se subirán las fotos nuevas o modificadas (por SHA-256) y se quitarán las borradas en el TPV.");
-  } else {
-    infoImgConfirm = tr("Imágenes: faltan credenciales de Medios WordPress; no se subirán fotos nuevas (solo se quitarán de productos si se borraron localmente).");
+  const bool actualizarFicha =
+      ui->checkBoxActualizarFichaCompleta->isChecked();
+  const bool sobrescribirImagenes = ui->checkBoxForzarImagenes->isChecked();
+
+  // Comprobar resolución mínima (500x500 px) en los productos cuyas imágenes se van a subir
+  for (int idx : m_colaPublicarIndices) {
+    const auto &f = m_filasArticulos[idx];
+    const bool esNuevo = !(f.tieneWeb && f.web.wcId > 0);
+    if ((esNuevo || sobrescribirImagenes) && !f.local.rutaFotoLocal.isEmpty() &&
+        QFile::exists(f.local.rutaFotoLocal)) {
+      const InfoResolucionImagen infoRes =
+          WooCommerceClient::verificarResolucionImagen(f.local.rutaFotoLocal);
+      if (infoRes.valida && !infoRes.cumpleMinimoGmc)
+        ++nFotosBajaRes;
+    }
   }
+
+  const QString infoFichaConfirm =
+      actualizarFicha
+          ? tr("Ficha/descripción: se SOBRESCRIBIRÁN título, descripción, categoría, peso y marca en existentes.")
+          : tr("Ficha/descripción: en existentes solo se actualizan precio, stock, estado/visibilidad, GTIN y precio por unidad.");
+
+  QString infoImgConfirm;
+  if (!cfg.tieneCredencialesWpMedia()) {
+    infoImgConfirm = tr("Imágenes: faltan credenciales de Medios WordPress; no se subirán fotos nuevas.");
+  } else if (sobrescribirImagenes) {
+    infoImgConfirm = tr("Imágenes: se subirán/sobrescribirán fotos en nuevos y existentes seleccionados.");
+  } else {
+    infoImgConfirm = tr("Imágenes: solo se subirán al crear productos nuevos (las fotos de existentes no se tocan).");
+  }
+
+  QStringList avisosExtra;
+  if (nNuevosSinCategoria > 0) {
+    avisosExtra << tr("⚠️ %1 producto(s) nuevo(s) sin categoría WooCommerce asignada (necesaria para el aviso legal RD 1487/2009).")
+                       .arg(nNuevosSinCategoria);
+  }
+  if (nFotosBajaRes > 0) {
+    avisosExtra << tr("⚠️ %1 imagen(es) por debajo de 500x500 px (riesgo de rechazo en Google Shopping).")
+                       .arg(nFotosBajaRes);
+  }
+  const QString bloqueAvisos =
+      avisosExtra.isEmpty()
+          ? QString()
+          : (QStringLiteral("\n\n") + avisosExtra.join(QLatin1Char('\n')));
 
   if (QMessageBox::question(
           this, tr("Confirmar publicación en WooCommerce"),
           tr("Se enviarán a WooCommerce:\n"
-             "• %1 producto(s) nuevo(s)\n"
-             "• %2 actualización(es) de precio/stock/estado/foto\n"
+             "• %1 producto(s) nuevo(s) (ficha completa)\n"
+             "• %2 actualización(es) de producto existente\n"
              "• %3 producto(s) a borrador\n\n"
-             "%4\nSe sincronizarán GTIN, título limpio, precio por unidad y marca nativa si están disponibles.\n¿Deseas continuar?")
-              .arg(nCrear).arg(nAct).arg(nBorr).arg(infoImgConfirm),
+             "%4\n%5%6\n\n¿Deseas continuar?")
+              .arg(nCrear)
+              .arg(nAct)
+              .arg(nBorr)
+              .arg(infoFichaConfirm, infoImgConfirm, bloqueAvisos),
           QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
     return;
   }
@@ -1170,6 +1188,7 @@ void DialogWooCommerce::on_pushButtonPublicarArticulos_clicked() {
   ui->pushButtonCompararCatalogo->setEnabled(false);
   ui->pushButtonSyncCategorias->setEnabled(false);
   ui->pushButtonPublicarArticulos->setEnabled(false);
+  ui->checkBoxActualizarFichaCompleta->setEnabled(false);
   ui->checkBoxForzarImagenes->setEnabled(false);
 
   procesarSiguienteArticuloPublicar(0);
@@ -1181,6 +1200,7 @@ void DialogWooCommerce::procesarSiguienteArticuloPublicar(int pos) {
     ui->pushButtonCompararCatalogo->setEnabled(true);
     ui->pushButtonSyncCategorias->setEnabled(true);
     ui->pushButtonPublicarArticulos->setEnabled(true);
+    ui->checkBoxActualizarFichaCompleta->setEnabled(true);
     ui->checkBoxForzarImagenes->setEnabled(true);
 
     if (auto *sm = SyncManager::instance()) {
@@ -1220,7 +1240,14 @@ void DialogWooCommerce::procesarSiguienteArticuloPublicar(int pos) {
   const bool publicar = (fila.estado != EstadoSyncArticulo::PasarABorrador) &&
                         loc.online.disponibleOnline;
   const WooCommerceConfig cfg = m_wcClient->configuracion();
+  const bool esNuevo = !(fila.tieneWeb && fila.web.wcId > 0);
+  const bool fichaCompleta =
+      esNuevo || ui->checkBoxActualizarFichaCompleta->isChecked();
+  const bool tocarImagen = esNuevo || ui->checkBoxForzarImagenes->isChecked();
   const bool forzarFoto = ui->checkBoxForzarImagenes->isChecked();
+  const ModoActualizacionWoo modo =
+      fichaCompleta ? ModoActualizacionWoo::Completo
+                    : ModoActualizacionWoo::Rutinario;
 
   ui->labelMensajeEstado->setText(
       tr("Enviando artículo %1/%2: %3...")
@@ -1230,15 +1257,15 @@ void DialogWooCommerce::procesarSiguienteArticuloPublicar(int pos) {
 
   QPointer<DialogWooCommerce> self(this);
   auto enviarProducto =
-      [self, pos, fila, loc, stockWeb, publicar, cfg](
+      [self, pos, fila, loc, stockWeb, publicar, cfg, fichaCompleta, modo](
           AccionImagenWoo accionImg, int mediaIdEnviar, bool actualizarMediaBd,
           int mediaIdGuardar, const QString &hashGuardar,
           int mediaIdEliminarSiOk, bool esSubidaFoto, bool esBorradoFoto) {
         if (!self || !self->m_wcClient)
           return;
-        self->m_wcClient->resolverMarcaWoo(
-            loc.fabricanteNombre,
-            [self, pos, fila, loc, stockWeb, publicar, cfg, accionImg,
+
+        auto ejecutarEnvio =
+            [self, pos, fila, loc, stockWeb, publicar, cfg, modo, accionImg,
              mediaIdEnviar, actualizarMediaBd, mediaIdGuardar, hashGuardar,
              mediaIdEliminarSiOk, esSubidaFoto,
              esBorradoFoto](int wcBrandId) {
@@ -1251,7 +1278,7 @@ void DialogWooCommerce::procesarSiguienteArticuloPublicar(int pos) {
                       loc.fabricanteNombre, loc.online, publicar,
                       loc.updatedAtStr, accionImg, mediaIdEnviar,
                       cfg.preciosConIva, loc.formato, loc.cantFormato,
-                      wcBrandId);
+                      wcBrandId, modo);
 
               auto alTerminar = [self, pos, fila, cfg, actualizarMediaBd,
                                  mediaIdGuardar, hashGuardar,
@@ -1314,8 +1341,22 @@ void DialogWooCommerce::procesarSiguienteArticuloPublicar(int pos) {
               } else {
                 self->m_wcClient->crearProducto(payload, alTerminar);
               }
-            });
+            };
+
+        if (fichaCompleta) {
+          self->m_wcClient->resolverMarcaWoo(loc.fabricanteNombre,
+                                             ejecutarEnvio);
+        } else {
+          ejecutarEnvio(0);
+        }
       };
+
+  // No tocar imágenes de productos ya existentes salvo que el usuario lo pida explícitamente
+  if (!tocarImagen) {
+    enviarProducto(AccionImagenWoo::NoTocar, 0, false, 0, QString(), 0, false,
+                   false);
+    return;
+  }
 
   // Decisión sobre la imagen del producto:
   const bool fotoBdSinArchivoLocal =
@@ -1372,6 +1413,18 @@ void DialogWooCommerce::procesarSiguienteArticuloPublicar(int pos) {
     enviarProducto(AccionImagenWoo::NoTocar, 0, false, 0, QString(), 0, false,
                    false);
     return;
+  }
+
+  // Aviso no bloqueante si la imagen local está por debajo de 500x500 px (Google Merchant Center)
+  if (!loc.rutaFotoLocal.isEmpty() && QFile::exists(loc.rutaFotoLocal)) {
+    const InfoResolucionImagen infoRes =
+        WooCommerceClient::verificarResolucionImagen(loc.rutaFotoLocal);
+    if (infoRes.valida && !infoRes.cumpleMinimoGmc) {
+      m_artMensajesError << tr("%1 (foto %2x%3): inferior a 500x500 px (Google Shopping)")
+                                .arg(loc.cod)
+                                .arg(infoRes.ancho)
+                                .arg(infoRes.alto);
+    }
   }
 
   ui->labelMensajeEstado->setText(

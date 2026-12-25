@@ -19,6 +19,7 @@
 #include <QTimer>
 #include <QPointer>
 #include <QDebug>
+#include <algorithm>
 
 extern Configuracion *conf;
 
@@ -552,6 +553,26 @@ void DialogFotosMasivo::onRespuestaBusquedaTerminada(QNetworkReply *reply, int i
         return;
     }
 
+    // Priorizar resolución apta para Google Merchant Center:
+    // 1) >= 800x800 px (recomendado), 2) >= 500x500 px (mínimo), 3) resto
+    auto prioridadGmc = [](const FotoCandidata &c) -> int {
+        if (c.ancho >= 800 && c.alto >= 800)
+            return 2;
+        if (c.ancho >= 500 && c.alto >= 500)
+            return 1;
+        return 0;
+    };
+    std::stable_sort(res.candidatas.begin(), res.candidatas.end(),
+                     [&prioridadGmc](const FotoCandidata &a, const FotoCandidata &b) {
+                         return prioridadGmc(a) > prioridadGmc(b);
+                     });
+
+    // Comprobar si la mejor candidata tiene dimensiones conocidas inferiores al mínimo GMC (500x500 px)
+    const FotoCandidata &mejor = res.candidatas.first();
+    const bool mejorEsBajaRes =
+        (mejor.ancho > 0 && mejor.alto > 0 &&
+         (mejor.ancho < 500 || mejor.alto < 500));
+
     // Fotos encontradas con éxito
     res.estado = "ok";
     res.candidatoSeleccionado = 0;
@@ -560,9 +581,15 @@ void DialogFotosMasivo::onRespuestaBusquedaTerminada(QNetworkReply *reply, int i
 
     QTableWidgetItem *itemEstado = ui->tableWidgetResultados->item(index, ColEstado);
     if (itemEstado) {
-        itemEstado->setText(tr("✅ %1 fotos").arg(res.candidatas.size()));
-        itemEstado->setBackground(QBrush(QColor("#dcfce7")));
-        itemEstado->setForeground(QBrush(QColor("#15803d")));
+        if (mejorEsBajaRes) {
+            itemEstado->setText(tr("⚠️ Baja res. (<500px)"));
+            itemEstado->setBackground(QBrush(QColor("#fef3c7")));
+            itemEstado->setForeground(QBrush(QColor("#b45309")));
+        } else {
+            itemEstado->setText(tr("✅ %1 fotos").arg(res.candidatas.size()));
+            itemEstado->setBackground(QBrush(QColor("#dcfce7")));
+            itemEstado->setForeground(QBrush(QColor("#15803d")));
+        }
     }
 
     QTableWidgetItem *itemCand = ui->tableWidgetResultados->item(index, ColCandidatas);
@@ -572,7 +599,7 @@ void DialogFotosMasivo::onRespuestaBusquedaTerminada(QNetworkReply *reply, int i
 
     QTableWidgetItem *itemRes = ui->tableWidgetResultados->item(index, ColResolucion);
     if (itemRes && !res.candidatas.isEmpty()) {
-        itemRes->setText(QString("%1x%2").arg(res.candidatas[0].ancho).arg(res.candidatas[0].alto));
+        itemRes->setText(QString("%1x%2").arg(mejor.ancho).arg(mejor.alto));
     }
 
     ui->progressBarLote->setValue(index + 1);
@@ -580,9 +607,11 @@ void DialogFotosMasivo::onRespuestaBusquedaTerminada(QNetworkReply *reply, int i
     // Descargar miniaturas para la galería
     descargarMiniaturas(index);
 
-    // Modo automático: descargar y guardar automáticamente la primera foto
+    // Modo automático: descargar y guardar automáticamente solo si no es baja resolución (<500px)
     if (ui->checkBoxActualizarBD->isChecked()) {
-        descargarYAsignarFoto(index, 0);
+        if (!mejorEsBajaRes) {
+            descargarYAsignarFoto(index, 0);
+        }
         if (m_ejecutando) {
             m_indiceActual++;
             procesarSiguiente();

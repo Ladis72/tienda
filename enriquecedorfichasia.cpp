@@ -1,6 +1,7 @@
 #include "enriquecedorfichasia.h"
 #include "asistenteia.h"
 #include "configuracion.h"
+#include "woocommerceclient.h"
 
 #include <QCoreApplication>
 #include <QSettings>
@@ -680,26 +681,50 @@ void EnriquecedorFichasIA::paso4_extraerConOllama()
         textoFuentes = textoFuentes.left(16000) + "\n[...texto recortado por longitud...]";
     }
 
-    // Prompt del sistema estricto anti-alucinación con exigencia de cantidades
+    // Detectar si se trata de cosmética, higiene o accesorio frente a complemento alimenticio
+    const bool esCosmetica = esCosmeticaOHigiene();
+    const QString tipoProductoTxt =
+        esCosmetica
+            ? QStringLiteral("cosmética / higiene / accesorio de uso externo (Reglamento CE 1223/2009)")
+            : QStringLiteral("complemento alimenticio o alimentación (Reglamentos CE 1924/2006 y UE 1169/2011)");
+
+    // Prompt del sistema estricto anti-alucinación y conforme a normativa UE
     QString promptSistema =
-        "Eres un extractor de datos farmacéutico y nutricional riguroso. Te doy textos reales descargados de internet "
-        "(fichas de producto de un complemento alimenticio o cosmética de herbolario).\n"
+        "Eres un redactor técnico farmacéutico y nutricional especializado en normativa europea "
+        "(Reglamento CE 1924/2006, Reglamento UE 1169/2011 y Reglamento Cosmético CE 1223/2009). "
+        "Te doy textos reales descargados de internet para una ficha de producto de tipo: " + tipoProductoTxt + ".\n"
         "DEBES extraer la información ÚNICAMENTE de ese texto. Reglas estrictas:\n"
         "- NUNCA inventes, infieras ni completes datos que no aparezcan literalmente en el texto.\n"
         "- Si un campo no aparece en el texto, devuelve null (no lo rellenes con tu conocimiento).\n"
-        "- INDICACIÓN:\n"
-        "  * Describe con claridad qué es el producto, sus propiedades, beneficios y para qué dolencias, síntomas o funciones del organismo se recomienda según el texto descargado.\n"
-        "  * Redáctalo de forma explicativa y completa pero concisa (un párrafo fluido de unas 4 a 6 frases, un poco más extenso sin divagar innecesariamente).\n"
-        "- COMPOSICIÓN Y CANTIDADES (OBLIGATORIO Y PRIORITARIO):\n"
-        "  * Incluye SIEMPRE las CANTIDADES, miligramos (mg), gramos (g), microgramos (mcg/µg), porcentajes (%) o unidades por dosis de cada ingrediente siempre que aparezcan en el texto descargado.\n"
-        "  * Si el texto indica las cantidades por toma o dosis (ej: 'Por 2 cápsulas:', 'Por 1 vial:', 'Por 100g:', 'Por dosis diaria recomendada:'), INCLUYE SIEMPRE dicho encabezado con el desglose exacto de cantidades de cada principio activo.\n"
-        "  * FORMATO DE COMPOSICIÓN (OBLIGATORIO): Coloca CADA INGREDIENTE EN UNA LÍNEA INDEPENDIENTE (un ingrediente por línea con su cantidad al lado, por ejemplo:\n"
-        "    - Ingrediente A: 250 mg\n"
-        "    - Ingrediente B: 100 mg\n"
-        "    o similar con saltos de línea). NO los juntes en un solo párrafo continuo.\n"
-        "  * INGREDIENTES SIN CANTIDAD: Cuando en el texto no se indique la cantidad de un ingrediente o se desconozca, pon ÚNICAMENTE el nombre del ingrediente sin ninguna cifra (ej: '- Aceite de oliva', '- Cera de abejas'). En NINGÚN caso escribas 'null', 'desconocido' ni ': null' junto al ingrediente.\n"
-        "  * Si la fuente incluye tabla nutricional o lista de principios activos con sus dosis numéricas, extráela con sus cifras exactas. No pongas solo los nombres de las plantas si las cantidades numéricas están disponibles.\n"
-        "- No uses conocimiento previo: si el texto no menciona un ingrediente o cantidad, no lo añadas.\n"
+        "- CUMPLIMIENTO LEGAL UE EN descripcion_general (MUY IMPORTANTE):\n"
+        "  * PROHIBIDO atribuir propiedades de prevenir, tratar o curar enfermedades.\n"
+        "  * PROHIBIDO usar términos terapéuticos o médicos como: 'tratar', 'tratamiento', 'curar', 'cura', "
+        "'prevenir', 'prevención', 'enfermedad', 'infección', 'dolor', 'inflamación', 'antiinflamatorio', "
+        "'ansiedad', 'depresión', 'hipertensión', 'osteoporosis', 'eczema', 'dermatitis', 'artritis', 'artrosis', "
+        "'diabetes', 'cáncer', 'asma', 'migraña', 'insomnio', 'cistitis', 'candidiasis', 'psoriasis', 'acné', "
+        "'patología', 'terapéutico', 'medicinal', 'remedio', 'sanar'.\n" +
+        (esCosmetica
+             ? QString(
+                   "  * Al ser cosmética/higiene/accesorio, describe únicamente su función cosmética o externa "
+                   "(cuidado, limpieza, hidratación, suavidad, higiene, bienestar externo) sin alegaciones médicas.\n")
+             : QString(
+                   "  * Al ser complemento alimenticio, usa únicamente declaraciones saludables autorizadas por la EFSA "
+                   "o formulaciones prudentes de bienestar general (ej. 'apoyo nutricional para...', "
+                   "'contribuye al funcionamiento normal de...').\n"
+                   "  * NO añadas el aviso legal genérico del RD 1487/2009 (no sustituir una dieta variada, "
+                   "no superar la dosis, mantener fuera del alcance de los niños), porque la web ya lo añade "
+                   "automáticamente según la categoría del producto.\n")) +
+        "  * Redáctalo de forma informativa y fluida (un párrafo claro de 3 a 5 frases).\n"
+        "- INGREDIENTES (OBLIGATORIO): Lista de ingredientes con UN INGREDIENTE POR LÍNEA (sin poner 'null' si falta cantidad).\n"
+        "- ALÉRGENOS (Reglamento UE 1169/2011): Extrae cualquier mención a alérgenos o 'puede contener trazas de...'. Si no constan, devuelve null.\n"
+        "- INGREDIENTES ACTIVOS POR DOSIS DIARIA: Si el texto indica cantidades por dosis diaria/toma "
+        "(ej. 'Por 2 cápsulas:', 'Por 1 vial:', 'Por dosis diaria recomendada:') con mg, g, mcg/µg, UI o %, "
+        "INCLÚYELOS con un ingrediente activo por línea y su cifra exacta. Si no constan, devuelve null.\n"
+        "- MODO DE EMPLEO / DOSIS DIARIA RECOMENDADA: Cómo se toma o aplica y la dosis diaria recomendada según la fuente.\n"
+        "- PRECAUCIONES (EXCEPCIÓN DE SEGURIDAD): En este campo SÍ debes conservar literalmente las advertencias "
+        "médicas de seguridad sobre interacciones, contraindicaciones, embarazo/lactancia o situaciones especiales "
+        "(ej. 'Las personas en tratamiento con anticoagulantes deben consultar con un profesional', "
+        "'No tomar si presenta dolor abdominal', 'Consultar en caso de enfermedades autoinmunes').\n"
         "- Responde SIEMPRE en español.\n"
         "- Devuelve exclusivamente un objeto JSON válido, sin comentarios ni texto extra.";
 
@@ -708,24 +733,33 @@ void EnriquecedorFichasIA::paso4_extraerConOllama()
         "{\n"
         "  \"producto_detectado\": \"nombre del producto tal como aparece en el texto, o null\",\n"
         "  \"coincide\": true,\n"
-        "  \"indicacion\": \"qué es, propiedades, beneficios principales y aplicaciones según el texto (párrafo informativo y fluido de unas 4-6 frases, algo más extenso), o null\",\n"
-        "  \"composicion\": \"LISTA DE INGREDIENTES CON UN INGREDIENTE POR LÍNEA y sus cantidades exactas si constan (sin poner 'null' si falta cantidad), o null\",\n"
-        "  \"posologia\": \"cómo se toma/usa, dosis diaria recomendada y pauta de administración, o null\",\n"
-        "  \"contraindicaciones\": \"contraindicaciones, advertencias especiales, embarazo/lactancia o alérgenos si los tuviese, o null\"\n"
+        "  \"descripcion_general\": \"párrafo informativo de 3-5 frases SIN términos terapéuticos prohibidos ni atribuciones médicas, o null\",\n"
+        "  \"ingredientes\": \"LISTA DE INGREDIENTES (uno por línea, sin poner 'null'), o null\",\n"
+        "  \"alergenos\": \"alérgenos declarados o trazas según la fuente, o null\",\n"
+        "  \"ingredientes_activos\": \"desglose por dosis diaria con cifras exactas (uno por línea, encabezado si consta), o null\",\n"
+        "  \"modo_empleo\": \"modo de empleo y dosis diaria recomendada según la fuente, o null\",\n"
+        "  \"precauciones\": \"advertencias de seguridad, contraindicaciones, interacciones y embarazo/lactancia literales, o null\"\n"
         "}";
 
     QString promptUsuario = QString(
-        "Producto buscado en el ERP de la herboristería: \"%1\" (fabricante: %2).\n"
-        "Formato/medida indicado en el ERP: %3.\n\n"
-        "Texto de las fuentes descargadas:\n\n%4\n\n"
+        "Producto buscado en el ERP: \"%1\" (fabricante: %2, familia: %3).\n"
+        "Tipo normativo detectado: %4.\n"
+        "Formato/medida indicado en el ERP: %5.\n\n"
+        "Texto de las fuentes descargadas:\n\n%6\n\n"
         "Extrae los campos. REQUISITOS CLAVE:\n"
         "1) Usa SOLO el texto de las fuentes descargadas.\n"
-        "2) indicacion: Explica con claridad qué es el producto, sus propiedades y sus aplicaciones principales (un párrafo bien estructurado de 4 a 6 frases, algo más extenso y completo, sin limitarte a 1 o 2 frases cortas).\n"
-        "3) composicion DEBE incluir obligatoriamente las CANTIDADES numéricas (mg, g, %, mcg) cuando estén disponibles y formatearse con UN INGREDIENTE POR LÍNEA. Si de un ingrediente no se indica cantidad en el texto, pon solo su nombre (ej: '- Extracto de gayuba') y NUNCA escribas la palabra 'null'.\n"
-        "4) COMPRUEBA EL FORMATO: si la fuente describe otra presentación distinta (ej. perlas en vez de aceite líquido o número de unidades diferente), pon coincide=false.\n"
-        "5) Si trata de otro producto, indícalo en producto_detectado y coincide=false.\n%5")
+        "2) descripcion_general: 3 a 5 frases prudentes y conformes a la normativa UE. PROHIBIDO usar palabras como "
+        "'tratar', 'tratamiento', 'curar', 'prevenir', 'enfermedad', 'infección', 'dolor', 'inflamación', 'ansiedad', "
+        "'hipertensión', 'osteoporosis', 'eczema' o 'dermatitis' en este campo.\n"
+        "3) ingredientes e ingredientes_activos: UN ELEMENTO POR LÍNEA con las cifras exactas (mg, g, %, mcg, UI) "
+        "cuando aparezcan en la fuente. NUNCA escribas la palabra 'null'.\n"
+        "4) precauciones: conserva íntegras las advertencias médicas de seguridad sobre interacciones o contraindicaciones.\n"
+        "5) COMPRUEBA EL FORMATO: si la fuente describe otra presentación distinta, pon coincide=false.\n"
+        "6) Si trata de otro producto, indícalo en producto_detectado y coincide=false.\n%7")
         .arg(m_descripcion,
              m_fabricante.isEmpty() ? "desconocido" : m_fabricante,
+             m_familia.isEmpty() ? "sin familia" : m_familia,
+             tipoProductoTxt,
              fmts.isEmpty() ? "no indicado" : fmts.join(", "),
              textoFuentes,
              schemaHint);
@@ -847,24 +881,44 @@ void EnriquecedorFichasIA::paso5_validarYFinalizar(const QJsonObject &jsonExtrac
         return val.toString().trimmed();
     };
 
+    auto limpiarNulosLista = [](QString texto) -> QString {
+        if (texto.compare("null", Qt::CaseInsensitive) == 0) {
+            return QString();
+        }
+        // Limpiar cualquier residuo de 'null' generado para ingredientes sin cantidad
+        texto.replace(QRegularExpression(R"([:\s-]+\bnull\b(\s*(?:mg|g|mcg|µg|ml|%))?)", QRegularExpression::CaseInsensitiveOption), "");
+        texto.replace(QRegularExpression(R"(\(\s*null\s*\))", QRegularExpression::CaseInsensitiveOption), "");
+        texto.replace(QRegularExpression(R"(\bnull\b)", QRegularExpression::CaseInsensitiveOption), "");
+        texto.replace(QRegularExpression(R"(:\s*(\n|$))"), "\n");
+        return texto.trimmed();
+    };
+
     ResultadoFicha res;
     res.productoDetectado = extraerCampoTexto(jsonExtraccion, "producto_detectado");
     res.coincide = jsonExtraccion.value("coincide").toBool(false);
-    res.composicion = extraerCampoTexto(jsonExtraccion, "composicion", QString(), true);
 
-    if (res.composicion.compare("null", Qt::CaseInsensitive) == 0) {
-        res.composicion.clear();
-    } else {
-        // Limpiar cualquier residuo de 'null' generado para ingredientes sin cantidad
-        res.composicion.replace(QRegularExpression(R"([:\s-]+\bnull\b(\s*(?:mg|g|mcg|µg|ml|%))?)", QRegularExpression::CaseInsensitiveOption), "");
-        res.composicion.replace(QRegularExpression(R"(\(\s*null\s*\))", QRegularExpression::CaseInsensitiveOption), "");
-        res.composicion.replace(QRegularExpression(R"(\bnull\b)", QRegularExpression::CaseInsensitiveOption), "");
-        res.composicion.replace(QRegularExpression(R"(:\s*(\n|$))"), "\n");
-        res.composicion = res.composicion.trimmed();
+    // Extraer campos nuevos (normativa UE) con fallback a nombres anteriores
+    res.composicion = limpiarNulosLista(extraerCampoTexto(jsonExtraccion, "ingredientes", "composicion", true));
+    res.ingredientesActivos = limpiarNulosLista(extraerCampoTexto(jsonExtraccion, "ingredientes_activos", QString(), true));
+    res.alergenos = limpiarNulosLista(extraerCampoTexto(jsonExtraccion, "alergenos"));
+    res.descripcion = extraerCampoTexto(jsonExtraccion, "descripcion_general", "indicacion");
+    if (res.descripcion.isEmpty()) {
+        res.descripcion = extraerCampoTexto(jsonExtraccion, "descripcion");
     }
-    res.descripcion = extraerCampoTexto(jsonExtraccion, "indicacion", "descripcion");
-    res.modoEmpleo = extraerCampoTexto(jsonExtraccion, "posologia", "modo_empleo");
-    res.advertencias = extraerCampoTexto(jsonExtraccion, "contraindicaciones", "advertencias");
+    if (res.descripcion.compare("null", Qt::CaseInsensitive) == 0) {
+        res.descripcion.clear();
+    }
+    res.modoEmpleo = extraerCampoTexto(jsonExtraccion, "modo_empleo", "posologia");
+    if (res.modoEmpleo.compare("null", Qt::CaseInsensitive) == 0) {
+        res.modoEmpleo.clear();
+    }
+    res.advertencias = extraerCampoTexto(jsonExtraccion, "precauciones", "contraindicaciones");
+    if (res.advertencias.isEmpty()) {
+        res.advertencias = extraerCampoTexto(jsonExtraccion, "advertencias");
+    }
+    if (res.advertencias.compare("null", Qt::CaseInsensitive) == 0) {
+        res.advertencias.clear();
+    }
     res.fuentes = m_fuentes;
 
     // Extraer textos de las fuentes
@@ -879,13 +933,31 @@ void EnriquecedorFichasIA::paso5_validarYFinalizar(const QJsonObject &jsonExtrac
         }
     }
 
+    // Combinar ingredientes + ingredientes activos para el cálculo de exactitud léxica
+    QString textoComposicionValidar = res.composicion;
+    if (!res.ingredientesActivos.isEmpty()) {
+        if (!textoComposicionValidar.isEmpty())
+            textoComposicionValidar += "\n";
+        textoComposicionValidar += res.ingredientesActivos;
+    }
+
     // Calcular solapamiento léxico de tokens
-    res.exactitud = calcularSolapamientoTokens(res.composicion, textosFuentes);
+    res.exactitud = calcularSolapamientoTokens(textoComposicionValidar, textosFuentes);
+
+    // Comprobar si la descripción general contiene términos terapéuticos prohibidos por normativa UE
+    const QStringList terminosProhibidos =
+        WooCommerceClient::detectarTerminosProhibidosUe(res.descripcion);
 
     // Determinar estado de verificación
-    if (m_fuentes.isEmpty() || res.composicion.isEmpty() || !res.coincide || res.productoDetectado.isEmpty()) {
+    if (m_fuentes.isEmpty() || textoComposicionValidar.isEmpty() || !res.coincide || res.productoDetectado.isEmpty()) {
         res.estado = "revisar";
         res.confianza = "baja";
+    } else if (!terminosProhibidos.isEmpty()) {
+        // Forzar revisión humana si la IA incluyó algún término terapéutico prohibido en la descripción
+        res.estado = "revisar";
+        res.confianza = "baja";
+        qWarning() << "[EnriquecedorFichasIA] Términos terapéuticos UE detectados en descripción:"
+                   << terminosProhibidos.join(", ");
     } else if (res.exactitud < 0.60) {
         // Si menos del 60% de los tokens de composición aparecen en las fuentes, marcar para revisión humana
         res.estado = "revisar";
@@ -1028,68 +1100,125 @@ double EnriquecedorFichasIA::calcularSolapamientoTokens(const QString &composici
 }
 
 /**
- * @brief Genera el bloque formateado en HTML para visualización y guardado en articulos.notas.
+ * @brief Determina si el artículo pertenece a cosmética, higiene o accesorios
+ *        en lugar de complementos alimenticios o alimentación.
+ */
+bool EnriquecedorFichasIA::esCosmeticaOHigiene() const
+{
+    const QString texto = (m_familia + QLatin1Char(' ') + m_descripcion).toLower();
+    static const QStringList kClaves = {
+        QStringLiteral("cosmétic"),  QStringLiteral("cosmetic"),
+        QStringLiteral("higiene"),   QStringLiteral("crema"),
+        QStringLiteral("champú"),    QStringLiteral("champu"),
+        QStringLiteral("jabón"),     QStringLiteral("jabon"),
+        QStringLiteral("gel "),      QStringLiteral("aceite corporal"),
+        QStringLiteral("sérum"),     QStringLiteral("serum"),
+        QStringLiteral("labial"),    QStringLiteral("pasta dental"),
+        QStringLiteral("dentífric"), QStringLiteral("dentifric"),
+        QStringLiteral("desodorante"), QStringLiteral("loción"),
+        QStringLiteral("locion"),    QStringLiteral("mascarilla"),
+        QStringLiteral("accesorio"), QStringLiteral("difusor"),
+        QStringLiteral("incienso"),  QStringLiteral("exfoliante"),
+        QStringLiteral("bálsamo"),   QStringLiteral("balsamo"),
+        QStringLiteral("acondicionador"), QStringLiteral("tónico"),
+        QStringLiteral("tonico"),    QStringLiteral("contorno de ojos"),
+        QStringLiteral("protector solar")
+    };
+    for (const QString &clave : kClaves) {
+        if (texto.contains(clave))
+            return true;
+    }
+    return false;
+}
+
+/**
+ * @brief Genera el bloque formateado en HTML conforme a normativa UE para articulos.notas / WooCommerce.
  */
 QString EnriquecedorFichasIA::formatearResultadoHtml(const ResultadoFicha &res) const
 {
-    QString html;
-
-    // 1. Indicación
-    if (!res.descripcion.isEmpty() && res.descripcion != "null") {
-        QString ind = res.descripcion.trimmed();
-        ind.replace("\r\n", "\n");
-        if (!ind.contains("<br", Qt::CaseInsensitive) && !ind.contains("<p", Qt::CaseInsensitive)) {
-            ind.replace("\n", "<br>");
-        }
-        html += QString("<b>Indicación:</b><br>%1<br><br>").arg(ind);
-    }
-
-    // 2. Composición (un ingrediente por línea)
-    if (!res.composicion.isEmpty() && res.composicion.compare("null", Qt::CaseInsensitive) != 0) {
-        QString comp = res.composicion.trimmed();
-        comp.replace("\r\n", "\n");
-        // Asegurar limpieza de cualquier 'null' residual o dos puntos sueltos
-        comp.replace(QRegularExpression(R"([:\s-]+\bnull\b(\s*(?:mg|g|mcg|µg|ml|%))?)", QRegularExpression::CaseInsensitiveOption), "");
-        comp.replace(QRegularExpression(R"(\(\s*null\s*\))", QRegularExpression::CaseInsensitiveOption), "");
-        comp.replace(QRegularExpression(R"(\bnull\b)", QRegularExpression::CaseInsensitiveOption), "");
-
-        // Asegurar que cada ingrediente tenga su salto de línea <br> en HTML
-        if (!comp.contains("<br", Qt::CaseInsensitive) && !comp.contains("<p", Qt::CaseInsensitive) && !comp.contains("<li", Qt::CaseInsensitive)) {
-            QStringList lineas = comp.split('\n', Qt::SkipEmptyParts);
+    auto formatearLista = [](const QString &raw) -> QString {
+        QString s = raw.trimmed();
+        s.replace("\r\n", "\n");
+        s.replace(QRegularExpression(R"([:\s-]+\bnull\b(\s*(?:mg|g|mcg|µg|ml|%))?)", QRegularExpression::CaseInsensitiveOption), "");
+        s.replace(QRegularExpression(R"(\(\s*null\s*\))", QRegularExpression::CaseInsensitiveOption), "");
+        s.replace(QRegularExpression(R"(\bnull\b)", QRegularExpression::CaseInsensitiveOption), "");
+        if (!s.contains("<br", Qt::CaseInsensitive) && !s.contains("<p", Qt::CaseInsensitive) && !s.contains("<li", Qt::CaseInsensitive)) {
+            QStringList lineas = s.split('\n', Qt::SkipEmptyParts);
             for (QString &l : lineas) {
                 l = l.trimmed();
                 if (l.endsWith(':')) l.chop(1);
                 l = l.trimmed();
             }
-            comp = lineas.join("<br>");
+            s = lineas.join("<br>");
         }
-        html += QString("<b>Composición:</b><br>%1<br><br>").arg(comp);
+        return s.trimmed();
+    };
+
+    const bool esCosmetica = esCosmeticaOHigiene();
+    QString html;
+
+    // 1. Descripción general (sin encabezado clínico "Indicación:")
+    if (!res.descripcion.isEmpty() && res.descripcion.compare("null", Qt::CaseInsensitive) != 0) {
+        QString desc = res.descripcion.trimmed();
+        desc.replace("\r\n", "\n");
+        if (!desc.contains("<br", Qt::CaseInsensitive) && !desc.contains("<p", Qt::CaseInsensitive)) {
+            desc.replace("\n", "<br>");
+        }
+        html += QString("<p>%1</p>").arg(desc);
     }
 
-    // 3. Posología
-    if (!res.modoEmpleo.isEmpty() && res.modoEmpleo != "null") {
+    // 2. Ingredientes (un ingrediente por línea)
+    if (!res.composicion.isEmpty() && res.composicion.compare("null", Qt::CaseInsensitive) != 0) {
+        const QString ingHtml = formatearLista(res.composicion);
+        if (!ingHtml.isEmpty()) {
+            html += QString("<p><b>Ingredientes:</b><br>%1</p>").arg(ingHtml);
+        }
+    }
+
+    // 3. Alérgenos (Reglamento UE 1169/2011)
+    if (!res.alergenos.isEmpty() && res.alergenos.compare("null", Qt::CaseInsensitive) != 0) {
+        QString aler = res.alergenos.trimmed();
+        aler.replace("\r\n", "\n");
+        if (!aler.contains("<br", Qt::CaseInsensitive) && !aler.contains("<p", Qt::CaseInsensitive)) {
+            aler.replace("\n", "<br>");
+        }
+        html += QString("<p><b>Alérgenos:</b><br>%1</p>").arg(aler);
+    }
+
+    // 4. Ingredientes activos por dosis diaria (si constan cifras por dosis)
+    if (!res.ingredientesActivos.isEmpty() && res.ingredientesActivos.compare("null", Qt::CaseInsensitive) != 0) {
+        const QString actHtml = formatearLista(res.ingredientesActivos);
+        if (!actHtml.isEmpty()) {
+            html += QString("<p><b>Ingredientes activos por dosis diaria:</b><br>%1</p>").arg(actHtml);
+        }
+    }
+
+    // 5. Modo de empleo / Dosis diaria recomendada
+    if (!res.modoEmpleo.isEmpty() && res.modoEmpleo.compare("null", Qt::CaseInsensitive) != 0) {
         QString pos = res.modoEmpleo.trimmed();
         pos.replace("\r\n", "\n");
         if (!pos.contains("<br", Qt::CaseInsensitive) && !pos.contains("<p", Qt::CaseInsensitive)) {
             pos.replace("\n", "<br>");
         }
-        html += QString("<b>Posología:</b><br>%1<br><br>").arg(pos);
+        const QString tituloModo =
+            esCosmetica
+                ? QStringLiteral("Modo de empleo:")
+                : QStringLiteral("Modo de empleo / Dosis diaria recomendada:");
+        html += QString("<p><b>%1</b><br>%2</p>").arg(tituloModo, pos);
     }
 
-    // 4. Contraindicaciones (si las tuviese)
-    if (!res.advertencias.isEmpty() && res.advertencias != "null") {
-        QString contra = res.advertencias.trimmed();
-        if (!contra.isEmpty() && contra.compare("null", Qt::CaseInsensitive) != 0) {
-            contra.replace("\r\n", "\n");
-            if (!contra.contains("<br", Qt::CaseInsensitive) && !contra.contains("<p", Qt::CaseInsensitive)) {
-                contra.replace("\n", "<br>");
-            }
-            html += QString("<b>Contraindicaciones:</b><br>%1<br><br>").arg(contra);
+    // 6. Precauciones (conserva advertencias médicas de seguridad, interacciones y contraindicaciones)
+    if (!res.advertencias.isEmpty() && res.advertencias.compare("null", Qt::CaseInsensitive) != 0) {
+        QString prec = res.advertencias.trimmed();
+        prec.replace("\r\n", "\n");
+        if (!prec.contains("<br", Qt::CaseInsensitive) && !prec.contains("<p", Qt::CaseInsensitive)) {
+            prec.replace("\n", "<br>");
         }
+        html += QString("<p><b>Precauciones:</b><br>%1</p>").arg(prec);
     }
 
-    // NOTA: Las fuentes consultadas se preservan en el atributo res.fuentes para que la
-    // interfaz de usuario las muestre aparte de forma interactiva, sin añadirlas al texto de la ficha.
-
+    // NOTA: Las fuentes consultadas se preservan en res.fuentes para la UI.
+    // NOTA: No se incluye el aviso legal del RD 1487/2009 porque el tema de WordPress
+    // lo inserta automáticamente según la categoría asignada en WooCommerce.
     return html;
 }

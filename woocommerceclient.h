@@ -75,6 +75,26 @@ enum class AccionImagenWoo {
 };
 
 /**
+ * @brief Alcance del payload al enviar un producto a WooCommerce.
+ */
+enum class ModoActualizacionWoo {
+  Completo,  ///< Creación de producto nuevo o regeneración explícita (envía todos los campos)
+  Rutinario  ///< Actualización rutinaria: solo precio, stock, estado/visibilidad, GTIN y precio/unidad
+};
+
+/**
+ * @brief Resultado de validación de resolución de una imagen local para Google Merchant Center.
+ */
+struct InfoResolucionImagen {
+  bool valida = false;
+  int ancho = 0;
+  int alto = 0;
+  bool cumpleMinimoGmc = false;      ///< true si ancho >= 500 y alto >= 500 px
+  bool cumpleRecomendadoGmc = false; ///< true si ancho >= 800 y alto >= 800 px
+  QString aviso;                     ///< Mensaje legible si no alcanza el mínimo o recomendado
+};
+
+/**
  * @brief Respuesta normalizada de una llamada a la API REST de WooCommerce.
  */
 struct WooCommerceRespuesta {
@@ -167,9 +187,25 @@ public:
   /// @brief Limpia el HTML generado por Qt (qrichtext), dejando solo etiquetas semánticas básicas.
   static QString limpiarHtmlDescripcion(const QString &html);
 
-  /// @brief Construye el JSON de producto compatible con shop.emeicjac.com y Google Merchant Center.
-  /// La clave 'brands' solo se incluye cuando wcBrandId > 0.
-  /// La clave 'images' solo se incluye cuando accionImagen != AccionImagenWoo::NoTocar.
+  /// @brief Calcula la medida estándar de precio por unidad para Google Merchant Center
+  /// (ej. "60 ct", "300 g", "250 ml") a partir de formato/cantFormato o del título del producto.
+  static QString calcularUnitPricingMeasure(const QString &formato,
+                                            double cantFormato,
+                                            const QString &descripcionTpv = QString());
+
+  /// @brief Detecta términos terapéuticos prohibidos por normativa UE (1924/2006, 1169/2011, 1223/2009)
+  /// fuera de la sección de precauciones/contraindicaciones.
+  static QStringList detectarTerminosProhibidosUe(const QString &htmlOtexto);
+
+  /// @brief Comprueba si la resolución de una imagen local cumple los requisitos de Google Merchant Center
+  /// (mínimo 500x500 px, recomendado >= 800x800 px).
+  static InfoResolucionImagen verificarResolucionImagen(const QString &rutaArchivo);
+
+  /// @brief Construye el JSON de producto compatible con shop.emeicjac.com / nutraactiva.com y Google Merchant Center.
+  /// En modo Rutinario solo envía precio, stock, estado/visibilidad, GTIN y unit_pricing_measure
+  /// (no incluye name, sku, type, description, weight, categories, brands ni images).
+  /// La clave 'brands' solo se incluye cuando modo == Completo y wcBrandId > 0.
+  /// La clave 'images' solo se incluye cuando modo == Completo y accionImagen != AccionImagenWoo::NoTocar.
   static QJsonObject construirPayloadProducto(
       const QString &cod, const QString &descripcionTpv, const QString &notas,
       double pvp, int iva, int stockWeb, int familiaId, int wcCategoryId,
@@ -178,7 +214,8 @@ public:
       AccionImagenWoo accionImagen = AccionImagenWoo::NoTocar,
       int wcMediaId = 0, bool preciosConIva = true,
       const QString &formato = QString(), double cantFormato = 0.0,
-      int wcBrandId = 0);
+      int wcBrandId = 0,
+      ModoActualizacionWoo modo = ModoActualizacionWoo::Completo);
 
   /// @brief Construye el JSON de cliente compatible con WooCommerce (/wc/v3/customers).
   static QJsonObject construirPayloadCliente(

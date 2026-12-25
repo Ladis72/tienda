@@ -34,6 +34,8 @@ struct ResultadoFicha {
     QString productoDetectado;
     bool coincide = false;
     QString composicion;
+    QString ingredientesActivos; ///< Desglose cuantitativo por dosis diaria (si consta)
+    QString alergenos;           ///< Alérgenos declarados (Reglamento UE 1169/2011)
     QString descripcion;
     QString modoEmpleo;
     QString advertencias;
@@ -135,6 +137,7 @@ private:
     int puntuacionKeywords(const QString &texto) const;
     QString limpiarHtml(const QString &htmlBruto) const;
     double calcularSolapamientoTokens(const QString &composicion, const QStringList &textosFuentes) const;
+    bool esCosmeticaOHigiene() const;
     QString formatearResultadoHtml(const ResultadoFicha &res) const;
 };
 

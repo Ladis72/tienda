@@ -2661,6 +2661,26 @@ void SyncManager::prepararTablasRemotas() {
   qN.exec("ALTER TABLE `promociones` ADD COLUMN IF NOT EXISTS "
           "`unidades_usadas` INT NOT NULL DEFAULT 0");
 
+  // Unificar colación de tablas maestras de promociones y packs en la nube a
+  // utf8mb4_unicode_ci para evitar ERROR 1267 en JOINs con articulos/tiendas.
+  {
+    const QStringList tablasColacionNube = {
+        "articulo_packs", "promociones", "promocion_articulos",
+        "promocion_tiendas"};
+    for (const QString &t : tablasColacionNube) {
+      QSqlQuery qColN(dbNube);
+      qColN.prepare("SELECT TABLE_COLLATION FROM information_schema.TABLES "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?");
+      qColN.addBindValue(t);
+      if (qColN.exec() && qColN.next() &&
+          qColN.value(0).toString() != QLatin1String("utf8mb4_unicode_ci")) {
+        qN.exec(QString("ALTER TABLE `%1` CONVERT TO CHARACTER SET utf8mb4 "
+                        "COLLATE utf8mb4_unicode_ci")
+                    .arg(t));
+      }
+    }
+  }
+
   // Migración vale_uuid en la nube (caso especial para vales)
   qN.exec("ALTER TABLE `vales` ADD COLUMN IF NOT EXISTS "
           "vale_uuid CHAR(36) NOT NULL DEFAULT ''");

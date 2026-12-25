@@ -14,7 +14,9 @@
 #include <QPainter>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSettings>
+#include <QTextDocument>
 #include <QUrlQuery>
 
 namespace {
@@ -947,37 +949,283 @@ QString WooCommerceClient::limpiarHtmlDescripcion(const QString &html) {
   return limpia.trimmed();
 }
 
+QString WooCommerceClient::calcularUnitPricingMeasure(
+    const QString &formato, double cantFormato, const QString &descripcionTpv) {
+  auto formatearNumero = [](double valor) -> QString {
+    if (valor <= 0.0)
+      return QString();
+    // Usar punto decimal estándar de Google Merchant Center sin decimales superfluos
+    if (qAbs(valor - qRound(valor)) < 1e-6) {
+      return QString::number(qRound(valor));
+    }
+    QString s = QString::number(valor, 'f', 3);
+    while (s.endsWith(QLatin1Char('0')))
+      s.chop(1);
+    if (s.endsWith(QLatin1Char('.')))
+      s.chop(1);
+    return s;
+  };
+
+  auto normalizarUnidad = [](const QString &unidadRaw) -> QString {
+    QString u = unidadRaw.trimmed().toLower();
+    while (u.endsWith(QLatin1Char('.')))
+      u.chop(1);
+    u = u.trimmed();
+    if (u.isEmpty())
+      return QString();
+
+    // Unidades contables -> "ct" (estándar Google Merchant Center)
+    static const QSet<QString> kUnidadesCt = {
+        QStringLiteral("ct"),        QStringLiteral("c"),
+        QStringLiteral("cap"),       QStringLiteral("caps"),
+        QStringLiteral("capsula"),   QStringLiteral("capsulas"),
+        QStringLiteral("cápsula"),   QStringLiteral("cápsulas"),
+        QStringLiteral("comp"),      QStringLiteral("comps"),
+        QStringLiteral("comprimido"),QStringLiteral("comprimidos"),
+        QStringLiteral("tab"),       QStringLiteral("tabs"),
+        QStringLiteral("tableta"),   QStringLiteral("tabletas"),
+        QStringLiteral("perla"),     QStringLiteral("perlas"),
+        QStringLiteral("p"),         QStringLiteral("sob"),
+        QStringLiteral("sobres"),    QStringLiteral("sobre"),
+        QStringLiteral("s"),         QStringLiteral("vial"),
+        QStringLiteral("viales"),    QStringLiteral("v"),
+        QStringLiteral("ampolla"),   QStringLiteral("ampollas"),
+        QStringLiteral("stick"),     QStringLiteral("sticks"),
+        QStringLiteral("gominola"),  QStringLiteral("gominolas"),
+        QStringLiteral("bolsita"),   QStringLiteral("bolsitas"),
+        QStringLiteral("infusion"),  QStringLiteral("infusiones"),
+        QStringLiteral("infusión"),  QStringLiteral("unidad"),
+        QStringLiteral("unidades"),  QStringLiteral("ud"),
+        QStringLiteral("uds"),       QStringLiteral("parche"),
+        QStringLiteral("parches"),   QStringLiteral("ovulo"),
+        QStringLiteral("ovulos"),    QStringLiteral("óvulo"),
+        QStringLiteral("óvulos"),    QStringLiteral("supositorio"),
+        QStringLiteral("supositorios"), QStringLiteral("pastilla"),
+        QStringLiteral("pastillas"), QStringLiteral("monodosis")};
+    if (kUnidadesCt.contains(u))
+      return QStringLiteral("ct");
+
+    if (u == QLatin1String("g") || u == QLatin1String("gr") ||
+        u == QLatin1String("grs") || u == QLatin1String("gramo") ||
+        u == QLatin1String("gramos")) {
+      return QStringLiteral("g");
+    }
+    if (u == QLatin1String("kg") || u == QLatin1String("kilo") ||
+        u == QLatin1String("kilos") || u == QLatin1String("kilogramo") ||
+        u == QLatin1String("kilogramos")) {
+      return QStringLiteral("kg");
+    }
+    if (u == QLatin1String("ml") || u == QLatin1String("mililitro") ||
+        u == QLatin1String("mililitros") || u == QLatin1String("cc")) {
+      return QStringLiteral("ml");
+    }
+    if (u == QLatin1String("cl") || u == QLatin1String("centilitro") ||
+        u == QLatin1String("centilitros")) {
+      return QStringLiteral("cl");
+    }
+    if (u == QLatin1String("l") || u == QLatin1String("lt") ||
+        u == QLatin1String("litro") || u == QLatin1String("litros")) {
+      return QStringLiteral("l");
+    }
+    if (u == QLatin1String("mg") || u == QLatin1String("miligramo") ||
+        u == QLatin1String("miligramos")) {
+      return QStringLiteral("mg");
+    }
+    return QString();
+  };
+
+  // 1. Intentar primero con los campos estructurados de la ficha (cantformato + formato)
+  if (cantFormato > 0.0) {
+    const QString unidad = normalizarUnidad(formato);
+    if (!unidad.isEmpty()) {
+      return QStringLiteral("%1 %2").arg(formatearNumero(cantFormato), unidad);
+    }
+  }
+
+  // 2. Respaldo: intentar extraer presentación del título (ej. "60 cápsulas", "300gr", "250 ml", "60c.")
+  const QString titulo = descripcionTpv.trimmed();
+  if (!titulo.isEmpty()) {
+    static const QRegularExpression rePres(
+        QStringLiteral(
+            "(?:^|\\s)(\\d+(?:[.,]\\d+)?)\\s*"
+            "(cápsulas?|capsulas?|caps?\\.?|comprimidos?|comps?\\.?|"
+            "perlas?|sobres?|sob\\.?|viales?|ampollas?|sticks?|"
+            "tabletas?|tabs?\\.?|gominolas?|bolsitas?|infusiones?|unidades?|uds\\.?|"
+            "parches?|óvulos?|ovulos?|supositorios?|pastillas?|monodosis|"
+            "kg|kilos?|ml|cl|grs?\\.?|gramos?|g|mg|litros?|lt|l|c\\.|v\\.|s\\.|p\\.)"
+            "(?=\\s|$|[),;/])"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    const QRegularExpressionMatch m = rePres.match(titulo);
+    if (m.hasMatch()) {
+      QString numStr = m.captured(1);
+      numStr.replace(QLatin1Char(','), QLatin1Char('.'));
+      bool ok = false;
+      const double cant = numStr.toDouble(&ok);
+      const QString unidad = normalizarUnidad(m.captured(2));
+      if (ok && cant > 0.0 && !unidad.isEmpty()) {
+        return QStringLiteral("%1 %2").arg(formatearNumero(cant), unidad);
+      }
+    }
+  }
+
+  return QString();
+}
+
+QStringList WooCommerceClient::detectarTerminosProhibidosUe(
+    const QString &htmlOtexto) {
+  QString texto = htmlOtexto.trimmed();
+  if (texto.isEmpty())
+    return QStringList();
+
+  // Convertir HTML a texto plano preservando saltos de línea
+  if (texto.contains(QLatin1Char('<')) && texto.contains(QLatin1Char('>'))) {
+    QString htmlConSaltos = texto;
+    static const QRegularExpression reBr(
+        QStringLiteral("<br\\s*/?>"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression reFinBloque(
+        QStringLiteral("</(?:p|div|li|h[1-6])>"),
+        QRegularExpression::CaseInsensitiveOption);
+    htmlConSaltos.replace(reBr, QStringLiteral("\n"));
+    htmlConSaltos.replace(reFinBloque, QStringLiteral("\n"));
+    QTextDocument doc;
+    doc.setHtml(htmlConSaltos);
+    texto = doc.toPlainText();
+  }
+
+  // Excluir el bloque de advertencias médicas de seguridad (precauciones, contraindicaciones, etc.)
+  // para permitir siempre advertencias como "en tratamiento con anticoagulantes" o "dolor abdominal".
+  static const QRegularExpression reSeccionSeguridad(
+      QStringLiteral(
+          "(?:^|\\n)\\s*(?:precauciones?|contraindicaciones?|advertencias?|"
+          "interacciones?)(?:\\s+(?:de\\s+uso|especiales|y\\s+advertencias))?\\s*:"),
+      QRegularExpression::CaseInsensitiveOption);
+  const QRegularExpressionMatch mSeg = reSeccionSeguridad.match(texto);
+  if (mSeg.hasMatch()) {
+    texto = texto.left(mSeg.capturedStart());
+  }
+
+  if (texto.trimmed().isEmpty())
+    return QStringList();
+
+  static const QRegularExpression reProhibidos(
+      QStringLiteral(
+          "\\b(tratar|tratamiento|curar|cura|curativo|prevenir|prevención|"
+          "preventivo|enfermedad|enfermedades|infección|infecciones|dolor|"
+          "dolores|inflamación|antiinflamatorio|ansiedad|depresión|"
+          "hipertensión|hipotensión|osteoporosis|eczema|eccema|dermatitis|"
+          "artritis|artrosis|diabetes|cáncer|tumor|asma|migraña|insomnio|"
+          "cistitis|candidiasis|psoriasis|acné|patología|terapéutico|"
+          "medicinal|remedio|sanar)\\b"),
+      QRegularExpression::CaseInsensitiveOption |
+          QRegularExpression::UseUnicodePropertiesOption);
+
+  QStringList encontrados;
+  QSet<QString> vistos;
+  auto it = reProhibidos.globalMatch(texto);
+  while (it.hasNext()) {
+    const QString term = it.next().captured(1).toLower();
+    if (!vistos.contains(term)) {
+      vistos.insert(term);
+      encontrados.append(term);
+    }
+  }
+  return encontrados;
+}
+
+InfoResolucionImagen WooCommerceClient::verificarResolucionImagen(
+    const QString &rutaArchivo) {
+  InfoResolucionImagen info;
+  if (rutaArchivo.trimmed().isEmpty() || !QFile::exists(rutaArchivo)) {
+    info.aviso = tr("No se encontró el archivo de imagen local.");
+    return info;
+  }
+
+  QImageReader reader(rutaArchivo);
+  reader.setAutoTransform(true);
+  QSize tam = reader.size();
+  if (!tam.isValid() || tam.isEmpty()) {
+    const QImage img = reader.read();
+    if (!img.isNull()) {
+      tam = img.size();
+    }
+  } else {
+    // QImageReader::size() devuelve dimensiones sin rotar en algunos formatos;
+    // intercambiar ancho/alto si la orientación EXIF rota 90°/270°
+    const QImageIOHandler::Transformations t = reader.transformation();
+    if (t & QImageIOHandler::TransformationRotate90) {
+      tam.transpose();
+    }
+  }
+
+  if (!tam.isValid() || tam.width() <= 0 || tam.height() <= 0) {
+    info.aviso = tr("No se pudo leer la resolución de la imagen.");
+    return info;
+  }
+
+  info.valida = true;
+  info.ancho = tam.width();
+  info.alto = tam.height();
+  info.cumpleMinimoGmc = (info.ancho >= 500 && info.alto >= 500);
+  info.cumpleRecomendadoGmc = (info.ancho >= 800 && info.alto >= 800);
+
+  if (!info.cumpleMinimoGmc) {
+    info.aviso =
+        tr("Imagen de baja resolución (%1x%2 px). Google Merchant Center exige "
+           "al menos 500x500 px (recomendado >= 800x800 px).")
+            .arg(info.ancho)
+            .arg(info.alto);
+  } else if (!info.cumpleRecomendadoGmc) {
+    info.aviso =
+        tr("Resolución aceptable pero inferior a la recomendada (%1x%2 px; "
+           "recomendado >= 800x800 px para Google Shopping).")
+            .arg(info.ancho)
+            .arg(info.alto);
+  }
+  return info;
+}
+
 QJsonObject WooCommerceClient::construirPayloadProducto(
     const QString &cod, const QString &descripcionTpv, const QString &notas,
     double pvp, int iva, int stockWeb, int familiaId, int wcCategoryId,
     const QString &fabricanteNombre, const DatosOnlineArticulo &online,
     bool publicar, const QString &updatedAtStr, AccionImagenWoo accionImagen,
     int wcMediaId, bool preciosConIva, const QString &formato,
-    double cantFormato, int wcBrandId) {
+    double cantFormato, int wcBrandId, ModoActualizacionWoo modo) {
   QJsonObject obj;
   const QString codLimpio = cod.trimmed();
-  const QString nombre = online.nombreOnline.trimmed().isEmpty()
-                             ? limpiarTituloWeb(descripcionTpv)
-                             : online.nombreOnline.trimmed();
-  obj[QStringLiteral("name")] = nombre;
-  obj[QStringLiteral("sku")] = codLimpio;
+  const bool esCompleto = (modo == ModoActualizacionWoo::Completo);
+
+  // Campos de identidad, contenido y taxonomía: solo al crear o regenerar ficha completa
+  if (esCompleto) {
+    const QString nombre = online.nombreOnline.trimmed().isEmpty()
+                               ? limpiarTituloWeb(descripcionTpv)
+                               : online.nombreOnline.trimmed();
+    obj[QStringLiteral("name")] = nombre;
+    obj[QStringLiteral("sku")] = codLimpio;
+    obj[QStringLiteral("type")] = QStringLiteral("simple");
+
+    const QString descCruda = online.descripcionOnline.trimmed().isEmpty()
+                                  ? notas
+                                  : online.descripcionOnline;
+    const QString descLimpia = limpiarHtmlDescripcion(descCruda);
+    if (!descLimpia.isEmpty()) {
+      obj[QStringLiteral("description")] = descLimpia;
+    }
+  }
+
   // GTIN para Google Merchant Center si el código es EAN-8, UPC-A, EAN-13 o GTIN-14
-  if (esGtinValido(codLimpio)) {
+  const bool gtinValido = esGtinValido(codLimpio);
+  if (gtinValido) {
     obj[QStringLiteral("global_unique_id")] = codLimpio;
   }
-  obj[QStringLiteral("type")] = QStringLiteral("simple");
+
+  // Estado y visibilidad (se sincronizan siempre)
   obj[QStringLiteral("status")] =
       publicar ? QStringLiteral("publish") : QStringLiteral("draft");
   obj[QStringLiteral("featured")] = online.destacadoOnline;
 
-  const QString descCruda = online.descripcionOnline.trimmed().isEmpty()
-                                ? notas
-                                : online.descripcionOnline;
-  const QString descLimpia = limpiarHtmlDescripcion(descCruda);
-  if (!descLimpia.isEmpty()) {
-    obj[QStringLiteral("description")] = descLimpia;
-  }
-
+  // Precios, ofertas e impuestos (se sincronizan siempre)
   double precioBase = (online.precioOnline > 0.0) ? online.precioOnline : pvp;
   if (!preciosConIva && iva > 0) {
     precioBase = precioBase / (1.0 + (iva / 100.0));
@@ -997,6 +1245,7 @@ QJsonObject WooCommerceClient::construirPayloadProducto(
   obj[QStringLiteral("tax_status")] = QStringLiteral("taxable");
   obj[QStringLiteral("tax_class")] = mapearClaseIvaWoo(iva);
 
+  // Stock (se sincroniza siempre)
   const int stockSeguro = qMax(0, stockWeb);
   obj[QStringLiteral("manage_stock")] = true;
   obj[QStringLiteral("stock_quantity")] = stockSeguro;
@@ -1008,40 +1257,42 @@ QJsonObject WooCommerceClient::construirPayloadProducto(
           : (online.permitirSinStock ? QStringLiteral("onbackorder")
                                      : QStringLiteral("outofstock"));
 
-  if (online.pesoGramos > 0) {
-    obj[QStringLiteral("weight")] =
-        QString::number(online.pesoGramos / 1000.0, 'f', 3);
+  if (esCompleto) {
+    if (online.pesoGramos > 0) {
+      obj[QStringLiteral("weight")] =
+          QString::number(online.pesoGramos / 1000.0, 'f', 3);
+    }
+
+    if (wcCategoryId > 0) {
+      QJsonArray cats;
+      QJsonObject cat;
+      cat[QStringLiteral("id")] = wcCategoryId;
+      cats.append(cat);
+      obj[QStringLiteral("categories")] = cats;
+    }
+
+    // Marca nativa de WooCommerce (/wc/v3/products/brands) para Google Merchant Center
+    if (wcBrandId > 0) {
+      QJsonArray brands;
+      QJsonObject brand;
+      brand[QStringLiteral("id")] = wcBrandId;
+      brands.append(brand);
+      obj[QStringLiteral("brands")] = brands;
+    }
+
+    // Gestión explícita de la imagen destacada del producto (solo en modo Completo)
+    if (accionImagen == AccionImagenWoo::AsignarMediaId && wcMediaId > 0) {
+      QJsonArray imgs;
+      QJsonObject img;
+      img[QStringLiteral("id")] = wcMediaId;
+      imgs.append(img);
+      obj[QStringLiteral("images")] = imgs;
+    } else if (accionImagen == AccionImagenWoo::BorrarImagen) {
+      obj[QStringLiteral("images")] = QJsonArray();
+    }
   }
 
-  if (wcCategoryId > 0) {
-    QJsonArray cats;
-    QJsonObject cat;
-    cat[QStringLiteral("id")] = wcCategoryId;
-    cats.append(cat);
-    obj[QStringLiteral("categories")] = cats;
-  }
-
-  // Marca nativa de WooCommerce (/wc/v3/products/brands) para Google Merchant Center
-  if (wcBrandId > 0) {
-    QJsonArray brands;
-    QJsonObject brand;
-    brand[QStringLiteral("id")] = wcBrandId;
-    brands.append(brand);
-    obj[QStringLiteral("brands")] = brands;
-  }
-
-  // Gestión explícita de la imagen destacada del producto
-  if (accionImagen == AccionImagenWoo::AsignarMediaId && wcMediaId > 0) {
-    QJsonArray imgs;
-    QJsonObject img;
-    img[QStringLiteral("id")] = wcMediaId;
-    imgs.append(img);
-    obj[QStringLiteral("images")] = imgs;
-  } else if (accionImagen == AccionImagenWoo::BorrarImagen) {
-    obj[QStringLiteral("images")] = QJsonArray();
-  }
-
-  // Metadatos compatibles con shop.emeicjac.com y Google for WooCommerce
+  // Metadatos compatibles con nutraactiva.com y Google for WooCommerce
   QJsonArray meta;
   auto addMeta = [&meta](const QString &key, const QString &val) {
     QJsonObject m;
@@ -1049,18 +1300,28 @@ QJsonObject WooCommerceClient::construirPayloadProducto(
     m[QStringLiteral("value")] = val;
     meta.append(m);
   };
-  if (!fabricanteNombre.trimmed().isEmpty()) {
-    addMeta(QStringLiteral("_nube_fabricante"), fabricanteNombre.trimmed());
+  if (gtinValido) {
+    addMeta(QStringLiteral("_wc_gla_gtin"), codLimpio);
   }
-  if (familiaId > 0) {
-    addMeta(QStringLiteral("_nube_familia_id"), QString::number(familiaId));
+  const QString unitMeasure =
+      calcularUnitPricingMeasure(formato, cantFormato, descripcionTpv);
+  if (!unitMeasure.isEmpty()) {
+    addMeta(QStringLiteral("_wc_gla_unit_pricing_measure"), unitMeasure);
   }
-  if (!formato.trimmed().isEmpty()) {
-    addMeta(QStringLiteral("_nube_formato"), formato.trimmed());
-  }
-  if (cantFormato > 0.0) {
-    addMeta(QStringLiteral("_nube_cantformato"),
-            QString::number(cantFormato, 'g', 10));
+  if (esCompleto) {
+    if (!fabricanteNombre.trimmed().isEmpty()) {
+      addMeta(QStringLiteral("_nube_fabricante"), fabricanteNombre.trimmed());
+    }
+    if (familiaId > 0) {
+      addMeta(QStringLiteral("_nube_familia_id"), QString::number(familiaId));
+    }
+    if (!formato.trimmed().isEmpty()) {
+      addMeta(QStringLiteral("_nube_formato"), formato.trimmed());
+    }
+    if (cantFormato > 0.0) {
+      addMeta(QStringLiteral("_nube_cantformato"),
+              QString::number(cantFormato, 'g', 10));
+    }
   }
   addMeta(QStringLiteral("_nube_descuento_online"),
           QString::number(online.descuentoOnline, 'f', 2));

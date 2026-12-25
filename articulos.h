@@ -171,7 +171,8 @@ private:
     bool validarFechasOfertaOnline();
     void sincronizarArticuloConWooCommerce(const QString &cod,
                                            const DatosOnlineArticulo &online,
-                                           bool silencioso);
+                                           bool silencioso,
+                                           bool regenerarFichaCompleta = false);
     void recargarTabla();
     void cargarVentas();
     bool eventFilter(QObject *obj, QEvent *event);

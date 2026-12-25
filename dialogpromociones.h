@@ -102,6 +102,7 @@ private:
   QString m_promoUuidActual;            ///< UUID en edición (vacío si es alta nueva)
   int m_unidadesUsadasActual = 0;       ///< Contador global de usos/unidades consumidas
   bool m_cargando = false;              ///< Evita disparar cambios mientras se puebla la UI
+  bool m_errorCargaArticulos = false;   ///< Bloquea guardado si falló la carga de promocion_articulos
   QList<ArticuloPromo> m_disparadores;  ///< Lista de artículos disparadores en edición
   QList<ArticuloPromo> m_regalos;       ///< Lista de artículos de regalo en edición
   QMap<int, QString> m_nombresTiendas;  ///< Cache id_tienda -> nombre para la tabla

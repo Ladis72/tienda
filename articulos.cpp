@@ -720,6 +720,9 @@ void Articulos::cargarDatosOnlineEnFormulario(
   ui->checkBoxDisponibleOnline->setChecked(online.disponibleOnline);
   ui->checkBoxDestacadoOnline->setChecked(online.destacadoOnline);
   ui->checkBoxPermitirSinStock->setChecked(online.permitirSinStock);
+  if (ui->checkBoxRegenerarFichaWeb) {
+    ui->checkBoxRegenerarFichaWeb->setChecked(false);
+  }
   ui->doubleSpinBoxPrecioOnline->setValue(online.precioOnline);
   ui->doubleSpinBoxDescuentoOnline->setValue(online.descuentoOnline);
   ui->spinBoxPesoGramos->setValue(online.pesoGramos);
@@ -1713,6 +1716,9 @@ void Articulos::on_pushButtonModificar_clicked() {
             (conf->getUsarPreciosLocales() && !recAntes.value("pvp_local").isNull())
                 ? recAntes.value("pvp_local").toDouble()
                 : recAntes.value("pvp").toDouble();
+        const ModoActualizacionWoo modoAntes =
+            (onlineAntes.wcProductId > 0) ? ModoActualizacionWoo::Rutinario
+                                          : ModoActualizacionWoo::Completo;
         payloadWebAntes = WooCommerceClient::construirPayloadProducto(
             cod, recAntes.value("descripcion").toString().trimmed(),
             recAntes.value("notas").toString(), pvpAntes,
@@ -1721,7 +1727,7 @@ void Articulos::on_pushButtonModificar_clicked() {
             recAntes.value("fab_nombre").toString().trimmed(), onlineAntes,
             onlineAntes.disponibleOnline, QString(), AccionImagenWoo::NoTocar,
             0, true, recAntes.value("formato").toString().trimmed(),
-            recAntes.value("cantformato").toDouble());
+            recAntes.value("cantformato").toDouble(), 0, modoAntes);
       }
     }
 
@@ -1808,27 +1814,35 @@ void Articulos::on_pushButtonModificar_clicked() {
 
       QString cantFormatoStr = datos.at(17).trimmed();
       cantFormatoStr.replace(',', '.');
+      const bool esExistenteWeb = (onlineAntes.wcProductId > 0);
+      const ModoActualizacionWoo modoDespues =
+          esExistenteWeb ? ModoActualizacionWoo::Rutinario
+                         : ModoActualizacionWoo::Completo;
       const QJsonObject payloadWebDespues =
           WooCommerceClient::construirPayloadProducto(
               cod, datos.at(1).trimmed(), datos.at(15), pvpEfectivoDespues,
               datos.at(3).toInt(), 0, famDespues, wcCatDespues, fabDespues,
               datosOnline, datosOnline.disponibleOnline, QString(),
               AccionImagenWoo::NoTocar, 0, true, datos.at(16).trimmed(),
-              cantFormatoStr.toDouble());
+              cantFormatoStr.toDouble(), 0, modoDespues);
 
+      // Para productos ya existentes en la web, la sincronización automática rutinaria
+      // no debe dispararse por cambios de imagen ni de descripción (evita pisar mejoras web).
       bool cambioFoto = false;
-      const QString fotoDespues = datos.at(14).trimmed();
-      if (fotoDespues.isEmpty()) {
-        cambioFoto = (onlineAntes.wcMediaId > 0);
-      } else {
-        const QString rutaDespues = base.resolverRutaImagen(fotoDespues);
-        const QString hashDespues =
-            (!rutaDespues.isEmpty() && QFile::exists(rutaDespues))
-                ? baseDatos::calcularSha256Archivo(rutaDespues)
-                : QString();
-        cambioFoto = (!hashDespues.isEmpty() &&
-                      (onlineAntes.wcMediaId <= 0 ||
-                       hashDespues != onlineAntes.wcMediaHash));
+      if (!esExistenteWeb) {
+        const QString fotoDespues = datos.at(14).trimmed();
+        if (fotoDespues.isEmpty()) {
+          cambioFoto = (onlineAntes.wcMediaId > 0);
+        } else {
+          const QString rutaDespues = base.resolverRutaImagen(fotoDespues);
+          const QString hashDespues =
+              (!rutaDespues.isEmpty() && QFile::exists(rutaDespues))
+                  ? baseDatos::calcularSha256Archivo(rutaDespues)
+                  : QString();
+          cambioFoto = (!hashDespues.isEmpty() &&
+                        (onlineAntes.wcMediaId <= 0 ||
+                         hashDespues != onlineAntes.wcMediaHash));
+        }
       }
 
       const bool cambioPayloadWeb =
@@ -1839,7 +1853,7 @@ void Articulos::on_pushButtonModificar_clicked() {
           cambioPayloadWeb || faltaEnlazarOnline || cambioFoto;
 
       if (huboCambiosWeb) {
-        sincronizarArticuloConWooCommerce(cod, datosOnline, true);
+        sincronizarArticuloConWooCommerce(cod, datosOnline, true, false);
       } else {
         qDebug() << "Omitida sincronización WooCommerce para" << cod
                  << ": sin modificaciones en campos web ni en la imagen.";
@@ -2928,11 +2942,16 @@ void Articulos::on_pushButtonPublicarWooCommerce_clicked() {
   if (!validarFechasOfertaOnline())
     return;
 
-  sincronizarArticuloConWooCommerce(cod, recogerDatosOnlineFormulario(), false);
+  const bool regenerarFicha =
+      ui->checkBoxRegenerarFichaWeb &&
+      ui->checkBoxRegenerarFichaWeb->isChecked();
+  sincronizarArticuloConWooCommerce(cod, recogerDatosOnlineFormulario(), false,
+                                    regenerarFicha);
 }
 
 void Articulos::sincronizarArticuloConWooCommerce(
-    const QString &cod, const DatosOnlineArticulo &online, bool silencioso) {
+    const QString &cod, const DatosOnlineArticulo &online, bool silencioso,
+    bool regenerarFichaCompleta) {
   // No realizar ninguna sincronización con WooCommerce sin permiso tienda_online
   if (!conf || !conf->permisos() || !conf->permisos()->tiene("tienda_online"))
     return;
@@ -3024,15 +3043,13 @@ void Articulos::sincronizarArticuloConWooCommerce(
     cantFormato = qArt.value(13).toDouble();
   }
 
-  // En modo automático: permitir si está disponible online, si debe pasar a borrador
-  // o si se ha borrado explícitamente la foto de un artículo ya enlazado en WooCommerce.
+  // En modo automático: permitir si está disponible online o si debe pasar a borrador.
+  // No tocar imágenes web en sincronizaciones rutinarias automáticas.
   if (silencioso) {
     const bool debePasarABorrador =
         (!online.disponibleOnline && cfg.ocultarSiNoDisponible &&
          wcIdActual > 0);
-    const bool debeBorrarFotoWeb =
-        (wcIdActual > 0 && fotoBd.isEmpty() && wcMediaIdActual > 0);
-    if (!online.disponibleOnline && !debePasarABorrador && !debeBorrarFotoWeb)
+    if (!online.disponibleOnline && !debePasarABorrador)
       return;
   }
 
@@ -3059,15 +3076,23 @@ void Articulos::sincronizarArticuloConWooCommerce(
 
   const int stockWeb = qMax(0, stockOrigen - online.stockMinimoOnline);
   const bool publicar = online.disponibleOnline;
+  const bool esActualizacionInicialRutinaria =
+      (wcIdActual > 0 && !regenerarFichaCompleta);
+  const QString unitMeasurePrev =
+      WooCommerceClient::calcularUnitPricingMeasure(formato, cantFormato, descTpv);
 
   if (!silencioso) {
     const QString accionTxt =
         (wcIdActual > 0)
-            ? tr("actualizar el producto WC #%1").arg(wcIdActual)
+            ? (regenerarFichaCompleta
+                   ? tr("regenerar ficha completa del producto WC #%1").arg(wcIdActual)
+                   : tr("actualizar (modo rutinario) el producto WC #%1").arg(wcIdActual))
             : tr("buscar por SKU '%1' o crear el producto en WooCommerce").arg(cod);
 
     QString infoImagen;
-    if (fotoBd.isEmpty()) {
+    if (esActualizacionInicialRutinaria) {
+      infoImagen = tr("No se modificará (actualización rutinaria; marca 'Regenerar ficha completa' para cambiarla).");
+    } else if (fotoBd.isEmpty()) {
       infoImagen = (wcIdActual > 0 && wcMediaIdActual > 0)
                        ? tr("Sin foto en TPV → se quitará la imagen en la web.")
                        : tr("Sin foto en TPV.");
@@ -3081,18 +3106,63 @@ void Articulos::sincronizarArticuloConWooCommerce(
       infoImagen = tr("Foto nueva o modificada → se subirá a WordPress y se enlazará al producto.");
     }
 
+    // Validaciones preventivas de normativa UE y Google Merchant Center en modo completo
+    QStringList avisosNormativos;
+    if (!esActualizacionInicialRutinaria) {
+      if (wcCategoryId <= 0) {
+        avisosNormativos
+            << tr("• Categoría WooCommerce sin asignar: es obligatoria para que el tema muestre el aviso legal RD 1487/2009 solo en complementos alimenticios.");
+      }
+      const QString descCruda = online.descripcionOnline.trimmed().isEmpty()
+                                    ? notas
+                                    : online.descripcionOnline;
+      const QStringList terminosProh =
+          WooCommerceClient::detectarTerminosProhibidosUe(descCruda);
+      if (!terminosProh.isEmpty()) {
+        avisosNormativos
+            << tr("• Posibles términos terapéuticos prohibidos UE (fuera de Precauciones): %1")
+                   .arg(terminosProh.join(QStringLiteral(", ")));
+      }
+      if (!fotoBdSinArchivoLocal && !rutaFotoLocal.isEmpty() &&
+          QFile::exists(rutaFotoLocal)) {
+        const InfoResolucionImagen infoRes =
+            WooCommerceClient::verificarResolucionImagen(rutaFotoLocal);
+        if (infoRes.valida && !infoRes.cumpleRecomendadoGmc) {
+          avisosNormativos << tr("• Imagen: %1").arg(infoRes.aviso);
+        }
+      }
+    }
+
+    const QString bloqueAvisos =
+        avisosNormativos.isEmpty()
+            ? QString()
+            : tr("\n\nAvisos de cumplimiento / Google Merchant Center:\n%1")
+                  .arg(avisosNormativos.join(QLatin1Char('\n')));
+
+    const QString resumenAlcance =
+        esActualizacionInicialRutinaria
+            ? tr("Modo rutinario: solo se enviarán precio, stock, estado/visibilidad, GTIN y precio por unidad%1.\n"
+                 "NO se sobrescribirá la descripción ni la imagen destacada de la web.")
+                  .arg(unitMeasurePrev.isEmpty()
+                           ? QString()
+                           : QStringLiteral(" (%1)").arg(unitMeasurePrev))
+            : tr("Se enviará la ficha completa (incluyendo descripción, categoría, marca, GTIN y precio por unidad%1).")
+                  .arg(unitMeasurePrev.isEmpty()
+                           ? QString()
+                           : QStringLiteral(" (%1)").arg(unitMeasurePrev));
+
     if (QMessageBox::question(
             this, tr("Publicar en WooCommerce"),
             tr("Se va a %1:\n\n"
                "• Estado: %2\n"
                "• Stock web: %3 uds. (%4)\n"
                "• Imagen: %5\n\n"
-               "Recuerda guardar la ficha si has hecho cambios locales antes de publicar.\n"
-               "Se sincronizarán GTIN, título limpio, precio por unidad y marca nativa si están disponibles.\n¿Continuar?")
+               "%6%7\n\n"
+               "Recuerda guardar la ficha si has hecho cambios locales antes de publicar.\n¿Continuar?")
                 .arg(accionTxt, publicar ? tr("Publicado") : tr("Borrador"))
                 .arg(stockWeb)
                 .arg(cfg.origenStock == QLatin1String("nube_total") ? tr("Nube") : tr("Local"),
-                     infoImagen),
+                     infoImagen, resumenAlcance, bloqueAvisos),
             QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
       return;
     }
@@ -3219,38 +3289,46 @@ void Articulos::sincronizarArticuloConWooCommerce(
                         wcCategoryId, fabricanteNombre, online, publicar,
                         updatedAtStr, cfg, formato,
                         cantFormato](AccionImagenWoo accionImg, int mediaId,
-                                     int wcBrandId) {
+                                     int wcBrandId, ModoActualizacionWoo modo) {
     return WooCommerceClient::construirPayloadProducto(
         cod, descTpv, notas, pvp, iva, stockWeb, familiaId, wcCategoryId,
         fabricanteNombre, online, publicar, updatedAtStr, accionImg, mediaId,
-        cfg.preciosConIva, formato, cantFormato, wcBrandId);
+        cfg.preciosConIva, formato, cantFormato, wcBrandId, modo);
   };
 
   auto finalizarProducto =
-      [self, cod, silencioso, publicar, cfg, fabricanteNombre, construirBody,
-       yaReintentoIdInvalido, esProductoInvalidoWoo, manejarIdInvalido](
+      [self, cod, silencioso, publicar, cfg, fabricanteNombre,
+       regenerarFichaCompleta, construirBody, yaReintentoIdInvalido,
+       esProductoInvalidoWoo, manejarIdInvalido](
           int wcIdExistente, AccionImagenWoo accionImg, int mediaIdEnviar,
           bool actualizarMediaBd, int mediaIdGuardar,
           const QString &hashGuardar, int mediaIdEliminarSiOk,
           const QString &avisoExtra) {
         if (!self || !self->m_wcClient)
           return;
-        self->m_wcClient->resolverMarcaWoo(
-            fabricanteNombre,
+
+        // Modo completo solo al crear un producto nuevo o cuando el usuario regenera la ficha
+        const bool enviarFichaCompleta =
+            (wcIdExistente <= 0 || regenerarFichaCompleta);
+        const ModoActualizacionWoo modoEnvio =
+            enviarFichaCompleta ? ModoActualizacionWoo::Completo
+                                : ModoActualizacionWoo::Rutinario;
+
+        auto ejecutarEnvioConMarca =
             [self, cod, wcIdExistente, silencioso, publicar, cfg, construirBody,
              accionImg, mediaIdEnviar, actualizarMediaBd, mediaIdGuardar,
-             hashGuardar, mediaIdEliminarSiOk, avisoExtra,
+             hashGuardar, mediaIdEliminarSiOk, avisoExtra, modoEnvio,
              yaReintentoIdInvalido, esProductoInvalidoWoo,
              manejarIdInvalido](int wcBrandId) {
               if (!self || !self->m_wcClient)
                 return;
               const QJsonObject body =
-                  construirBody(accionImg, mediaIdEnviar, wcBrandId);
+                  construirBody(accionImg, mediaIdEnviar, wcBrandId, modoEnvio);
               auto alTerminar = [self, cod, wcIdExistente, silencioso, publicar,
                                  cfg, actualizarMediaBd, mediaIdGuardar,
                                  hashGuardar, mediaIdEliminarSiOk, avisoExtra,
-                                 yaReintentoIdInvalido, esProductoInvalidoWoo,
-                                 manejarIdInvalido](
+                                 modoEnvio, yaReintentoIdInvalido,
+                                 esProductoInvalidoWoo, manejarIdInvalido](
                                     const WooCommerceRespuesta &resp) {
           if (!self || !self->ui)
             return;
@@ -3330,6 +3408,9 @@ void Articulos::sincronizarArticuloConWooCommerce(
                   publicar
                       ? tr("✅ Sincronizado en WooCommerce (ID #%1)").arg(idFinal)
                       : tr("✅ En borrador en WooCommerce (ID #%1)").arg(idFinal);
+              if (modoEnvio == ModoActualizacionWoo::Rutinario) {
+                txt += tr(" · Rutinario");
+              }
               if (self->m_wcMediaIdActual > 0) {
                 txt += tr(" · Foto #%1").arg(self->m_wcMediaIdActual);
               }
@@ -3343,7 +3424,9 @@ void Articulos::sincronizarArticuloConWooCommerce(
           if (!silencioso) {
             QString msg =
                 wcIdExistente > 0
-                    ? tr("Producto actualizado correctamente en WooCommerce (ID #%1).").arg(idFinal)
+                    ? (modoEnvio == ModoActualizacionWoo::Rutinario
+                           ? tr("Producto actualizado (modo rutinario: precio, stock, estado, GTIN y precio/unidad) en WooCommerce (ID #%1).").arg(idFinal)
+                           : tr("Ficha completa actualizada correctamente en WooCommerce (ID #%1).").arg(idFinal))
                     : tr("Producto creado correctamente en WooCommerce (ID #%1).").arg(idFinal);
             if (!avisoExtra.isEmpty()) {
               msg += QStringLiteral("\n\n") + avisoExtra;
@@ -3357,16 +3440,30 @@ void Articulos::sincronizarArticuloConWooCommerce(
         } else {
           self->m_wcClient->crearProducto(body, alTerminar);
         }
-            });
+            };
+
+        if (enviarFichaCompleta) {
+          self->m_wcClient->resolverMarcaWoo(fabricanteNombre,
+                                             ejecutarEnvioConMarca);
+        } else {
+          ejecutarEnvioConMarca(0);
+        }
       };
 
   auto resolverImagenYEnviar =
       [self, cod, cfg, fotoBd, rutaFotoLocal, hashLocal, fotoBdSinArchivoLocal,
-       wcMediaIdRef, wcMediaHashRef, silencioso,
+       wcMediaIdRef, wcMediaHashRef, silencioso, regenerarFichaCompleta,
        finalizarProducto](int wcIdExistente, int webImageId,
                           const QString &avisoBase = QString()) {
         if (!self)
           return;
+
+        // En actualización rutinaria de producto ya existente, NO tocar la imagen destacada
+        if (wcIdExistente > 0 && !regenerarFichaCompleta) {
+          finalizarProducto(wcIdExistente, AccionImagenWoo::NoTocar, 0, false,
+                            0, QString(), 0, avisoBase);
+          return;
+        }
 
         const int wcMediaIdActual = *wcMediaIdRef;
         const QString wcMediaHashActual = *wcMediaHashRef;
@@ -3444,6 +3541,15 @@ void Articulos::sincronizarArticuloConWooCommerce(
           return;
         }
 
+        // Validar resolución mínima para Google Merchant Center (aviso no bloqueante)
+        QString avisoResolucion;
+        const InfoResolucionImagen infoRes =
+            WooCommerceClient::verificarResolucionImagen(rutaFotoLocal);
+        if (infoRes.valida && !infoRes.cumpleMinimoGmc) {
+          avisoResolucion = infoRes.aviso;
+          qWarning() << "[WooCommerce]" << cod << ":" << avisoResolucion;
+        }
+
         if (self->ui->labelEstadoWcArticulo) {
           self->ui->labelEstadoWcArticulo->setText(
               tr("⏳ Subiendo imagen a WordPress..."));
@@ -3457,7 +3563,7 @@ void Articulos::sincronizarArticuloConWooCommerce(
 
         self->m_wcClient->subirImagenWp(
             rutaFotoLocal, nombreDestino,
-            [self, cod, wcIdExistente, hashLocal, oldMediaId, silencioso,
+            [self, cod, wcIdExistente, hashLocal, oldMediaId, avisoResolucion,
              finalizarProducto, combinarAviso](const WooCommerceRespuesta &upResp) {
               if (!self)
                 return;
@@ -3484,7 +3590,7 @@ void Articulos::sincronizarArticuloConWooCommerce(
                                                                  : 0;
               finalizarProducto(wcIdExistente, AccionImagenWoo::AsignarMediaId,
                                 nuevoMediaId, true, nuevoMediaId, hashLocal,
-                                eliminarLuego, combinarAviso(QString()));
+                                eliminarLuego, combinarAviso(avisoResolucion));
             });
       };
 
@@ -3535,9 +3641,10 @@ void Articulos::sincronizarArticuloConWooCommerce(
 
   if (wcIdActual > 0) {
     const bool necesitaConsultarWeb =
-        (!hashLocal.isEmpty() && wcMediaIdActual <= 0 &&
-         wcMediaHashActual.isEmpty()) ||
-        (fotoBd.isEmpty() && wcMediaIdActual <= 0);
+        regenerarFichaCompleta &&
+        ((!hashLocal.isEmpty() && wcMediaIdActual <= 0 &&
+          wcMediaHashActual.isEmpty()) ||
+         (fotoBd.isEmpty() && wcMediaIdActual <= 0));
     if (necesitaConsultarWeb) {
       m_wcClient->obtenerProducto(
           wcIdActual,

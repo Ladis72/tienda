@@ -490,6 +490,7 @@ void DialogPromociones::iniciarNuevaPromocionParaArticulo(
 
 void DialogPromociones::limpiarEditor() {
   m_cargando = true;
+  m_errorCargaArticulos = false;
   m_promoUuidActual.clear();
   m_disparadores.clear();
   m_regalos.clear();
@@ -560,6 +561,7 @@ void DialogPromociones::cargarPromocionEnEditor(const QString &promoUuid) {
   }
 
   m_cargando = true;
+  m_errorCargaArticulos = false;
   m_promoUuidActual = promoUuid;
 
   ui->lineEditNombre->setText(q.value(0).toString());
@@ -626,6 +628,17 @@ void DialogPromociones::cargarPromocionEnEditor(const QString &promoUuid) {
         m_disparadores.append(ap);
       }
     }
+  } else {
+    // Bloquear el guardado si falló la lectura para impedir que un listado vacío borre relaciones reales
+    m_errorCargaArticulos = true;
+    const QString errArt = qArt.lastError().text();
+    qWarning() << "DialogPromociones: error cargando promocion_articulos para"
+               << promoUuid << ":" << errArt;
+    QMessageBox::warning(
+        this, tr("Error cargando artículos"),
+        tr("No se pudieron cargar los artículos asociados a esta promoción:\n%1\n\n"
+           "El guardado queda bloqueado para evitar la pérdida de datos.")
+            .arg(errArt));
   }
   refrescarTablaDisparadores();
   refrescarTablaRegalos();
@@ -656,6 +669,7 @@ void DialogPromociones::cargarPromocionEnEditor(const QString &promoUuid) {
 
   actualizarVisibilidadParametros();
   m_cargando = false;
+  actualizarEtiquetaUnidadesUsadas();
   actualizarResumenUI();
 }
 
@@ -817,6 +831,15 @@ void DialogPromociones::marcarEstadoTiendas(bool marcar) {
  * @brief Valida y persiste la promoción, sus artículos y su asignación por tienda.
  */
 bool DialogPromociones::guardarPromocion() {
+  if (m_errorCargaArticulos) {
+    QMessageBox::critical(
+        this, tr("Guardado bloqueado"),
+        tr("No se puede guardar esta promoción porque falló la carga de sus "
+           "artículos asociados. Corrige el error de base de datos y vuelve a "
+           "seleccionarla para evitar borrar los artículos."));
+    return false;
+  }
+
   const QString nombre = ui->lineEditNombre->text().trimmed();
   const QString tipo = ui->comboBoxTipo->currentData().toString();
 
@@ -883,6 +906,15 @@ bool DialogPromociones::guardarPromocion() {
       ui->tabWidgetEditor->setCurrentIndex(0);
       return false;
     }
+  }
+
+  if (tipo != "REGALO" && tipo != "COMBO" && m_disparadores.isEmpty()) {
+    QMessageBox::warning(
+        this, tr("Faltan artículos"),
+        tr("Debes añadir al menos un artículo disparador para que la promoción "
+           "pueda aplicarse en el TPV."));
+    ui->tabWidgetEditor->setCurrentIndex(1);
+    return false;
   }
 
   const bool todasTiendas = ui->checkBoxTodasTiendas->isChecked();
