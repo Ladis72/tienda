@@ -716,7 +716,8 @@ QJsonObject AsistenteIA::construirMensajeSistema() {
           "'top', o cliente: 'todos' junto con fecha_inicio/fecha_fin en "
           "formato yyyy-MM-dd y tienda opcional para listar todos los "
           "clientes que han comprado en un periodo, p. ej. 'qué clientes han "
-          "comprado este mes').\n"
+          "comprado este mes'; usa 'desglosar_por_tienda: true' cuando pidan "
+          "los resultados 'por tienda' o 'de todas por separado').\n"
           "8. Previsión, Cobertura y Venta Media Mensual -> "
           "'prevision_cobertura_stock' (producto: 'Deneurome').\n"
           "9. Caducidades y Lotes Consolidados -> 'consultar_caducidades' "
@@ -1384,6 +1385,14 @@ AsistenteIA::construirDefinicionHerramientas(const QString &peticionUsuario) {
         "listar todos los clientes de un periodo con 'todos', máximo 100, o "
         "10 en rankings/artículos)";
     props["limite"] = propLim;
+
+    QJsonObject propDesgloseTienda;
+    propDesgloseTienda["type"] = "boolean";
+    propDesgloseTienda["description"] =
+        "Si es true, devuelve el ranking o listado de clientes desglosado "
+        "por cada tienda de la red en una sola consulta (útil para 'por "
+        "tienda' o 'de todas por separado')";
+    props["desglosar_por_tienda"] = propDesgloseTienda;
 
     QJsonObject params;
     params["type"] = "object";
@@ -3297,13 +3306,13 @@ void AsistenteIA::onChatReplyFinished(QNetworkReply *reply) {
   if (!toolCalls.isEmpty() && m_profundidadToolCalls < MAX_TOOL_DEPTH) {
     emit estadoCambiado("Consultando base de datos...");
 
-    // Ejecutar hasta un máximo de 2 herramientas para evitar saturar el
-    // contexto de la CPU
+    // Ejecutar hasta un máximo de 4 herramientas por turno para cubrir
+    // las 4 tiendas físicas de la red sin descartar tiendas silenciosamente
     int ejecutadas = 0;
     QSet<QString> herramientasLlamadas;
 
     for (const QJsonValue &tcVal : toolCalls) {
-      if (ejecutadas >= 2)
+      if (ejecutadas >= 4)
         break;
       QJsonObject tc = tcVal.toObject();
       QJsonObject func = tc.value("function").toObject();

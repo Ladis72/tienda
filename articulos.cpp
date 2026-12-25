@@ -3115,7 +3115,9 @@ void Articulos::sincronizarArticuloConWooCommerce(
       std::make_shared<std::function<void(const QString &)>>();
 
   auto esProductoInvalidoWoo = [](const WooCommerceRespuesta &resp) {
-    return resp.httpStatus == 404 &&
+    // WooCommerce devuelve HTTP 404 en GET /products/{id} y HTTP 400 en PUT /products/{id}
+    // cuando el ID no existe o fue borrado, ambos con el código woocommerce_rest_product_invalid_id.
+    return (resp.httpStatus == 400 || resp.httpStatus == 404) &&
            resp.error.contains(
                QStringLiteral("woocommerce_rest_product_invalid_id"),
                Qt::CaseInsensitive);
@@ -3158,44 +3160,59 @@ void Articulos::sincronizarArticuloConWooCommerce(
                << "Se limpia el enlace obsoleto.";
     limpiarEnlaceObsoleto();
 
-    const bool esArticuloVisible =
-        (self && self->ui->lineEditCod->text().trimmed() == cod);
+    if (!self)
+      return;
 
-    if (!silencioso && self) {
-      const auto respuesta = QMessageBox::question(
-          self, tr("Producto no encontrado en WooCommerce"),
-          tr("El producto WooCommerce #%1 ya no existe en la tienda online "
-             "(ID no válido).\n\n"
-             "Se ha limpiado el enlace antiguo en este equipo.\n"
-             "¿Deseas buscar el artículo por SKU '%2' o crearlo de nuevo ahora?")
-              .arg(idObsoleto)
-              .arg(cod),
-          QMessageBox::Yes | QMessageBox::No);
-      if (respuesta != QMessageBox::Yes) {
-        self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
-        if (esArticuloVisible && self->ui->labelEstadoWcArticulo) {
-          self->ui->labelEstadoWcArticulo->setText(
-              tr("Sin enlazar en WooCommerce (ID #%1 obsoleto limpiado)")
-                  .arg(idObsoleto));
-        }
-        if (auto *sm = SyncManager::instance()) {
-          sm->sincronizar();
-        }
+    // Diferir al siguiente ciclo del bucle de eventos para evitar abrir un QMessageBox
+    // dentro del callback de red (bucle de eventos anidado).
+    QTimer::singleShot(0, self, [self, cod, idObsoleto, silencioso,
+                                 buscarPorSkuYResolver]() {
+      if (!self || !self->ui)
         return;
+
+      const bool esArticuloVisible =
+          (self->ui->lineEditCod->text().trimmed() == cod);
+
+      if (!silencioso) {
+        const auto respuesta = QMessageBox::question(
+            self, tr("Producto no encontrado en WooCommerce"),
+            tr("El producto WooCommerce #%1 ya no existe en la tienda online "
+               "(ID no válido).\n\n"
+               "Se ha limpiado el enlace antiguo en este equipo.\n"
+               "¿Deseas buscar el artículo por SKU '%2' o crearlo de nuevo ahora?")
+                .arg(idObsoleto)
+                .arg(cod),
+            QMessageBox::Yes | QMessageBox::No);
+        if (!self || !self->ui)
+          return;
+        if (respuesta != QMessageBox::Yes) {
+          if (self->ui->pushButtonPublicarWooCommerce) {
+            self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
+          }
+          if (esArticuloVisible && self->ui->labelEstadoWcArticulo) {
+            self->ui->labelEstadoWcArticulo->setText(
+                tr("Sin enlazar en WooCommerce (ID #%1 obsoleto limpiado)")
+                    .arg(idObsoleto));
+          }
+          if (auto *sm = SyncManager::instance()) {
+            sm->sincronizar();
+          }
+          return;
+        }
       }
-    }
 
-    if (esArticuloVisible && self && self->ui->labelEstadoWcArticulo) {
-      self->ui->labelEstadoWcArticulo->setText(
-          tr("⏳ ID #%1 no válido; buscando por SKU '%2'...")
-              .arg(idObsoleto)
-              .arg(cod));
-    }
+      if (esArticuloVisible && self->ui->labelEstadoWcArticulo) {
+        self->ui->labelEstadoWcArticulo->setText(
+            tr("⏳ ID #%1 no válido; buscando por SKU '%2'...")
+                .arg(idObsoleto)
+                .arg(cod));
+      }
 
-    if (*buscarPorSkuYResolver) {
-      (*buscarPorSkuYResolver)(
-          tr("ID anterior #%1 obsoleto").arg(idObsoleto));
-    }
+      if (*buscarPorSkuYResolver) {
+        (*buscarPorSkuYResolver)(
+            tr("ID anterior #%1 obsoleto").arg(idObsoleto));
+      }
+    });
   };
 
   auto construirBody = [cod, descTpv, notas, pvp, iva, stockWeb, familiaId,
@@ -3235,7 +3252,7 @@ void Articulos::sincronizarArticuloConWooCommerce(
                                  yaReintentoIdInvalido, esProductoInvalidoWoo,
                                  manejarIdInvalido](
                                     const WooCommerceRespuesta &resp) {
-          if (!self)
+          if (!self || !self->ui)
             return;
           const bool esArticuloVisible =
               (self->ui->lineEditCod->text().trimmed() == cod);
@@ -3254,7 +3271,7 @@ void Articulos::sincronizarArticuloConWooCommerce(
               manejarIdInvalido(wcIdExistente);
               return;
             }
-            if (!silencioso) {
+            if (!silencioso && self->ui->pushButtonPublicarWooCommerce) {
               self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
             }
             qWarning() << "Error sincronizando artículo" << cod
@@ -3268,7 +3285,7 @@ void Articulos::sincronizarArticuloConWooCommerce(
             }
             return;
           }
-          if (!silencioso) {
+          if (!silencioso && self->ui->pushButtonPublicarWooCommerce) {
             self->ui->pushButtonPublicarWooCommerce->setEnabled(true);
           }
 
@@ -3354,7 +3371,9 @@ void Articulos::sincronizarArticuloConWooCommerce(
         const int wcMediaIdActual = *wcMediaIdRef;
         const QString wcMediaHashActual = *wcMediaHashRef;
 
-        auto combinarAviso = [&avisoBase](const QString &extra) -> QString {
+        // Capturar avisoBase por valor: combinarAviso se invoca también desde
+        // el callback asíncrono de subirImagenWp una vez finalizada esta función.
+        auto combinarAviso = [avisoBase](const QString &extra) -> QString {
           if (avisoBase.isEmpty())
             return extra;
           if (extra.isEmpty())

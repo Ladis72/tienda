@@ -310,6 +310,11 @@ void SyncManager::crearTablasSyncLocal() {
 
   q.prepare("INSERT IGNORE INTO sync_control (tabla) VALUES ('sync_borrados')");
   q.exec();
+
+  // Watermark para la bajada de cambios de pago (pagada) desde facturas_nube
+  q.prepare(
+      "INSERT IGNORE INTO sync_control (tabla) VALUES ('facturas_nube_pagos')");
+  q.exec();
 }
 
 void SyncManager::crearTriggers() {
@@ -1711,6 +1716,92 @@ int SyncManager::bajarBorrados(const QString &connLocal,
   return borrados;
 }
 
+int SyncManager::bajarPagosFacturas(const QString &connLocal,
+                                    const QString &connNube,
+                                    const QString &usuario) {
+  const int idTienda = m_idTiendaLocal.load();
+  if (idTienda <= 0)
+    return 0;
+
+  QSqlDatabase dbLocal = QSqlDatabase::database(connLocal);
+  QSqlDatabase dbNube = QSqlDatabase::database(connNube);
+
+  // Consultar únicamente las facturas de esta tienda modificadas en la nube
+  // desde el último watermark (en UTC, coherente con SET time_zone = '+00:00')
+  QDateTime watermark = ultimaSync("facturas_nube_pagos", connLocal, usuario);
+  QSqlQuery qN(dbNube);
+  qN.prepare("SELECT id_local, pagada, UNIX_TIMESTAMP(updated_at) AS f_ts "
+             "FROM facturas_nube "
+             "WHERE id_tienda = ? AND updated_at > ? "
+             "ORDER BY updated_at ASC");
+  qN.addBindValue(idTienda);
+  qN.addBindValue(watermark.toUTC().toString("yyyy-MM-dd HH:mm:ss"));
+
+  if (!qN.exec()) {
+    QString err =
+        "Error consultando pagos en facturas_nube: " + qN.lastError().text();
+    qDebug() << "SyncManager:" << err;
+    registrarLog(connLocal, "SyncError", usuario, err);
+    return 0;
+  }
+
+  struct CambioPago {
+    int idLocal;
+    int pagada;
+    qint64 ts;
+  };
+  QList<CambioPago> pendientes;
+  qint64 maxTs = watermark.toUTC().toSecsSinceEpoch();
+  while (qN.next()) {
+    int idLocal = qN.value(0).toInt();
+    int pagada = qN.value(1).toInt();
+    qint64 fTs = qN.value(2).toLongLong();
+    if (idLocal <= 0)
+      continue;
+    pendientes << CambioPago{idLocal, pagada, fTs};
+    if (fTs > maxTs)
+      maxTs = fTs;
+  }
+
+  int actualizadas = 0;
+  bool huboErrores = false;
+  if (!pendientes.isEmpty()) {
+    // SkipSyncGuard evita que el UPDATE local re-encole en sync_cola
+    SkipSyncGuard guard(connLocal);
+    QSqlQuery qUpd(dbLocal);
+    qUpd.prepare("UPDATE facturas SET pagada = ? WHERE id = ? AND pagada <> ?");
+
+    for (const CambioPago &c : pendientes) {
+      qUpd.bindValue(0, c.pagada);
+      qUpd.bindValue(1, c.idLocal);
+      qUpd.bindValue(2, c.pagada);
+      if (qUpd.exec()) {
+        if (qUpd.numRowsAffected() > 0)
+          actualizadas++;
+      } else {
+        huboErrores = true;
+        QString err = QString("Error aplicando pago en factura local id %1: %2")
+                          .arg(c.idLocal)
+                          .arg(qUpd.lastError().text());
+        qDebug() << "SyncManager:" << err;
+        registrarLog(connLocal, "SyncError", usuario, err);
+      }
+    }
+  }
+
+  // Solo avanzar el watermark si todas las actualizaciones se aplicaron bien
+  if (!huboErrores) {
+    actualizarUltimaSync("facturas_nube_pagos",
+                         QDateTime::fromSecsSinceEpoch(maxTs, QTimeZone::utc()),
+                         connLocal);
+  }
+  if (actualizadas > 0) {
+    qDebug() << "SyncManager: Estados de pago bajados de facturas_nube:"
+             << actualizadas;
+  }
+  return actualizadas;
+}
+
 void SyncManager::purgarCola(const QString &connLocal, const QString &usuario) {
   QSqlDatabase dbLocal = QSqlDatabase::database(connLocal);
 
@@ -1783,6 +1874,10 @@ int SyncManager::bajarCambios(const QString &connLocal, const QString &connNube,
   // Aplicar primero los borrados (tombstones) para que las filas re-creadas
   // se vuelvan a insertar después por el loop de tablas.
   int borrados = bajarBorrados(connLocal, connNube, usuario);
+
+  // Bajar cambios del estado 'pagada' realizados en la nube sobre facturas
+  // de esta tienda (p.ej. marcados desde modo Nube en otro puesto).
+  bajados += bajarPagosFacturas(connLocal, connNube, usuario);
 
   QDateTime maxUpdate = ultimaSync("sync_unificaciones", connLocal, usuario);
   QSqlQuery qNU(dbNube);

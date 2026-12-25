@@ -252,6 +252,102 @@ QJsonObject AsistenteIA::toolUltimasComprasCliente(const QJsonObject &args) {
       }
     }
 
+    // Detectar si el usuario pide los clientes desglosados por cada tienda
+    const QString ultimoTxtUser = obtenerUltimoTextoUsuario().toLower();
+    bool desglosarPorTienda =
+        args.value("desglosar_por_tienda").toBool(false) ||
+        args.value("por_tienda").toBool(false) ||
+        tiendaFiltro.toLower().contains("separad") ||
+        (idTiendaFiltro == 0 && (ultimoTxtUser.contains("por separado") ||
+                                 ultimoTxtUser.contains("cada tienda") ||
+                                 ultimoTxtUser.contains("por tienda")));
+
+    // Desglose por tienda en una sola consulta SQL cuando estamos en modo nube
+    if (esNube && desglosarPorTienda && idTiendaFiltro == 0) {
+      const int limPorTienda = qMin(limite, 15);
+      QString orderByTienda =
+          esListadoPeriodo
+              ? "ORDER BY t.id_tienda ASC, MAX(t.fecha) DESC, volumen_compras DESC "
+              : "ORDER BY t.id_tienda ASC, volumen_compras DESC ";
+
+      QSqlQuery qT(db);
+      QString sqlT =
+          "SELECT t.id_tienda, "
+          "COALESCE(ti.nombre, CONCAT('Tienda ', t.id_tienda)) as nombre_tienda, "
+          "c.idCliente as id_cliente, "
+          "CONCAT(c.nombre, ' ', COALESCE(c.apellidos, '')) as cliente, "
+          "COALESCE(c.telefono, '') as telefono, "
+          "SUM(t.total) as volumen_compras, "
+          "COUNT(DISTINCT CONCAT(t.id_tienda, '-', t.ticket)) as total_tickets, "
+          "DATE_FORMAT(MAX(t.fecha), '%Y-%m-%d') as ultima_compra "
+          "FROM tickets_nube t "
+          "JOIN clientes c ON t.cliente = c.idCliente "
+          "LEFT JOIN tiendas ti ON t.id_tienda = ti.id "
+          "WHERE t.fecha >= :f1 AND t.fecha <= :f2 AND t.cliente > 1 "
+          "GROUP BY t.id_tienda, ti.nombre, c.idCliente, c.nombre, c.apellidos, c.telefono " +
+          orderByTienda;
+      qT.prepare(sqlT);
+      qT.bindValue(":f1", fechaI);
+      qT.bindValue(":f2", fechaF);
+
+      struct InfoTiendaClientes {
+        int idTienda = 0;
+        QString nombre;
+        int totalClientes = 0;
+        QJsonArray clientes;
+      };
+      QList<InfoTiendaClientes> listaTiendas;
+      QMap<int, int> indicePorTienda;
+
+      if (qT.exec()) {
+        while (qT.next()) {
+          const int idT = qT.value("id_tienda").toInt();
+          if (!indicePorTienda.contains(idT)) {
+            InfoTiendaClientes info;
+            info.idTienda = idT;
+            info.nombre = qT.value("nombre_tienda").toString().trimmed();
+            indicePorTienda.insert(idT, listaTiendas.size());
+            listaTiendas.append(info);
+          }
+          InfoTiendaClientes &info = listaTiendas[indicePorTienda.value(idT)];
+          info.totalClientes++;
+
+          // Limitar clientes mostrados por tienda para no saturar el contexto
+          if (info.clientes.size() < limPorTienda) {
+            QJsonObject item;
+            item["posicion"] = info.clientes.size() + 1;
+            item["id_cliente"] = qT.value("id_cliente").toInt();
+            item["cliente"] = qT.value("cliente").toString().trimmed();
+            item["volumen_compras"] =
+                QString::number(qT.value("volumen_compras").toDouble(), 'f', 2) +
+                " €";
+            item["total_tickets"] = qT.value("total_tickets").toInt();
+            item["ultima_compra"] = qT.value("ultima_compra").toString();
+            const QString tel = qT.value("telefono").toString().trimmed();
+            item["telefono"] = !tel.isEmpty() ? tel : "No registrado";
+            info.clientes.append(item);
+          }
+        }
+      }
+
+      QJsonArray desgloseTiendas;
+      for (const InfoTiendaClientes &info : listaTiendas) {
+        QJsonObject objTienda;
+        objTienda["id_tienda"] = info.idTienda;
+        objTienda["tienda"] = info.nombre;
+        objTienda["total_clientes_tienda"] = info.totalClientes;
+        objTienda["clientes_mostrados"] = info.clientes.size();
+        objTienda["clientes"] = info.clientes;
+        desgloseTiendas.append(objTienda);
+      }
+
+      res["tipo_resultado"] = "ranking_top_clientes_por_tienda";
+      res["periodo"] = QString("Del %1 al %2").arg(fechaI, fechaF);
+      res["total_tiendas"] = desgloseTiendas.size();
+      res["desglose_por_tienda"] = desgloseTiendas;
+      return res;
+    }
+
     // Consultamos directamente tickets_nube / tickets (mucho más rápido que
     // vista_ventas_detalladas) para listar clientes del periodo o ranking.
     QString whereFiltro =

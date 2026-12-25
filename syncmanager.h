@@ -138,6 +138,9 @@ public:
     /// Baja los borrados (tombstones) de la nube y los aplica localmente
     int bajarBorrados(const QString &connLocal, const QString &connNube, const QString &usuario);
 
+    /// Baja los cambios de estado de pago (pagada) desde facturas_nube a la BD local
+    int bajarPagosFacturas(const QString &connLocal, const QString &connNube, const QString &usuario);
+
     /// Realiza un volcado inicial de lotes a stock_tiendas_nube si no se ha realizado previamente
     void sincronizarLotesInicial(const QString &connLocal, const QString &connNube, const QString &usuario);
 
