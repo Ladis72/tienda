@@ -175,6 +175,17 @@ public:
   void resolverMarcaWoo(const QString &nombreMarca,
                         std::function<void(int wcBrandId)> cb);
 
+  // ── Etiquetas de producto (/wc/v3/products/tags) ──
+  void listarTags(int pagina, int porPagina, Callback cb);
+  /// @brief Recorre paginadamente todas las etiquetas de WooCommerce (máx. 20 páginas).
+  void listarTodasLasTags(
+      std::function<void(bool ok, const QJsonArray &tags,
+                         const QString &error)> cb);
+  void crearTag(const QString &nombre, const QString &slug, Callback cb);
+  void actualizarTag(int tagId, const QString &nombre, const QString &slug,
+                     Callback cb);
+  void eliminarTag(int tagId, Callback cb);
+
   /// @brief Mapea el % de IVA del TPV al slug de clase fiscal real de WooCommerce.
   static QString mapearClaseIvaWoo(int iva);
 
@@ -215,7 +226,8 @@ public:
       int wcMediaId = 0, bool preciosConIva = true,
       const QString &formato = QString(), double cantFormato = 0.0,
       int wcBrandId = 0,
-      ModoActualizacionWoo modo = ModoActualizacionWoo::Completo);
+      ModoActualizacionWoo modo = ModoActualizacionWoo::Completo,
+      const QList<int> &wcTagIds = QList<int>());
 
   /// @brief Construye el JSON de cliente compatible con WooCommerce (/wc/v3/customers).
   static QJsonObject construirPayloadCliente(
@@ -305,6 +317,12 @@ private:
   void descargarPaginaMarcas(
       int pagina, std::shared_ptr<QJsonArray> acumulado,
       std::function<void(bool ok, const QJsonArray &marcas,
+                         const QString &error)> cb);
+
+  /// @brief Helper recursivo para descargar todas las páginas de etiquetas.
+  void descargarPaginaTags(
+      int pagina, std::shared_ptr<QJsonArray> acumulado,
+      std::function<void(bool ok, const QJsonArray &tags,
                          const QString &error)> cb);
 
   WooCommerceConfig m_config;

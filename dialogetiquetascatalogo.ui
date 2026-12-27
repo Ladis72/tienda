@@ -1,0 +1,746 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>DialogEtiquetasCatalogo</class>
+ <widget class="QDialog" name="DialogEtiquetasCatalogo">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>1040</width>
+    <height>650</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>Etiquetas de catálogo (WooCommerce)</string>
+  </property>
+  <layout class="QVBoxLayout" name="verticalLayout_main">
+   <item>
+    <widget class="QTabWidget" name="tabWidget">
+     <property name="currentIndex">
+      <number>0</number>
+     </property>
+     <widget class="QWidget" name="tabEtiquetas">
+      <attribute name="title">
+       <string>Etiquetas y sinónimos</string>
+      </attribute>
+      <layout class="QVBoxLayout" name="verticalLayout_tab1">
+       <item>
+        <layout class="QHBoxLayout" name="horizontalLayout_filtros">
+         <item>
+          <widget class="QLabel" name="labelBuscar">
+           <property name="text">
+            <string>Buscar:</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLineEdit" name="lineEditBuscar">
+           <property name="placeholderText">
+            <string>Nombre, slug o sinónimo...</string>
+           </property>
+           <property name="clearButtonEnabled">
+            <bool>true</bool>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLabel" name="labelFiltroGrupo">
+           <property name="text">
+            <string>Grupo:</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QComboBox" name="comboFiltroGrupo">
+           <property name="minimumSize">
+            <size>
+             <width>170</width>
+             <height>0</height>
+            </size>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLabel" name="labelFiltroWeb">
+           <property name="text">
+            <string>Visibilidad:</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QComboBox" name="comboFiltroWeb">
+           <item>
+            <property name="text">
+             <string>Todas</string>
+            </property>
+           </item>
+           <item>
+            <property name="text">
+             <string>Solo web (WooCommerce)</string>
+            </property>
+           </item>
+           <item>
+            <property name="text">
+             <string>Solo internas</string>
+            </property>
+           </item>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="btnRefrescar">
+           <property name="text">
+            <string>Actualizar</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="btnSincronizarWoo">
+           <property name="toolTip">
+            <string>Importa/enlaza etiquetas existentes en WooCommerce (evitando duplicados con alias) y crea en la web las etiquetas locales pendientes</string>
+           </property>
+           <property name="text">
+            <string>Sincronizar WooCommerce</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <widget class="QSplitter" name="splitter">
+         <property name="orientation">
+          <enum>Qt::Orientation::Horizontal</enum>
+         </property>
+         <widget class="QTableWidget" name="tableWidgetEtiquetas">
+          <property name="editTriggers">
+           <set>QAbstractItemView::EditTrigger::NoEditTriggers</set>
+          </property>
+          <property name="alternatingRowColors">
+           <bool>true</bool>
+          </property>
+          <property name="selectionMode">
+           <enum>QAbstractItemView::SelectionMode::SingleSelection</enum>
+          </property>
+          <property name="selectionBehavior">
+           <enum>QAbstractItemView::SelectionBehavior::SelectRows</enum>
+          </property>
+          <property name="sortingEnabled">
+           <bool>true</bool>
+          </property>
+          <attribute name="horizontalHeaderStretchLastSection">
+           <bool>true</bool>
+          </attribute>
+          <column>
+           <property name="text">
+            <string>Nombre</string>
+           </property>
+          </column>
+          <column>
+           <property name="text">
+            <string>Grupo</string>
+           </property>
+          </column>
+          <column>
+           <property name="text">
+            <string>Slug</string>
+           </property>
+          </column>
+          <column>
+           <property name="text">
+            <string>Web</string>
+           </property>
+          </column>
+          <column>
+           <property name="text">
+            <string>Art.</string>
+           </property>
+          </column>
+          <column>
+           <property name="text">
+            <string>Alias</string>
+           </property>
+          </column>
+          <column>
+           <property name="text">
+            <string>WC ID</string>
+           </property>
+          </column>
+         </widget>
+         <widget class="QWidget" name="widgetPanelDerecho" native="true">
+          <property name="minimumSize">
+           <size>
+            <width>330</width>
+            <height>0</height>
+           </size>
+          </property>
+          <layout class="QVBoxLayout" name="verticalLayout_derecho">
+           <property name="leftMargin">
+            <number>4</number>
+           </property>
+           <property name="topMargin">
+            <number>0</number>
+           </property>
+           <property name="rightMargin">
+            <number>0</number>
+           </property>
+           <property name="bottomMargin">
+            <number>0</number>
+           </property>
+           <item>
+            <widget class="QGroupBox" name="groupBoxEdicion">
+             <property name="title">
+              <string>Datos de la etiqueta</string>
+             </property>
+             <layout class="QFormLayout" name="formLayout_edicion">
+              <item row="0" column="0">
+               <widget class="QLabel" name="labelNombre">
+                <property name="text">
+                 <string>Nombre:</string>
+                </property>
+               </widget>
+              </item>
+              <item row="0" column="1">
+               <widget class="QLineEdit" name="lineEditNombre">
+                <property name="placeholderText">
+                 <string>Ej.: Sin gluten</string>
+                </property>
+               </widget>
+              </item>
+              <item row="1" column="1">
+               <widget class="QLabel" name="labelSlugPreview">
+                <property name="text">
+                 <string>Slug: - | Clave: -</string>
+                </property>
+                <property name="wordWrap">
+                 <bool>true</bool>
+                </property>
+               </widget>
+              </item>
+              <item row="2" column="0">
+               <widget class="QLabel" name="labelGrupo">
+                <property name="text">
+                 <string>Grupo:</string>
+                </property>
+               </widget>
+              </item>
+              <item row="2" column="1">
+               <widget class="QComboBox" name="comboGrupo">
+                <property name="editable">
+                 <bool>true</bool>
+                </property>
+               </widget>
+              </item>
+              <item row="3" column="0">
+               <widget class="QLabel" name="labelColor">
+                <property name="text">
+                 <string>Color:</string>
+                </property>
+               </widget>
+              </item>
+              <item row="3" column="1">
+               <layout class="QHBoxLayout" name="horizontalLayout_color">
+                <item>
+                 <widget class="QLabel" name="labelColorPreview">
+                  <property name="minimumSize">
+                   <size>
+                    <width>32</width>
+                    <height>22</height>
+                   </size>
+                  </property>
+                  <property name="maximumSize">
+                   <size>
+                    <width>32</width>
+                    <height>22</height>
+                   </size>
+                  </property>
+                  <property name="frameShape">
+                   <enum>QFrame::Shape::Box</enum>
+                  </property>
+                  <property name="text">
+                   <string/>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QPushButton" name="btnColor">
+                  <property name="text">
+                   <string>Elegir color...</string>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <spacer name="horizontalSpacer_color">
+                  <property name="orientation">
+                   <enum>Qt::Orientation::Horizontal</enum>
+                  </property>
+                  <property name="sizeHint" stdset="0">
+                   <size>
+                    <width>10</width>
+                    <height>20</height>
+                   </size>
+                  </property>
+                 </spacer>
+                </item>
+               </layout>
+              </item>
+              <item row="4" column="1">
+               <widget class="QCheckBox" name="checkVisibleWeb">
+                <property name="text">
+                 <string>Visible en web (sincronizar con WooCommerce)</string>
+                </property>
+                <property name="checked">
+                 <bool>true</bool>
+                </property>
+               </widget>
+              </item>
+              <item row="5" column="0" colspan="2">
+               <layout class="QHBoxLayout" name="horizontalLayout_botonesEdicion">
+                <item>
+                 <widget class="QPushButton" name="btnNueva">
+                  <property name="text">
+                   <string>Nueva</string>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QPushButton" name="btnGuardar">
+                  <property name="text">
+                   <string>Guardar</string>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QPushButton" name="btnEliminar">
+                  <property name="enabled">
+                   <bool>false</bool>
+                  </property>
+                  <property name="text">
+                   <string>Eliminar</string>
+                  </property>
+                 </widget>
+                </item>
+               </layout>
+              </item>
+             </layout>
+            </widget>
+           </item>
+           <item>
+            <widget class="QGroupBox" name="groupBoxAlias">
+             <property name="title">
+              <string>Sinónimos / alias (evitan duplicados)</string>
+             </property>
+             <layout class="QVBoxLayout" name="verticalLayout_alias">
+              <item>
+               <widget class="QListWidget" name="listWidgetAlias"/>
+              </item>
+              <item>
+               <layout class="QHBoxLayout" name="horizontalLayout_nuevoAlias">
+                <item>
+                 <widget class="QLineEdit" name="lineEditNuevoAlias">
+                  <property name="enabled">
+                   <bool>false</bool>
+                  </property>
+                  <property name="placeholderText">
+                   <string>Ej.: gluten free, celíacos...</string>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QPushButton" name="btnAgregarAlias">
+                  <property name="enabled">
+                   <bool>false</bool>
+                  </property>
+                  <property name="text">
+                   <string>Añadir</string>
+                  </property>
+                 </widget>
+                </item>
+               </layout>
+              </item>
+              <item>
+               <widget class="QPushButton" name="btnEliminarAlias">
+                <property name="enabled">
+                 <bool>false</bool>
+                </property>
+                <property name="text">
+                 <string>Quitar sinónimo seleccionado</string>
+                </property>
+               </widget>
+              </item>
+             </layout>
+            </widget>
+           </item>
+          </layout>
+         </widget>
+        </widget>
+       </item>
+      </layout>
+     </widget>
+     <widget class="QWidget" name="tabDuplicados">
+      <attribute name="title">
+       <string>Detectar duplicados / Fusionar</string>
+      </attribute>
+      <layout class="QVBoxLayout" name="verticalLayout_tab2">
+       <item>
+        <layout class="QHBoxLayout" name="horizontalLayout_umbral">
+         <item>
+          <widget class="QLabel" name="labelUmbral">
+           <property name="text">
+            <string>Similitud mínima (%):</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QSpinBox" name="spinUmbral">
+           <property name="minimum">
+            <number>50</number>
+           </property>
+           <property name="maximum">
+            <number>100</number>
+           </property>
+           <property name="value">
+            <number>72</number>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="btnDetectarDuplicados">
+           <property name="text">
+            <string>Detectar posibles duplicados</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <spacer name="horizontalSpacer_umbral">
+           <property name="orientation">
+            <enum>Qt::Orientation::Horizontal</enum>
+           </property>
+           <property name="sizeHint" stdset="0">
+            <size>
+             <width>40</width>
+             <height>20</height>
+            </size>
+           </property>
+          </spacer>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <widget class="QTableWidget" name="tableWidgetDuplicados">
+         <property name="editTriggers">
+          <set>QAbstractItemView::EditTrigger::NoEditTriggers</set>
+         </property>
+         <property name="alternatingRowColors">
+          <bool>true</bool>
+         </property>
+         <property name="selectionMode">
+          <enum>QAbstractItemView::SelectionMode::SingleSelection</enum>
+         </property>
+         <property name="selectionBehavior">
+          <enum>QAbstractItemView::SelectionBehavior::SelectRows</enum>
+         </property>
+         <attribute name="horizontalHeaderStretchLastSection">
+          <bool>true</bool>
+         </attribute>
+         <column>
+          <property name="text">
+           <string>Origen (se convierte en alias)</string>
+          </property>
+         </column>
+         <column>
+          <property name="text">
+           <string>Art.</string>
+          </property>
+         </column>
+         <column>
+          <property name="text">
+           <string>Destino (se conserva)</string>
+          </property>
+         </column>
+         <column>
+          <property name="text">
+           <string>Art.</string>
+          </property>
+         </column>
+         <column>
+          <property name="text">
+           <string>Similitud</string>
+          </property>
+         </column>
+         <column>
+          <property name="text">
+           <string>Motivo</string>
+          </property>
+         </column>
+        </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="horizontalLayout_fusionSel">
+         <item>
+          <spacer name="horizontalSpacer_fusion">
+           <property name="orientation">
+            <enum>Qt::Orientation::Horizontal</enum>
+           </property>
+           <property name="sizeHint" stdset="0">
+            <size>
+             <width>40</width>
+             <height>20</height>
+            </size>
+           </property>
+          </spacer>
+         </item>
+         <item>
+          <widget class="QPushButton" name="btnFusionarSeleccion">
+           <property name="enabled">
+            <bool>false</bool>
+           </property>
+           <property name="text">
+            <string>Fusionar par seleccionado (Origen → Destino)</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="groupBoxFusionManual">
+         <property name="title">
+          <string>Fusión manual (sinónimos de distinto nombre, ej.: Eco → Ecológico)</string>
+         </property>
+         <layout class="QHBoxLayout" name="horizontalLayout_fusionManual">
+          <item>
+           <widget class="QLabel" name="labelOrigenManual">
+            <property name="text">
+             <string>Origen:</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QComboBox" name="comboOrigenManual">
+            <property name="minimumSize">
+             <size>
+              <width>200</width>
+              <height>0</height>
+             </size>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="labelFlecha">
+            <property name="text">
+             <string>→</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="labelDestinoManual">
+            <property name="text">
+             <string>Destino:</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QComboBox" name="comboDestinoManual">
+            <property name="minimumSize">
+             <size>
+              <width>200</width>
+              <height>0</height>
+             </size>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QPushButton" name="btnFusionarManual">
+            <property name="text">
+             <string>Fusionar</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+      </layout>
+     </widget>
+     <widget class="QWidget" name="tabAsignacionMasiva">
+      <attribute name="title">
+       <string>Asignación masiva</string>
+      </attribute>
+      <layout class="QVBoxLayout" name="verticalLayout_masiva">
+       <item>
+        <layout class="QHBoxLayout" name="horizontalLayout_masivaFiltros">
+         <item>
+          <widget class="QLabel" name="labelMasivaFamilia">
+           <property name="text">
+            <string>Familia:</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QComboBox" name="comboMasivaFamilia">
+           <property name="minimumSize">
+            <size>
+             <width>170</width>
+             <height>0</height>
+            </size>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLabel" name="labelMasivaMarca">
+           <property name="text">
+            <string>Fabricante:</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QComboBox" name="comboMasivaMarca">
+           <property name="minimumSize">
+            <size>
+             <width>170</width>
+             <height>0</height>
+            </size>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLineEdit" name="lineEditMasivaTexto">
+           <property name="placeholderText">
+            <string>Texto en descripción o código...</string>
+           </property>
+           <property name="clearButtonEnabled">
+            <bool>true</bool>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="btnMasivaBuscar">
+           <property name="text">
+            <string>Filtrar</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <widget class="QTableWidget" name="tableWidgetMasiva">
+         <property name="editTriggers">
+          <set>QAbstractItemView::EditTrigger::NoEditTriggers</set>
+         </property>
+         <property name="alternatingRowColors">
+          <bool>true</bool>
+         </property>
+         <property name="selectionBehavior">
+          <enum>QAbstractItemView::SelectionBehavior::SelectRows</enum>
+         </property>
+         <attribute name="horizontalHeaderStretchLastSection">
+          <bool>true</bool>
+         </attribute>
+         <column>
+          <property name="text">
+           <string>Código</string>
+          </property>
+         </column>
+         <column>
+          <property name="text">
+           <string>Descripción</string>
+          </property>
+         </column>
+         <column>
+          <property name="text">
+           <string>Familia</string>
+          </property>
+         </column>
+         <column>
+          <property name="text">
+           <string>Fabricante</string>
+          </property>
+         </column>
+        </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="horizontalLayout_masivaAccion">
+         <item>
+          <widget class="QLabel" name="labelMasivaEtiqueta">
+           <property name="text">
+            <string>Etiqueta destino:</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QComboBox" name="comboMasivaEtiqueta">
+           <property name="minimumSize">
+            <size>
+             <width>220</width>
+             <height>0</height>
+            </size>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="btnMasivaAsignar">
+           <property name="text">
+            <string>Asignar a filtrados</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="btnMasivaQuitar">
+           <property name="text">
+            <string>Quitar de filtrados</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <spacer name="horizontalSpacer_masiva">
+           <property name="orientation">
+            <enum>Qt::Orientation::Horizontal</enum>
+           </property>
+           <property name="sizeHint" stdset="0">
+            <size>
+             <width>40</width>
+             <height>20</height>
+            </size>
+           </property>
+          </spacer>
+         </item>
+        </layout>
+       </item>
+      </layout>
+     </widget>
+    </widget>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="horizontalLayout_pie">
+     <item>
+      <widget class="QLabel" name="labelEstado">
+       <property name="text">
+        <string/>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <spacer name="horizontalSpacer_pie">
+       <property name="orientation">
+        <enum>Qt::Orientation::Horizontal</enum>
+       </property>
+       <property name="sizeHint" stdset="0">
+        <size>
+         <width>40</width>
+         <height>20</height>
+        </size>
+       </property>
+      </spacer>
+     </item>
+     <item>
+      <widget class="QPushButton" name="btnCerrar">
+       <property name="text">
+        <string>Cerrar</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>
+

@@ -40,6 +40,7 @@ struct ResultadoFicha {
     QString modoEmpleo;
     QString advertencias;
     QList<FuenteWeb> fuentes;
+    QStringList etiquetasSugeridas; ///< Etiquetas existentes sugeridas del catálogo
     double exactitud = 0.0;  // Solapamiento léxico de tokens (0.0 a 1.0)
     QString error;
     QString htmlFormateado;

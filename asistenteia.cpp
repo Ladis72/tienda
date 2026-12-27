@@ -1,4 +1,5 @@
 #include "asistenteia_internal.h"
+#include "gestoretiquetascatalogo.h"
 
 /**
  * @brief Consulta las tiendas registradas en BD (priorizando la nube si está
@@ -1079,6 +1080,17 @@ AsistenteIA::construirDefinicionHerramientas(const QString &peticionUsuario) {
       herramientasPermitidas.insert("buscar_por_indicacion");
       herramientasPermitidas.insert("consultar_stock");
     }
+    bool pideEtiquetas =
+        txtContexto.contains("etiqueta") || txtContexto.contains("tag") ||
+        txtContexto.contains("sinonimo") || txtContexto.contains("alias") ||
+        txtContexto.contains("woocommerce") || txtContexto.contains("sin gluten") ||
+        txtContexto.contains("vegano") || txtContexto.contains("sin lactosa") ||
+        txtContexto.contains("sin azucar") || txtContexto.contains("ecologico");
+    if (pideEtiquetas) {
+      herramientasPermitidas.insert("consultar_etiquetas_catalogo");
+      herramientasPermitidas.insert("consultar_stock");
+    }
+
     if (pideSql) {
       herramientasPermitidas.insert("ejecutar_consulta_sql");
     }
@@ -1148,6 +1160,54 @@ AsistenteIA::construirDefinicionHerramientas(const QString &peticionUsuario) {
     QJsonObject params;
     params["type"] = "object";
     params["properties"] = props;
+
+    QJsonObject tool;
+    tool["type"] = "function";
+    tool["function"] = func;
+    tools.append(tool);
+  }
+
+  // 1b. Tool: consultar_etiquetas_catalogo
+  {
+    QJsonObject func;
+    func["name"] = "consultar_etiquetas_catalogo";
+    func["description"] =
+        "Consulta las etiquetas transversales de catálogo (WooCommerce e "
+        "internas), sus sinónimos/alias y los artículos asignados a cada "
+        "etiqueta. Si se indica el parámetro 'etiqueta', resuelve también "
+        "sinónimos (ej. 'gluten free' -> 'Sin gluten') y devuelve los "
+        "artículos con código, descripción, PVP y stock.";
+
+    QJsonObject props;
+    QJsonObject propEtiqueta;
+    propEtiqueta["type"] = "string";
+    propEtiqueta["description"] =
+        "Nombre o sinónimo de la etiqueta a consultar (opcional). Si se omite, "
+        "devuelve el listado de todas las etiquetas con sus contadores.";
+    props["etiqueta"] = propEtiqueta;
+
+    QJsonObject propGrupo;
+    propGrupo["type"] = "string";
+    propGrupo["description"] =
+        "Filtrar listado de etiquetas por grupo (ej. 'Dieta y alérgenos').";
+    props["grupo"] = propGrupo;
+
+    QJsonObject propSoloWeb;
+    propSoloWeb["type"] = "boolean";
+    propSoloWeb["description"] =
+        "Si es true, muestra únicamente etiquetas visibles en WooCommerce.";
+    props["solo_web"] = propSoloWeb;
+
+    QJsonObject propLim;
+    propLim["type"] = "integer";
+    propLim["description"] =
+        "Máximo de artículos a devolver cuando se filtra por etiqueta (defecto 50, máx 100).";
+    props["limite"] = propLim;
+
+    QJsonObject params;
+    params["type"] = "object";
+    params["properties"] = props;
+    func["parameters"] = params;
 
     QJsonObject tool;
     tool["type"] = "function";
@@ -3779,6 +3839,7 @@ bool AsistenteIA::tienePermisoParaTool(const QString &nombreTool) const {
 
   // 2. Artículos y Stock
   if (nombreTool == "consultar_stock" ||
+      nombreTool == "consultar_etiquetas_catalogo" ||
       nombreTool == "buscar_por_indicacion") {
     return conf->permisos()->tiene("articulos") ||
            conf->permisos()->tiene("ventas");
@@ -3926,6 +3987,8 @@ QJsonObject AsistenteIA::ejecutarHerramienta(const QString &nombre,
 
   if (nombre == "consultar_stock") {
     return toolConsultarStock(argumentos);
+  } else if (nombre == "consultar_etiquetas_catalogo") {
+    return toolConsultarEtiquetasCatalogo(argumentos);
   } else if (nombre == "articulos_bajo_minimo") {
     return toolArticulosBajoMinimo(argumentos);
   } else if (nombre == "resumen_ventas" || nombre == "ventas_periodo" ||

@@ -821,6 +821,19 @@
                  </widget>
                 </item>
                 <item>
+                 <widget class="QPushButton" name="pushButtonAnadirPorEtiqueta">
+                  <property name="toolTip">
+                   <string>Añade todos los artículos que tengan asignada una etiqueta de catálogo</string>
+                  </property>
+                  <property name="text">
+                   <string>Añadir por etiqueta...</string>
+                  </property>
+                  <property name="autoDefault">
+                   <bool>false</bool>
+                  </property>
+                 </widget>
+                </item>
+                <item>
                  <widget class="QPushButton" name="pushButtonEditarCantArticulo">
                   <property name="text">
                    <string>Cambiar cantidad</string>

@@ -35,6 +35,8 @@ private slots:
 
     void on_pushButton_3_clicked();
 
+    void on_pushButtonCargarEtiqueta_clicked();
+
     void generarPDF(const QList<QList<QString> > datos);
     void abriPDF(const QString &ruta);
 
@@ -47,6 +49,7 @@ private:
     Formateo classFormatear;
 
     void llenarModelo();
+    void cargarComboEtiquetasCatalogo();
 };
 
 #endif // ETIQUETAS_H

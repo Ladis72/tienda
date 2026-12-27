@@ -1,5 +1,6 @@
 #include "dialogpromociones.h"
 #include "buscarproducto.h"
+#include "gestoretiquetascatalogo.h"
 #include "ui_dialogpromociones.h"
 
 #include <QColor>
@@ -1352,6 +1353,89 @@ void DialogPromociones::on_pushButtonAnadirArticulo_clicked() {
   ap.cantidad = cant;
   m_disparadores.append(ap);
   refrescarTablaDisparadores();
+}
+
+void DialogPromociones::on_pushButtonAnadirPorEtiqueta_clicked() {
+  const QString conn = (conf && !conf->getConexionLocal().isEmpty())
+                           ? conf->getConexionLocal()
+                           : QStringLiteral("DB");
+  QSqlDatabase db = QSqlDatabase::database(conn);
+  const QList<EtiquetaCatalogo> etiquetas =
+      GestorEtiquetasCatalogo::listarEtiquetas(db);
+  if (etiquetas.isEmpty()) {
+    QMessageBox::information(this, tr("Sin etiquetas"),
+                             tr("No hay etiquetas de catálogo creadas."));
+    return;
+  }
+
+  QStringList opciones;
+  opciones.reserve(etiquetas.size());
+  for (const EtiquetaCatalogo &et : etiquetas) {
+    opciones.append(tr("%1 (%2 · %3 art.)")
+                        .arg(et.nombre, et.grupo)
+                        .arg(et.numArticulos));
+  }
+
+  bool okSel = false;
+  const QString elegida = QInputDialog::getItem(
+      this, tr("Añadir artículos por etiqueta"),
+      tr("Selecciona la etiqueta de catálogo:"), opciones, 0, false, &okSel);
+  if (!okSel)
+    return;
+
+  const int idx = opciones.indexOf(elegida);
+  if (idx < 0 || idx >= etiquetas.size())
+    return;
+
+  bool okCant = false;
+  const double cant = QInputDialog::getDouble(
+      this, tr("Cantidad requerida"),
+      tr("Cantidad para todos los artículos de «%1»:")
+          .arg(etiquetas.at(idx).nombre),
+      1.0, 0.001, 9999.0, 3, &okCant);
+  if (!okCant)
+    return;
+
+  const QSet<QString> cods = GestorEtiquetasCatalogo::listarCodigosConEtiqueta(
+      db, etiquetas.at(idx).uuid);
+  if (cods.isEmpty()) {
+    QMessageBox::information(
+        this, tr("Sin artículos"),
+        tr("La etiqueta seleccionada no tiene artículos asignados."));
+    return;
+  }
+
+  // Evitar duplicados en la lista de disparadores actual
+  QSet<QString> yaIncluidos;
+  for (const auto &ap : m_disparadores) {
+    yaIncluidos.insert(ap.codArticulo);
+  }
+
+  int anadidos = 0;
+  for (const QString &cod : cods) {
+    if (yaIncluidos.contains(cod))
+      continue;
+    QSqlQuery qArt(db);
+    qArt.prepare("SELECT descripcion, pvp FROM articulos WHERE cod = ? LIMIT 1");
+    qArt.addBindValue(cod);
+    if (qArt.exec() && qArt.next()) {
+      ArticuloPromo ap;
+      ap.codArticulo = cod;
+      ap.descripcion = qArt.value(0).toString();
+      ap.pvp = qArt.value(1).toDouble();
+      ap.cantidad = cant;
+      m_disparadores.append(ap);
+      yaIncluidos.insert(cod);
+      ++anadidos;
+    }
+  }
+
+  refrescarTablaDisparadores();
+  QMessageBox::information(
+      this, tr("Artículos añadidos"),
+      tr("Se añadieron %1 artículo(s) de la etiqueta «%2».")
+          .arg(anadidos)
+          .arg(etiquetas.at(idx).nombre));
 }
 
 void DialogPromociones::on_pushButtonEditarCantArticulo_clicked() {

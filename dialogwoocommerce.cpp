@@ -1,4 +1,5 @@
 #include "dialogwoocommerce.h"
+#include "gestoretiquetascatalogo.h"
 #include "ui_dialogwoocommerce.h"
 #include "configuracion.h"
 #include "dialogconfigwoocommerce.h"
@@ -1271,6 +1272,13 @@ void DialogWooCommerce::procesarSiguienteArticuloPublicar(int pos) {
              esBorradoFoto](int wcBrandId) {
               if (!self)
                 return;
+              const QSqlDatabase dbTags =
+                  (conf && !conf->getConexionLocal().isEmpty())
+                      ? QSqlDatabase::database(conf->getConexionLocal())
+                      : QSqlDatabase::database(QStringLiteral("DB"));
+              const QList<int> wcTagIds =
+                  GestorEtiquetasCatalogo::obtenerWcTagIdsArticulo(dbTags,
+                                                                   loc.cod);
               const QJsonObject payload =
                   WooCommerceClient::construirPayloadProducto(
                       loc.cod, loc.descripcionTpv, loc.notas, loc.pvp, loc.iva,
@@ -1278,7 +1286,7 @@ void DialogWooCommerce::procesarSiguienteArticuloPublicar(int pos) {
                       loc.fabricanteNombre, loc.online, publicar,
                       loc.updatedAtStr, accionImg, mediaIdEnviar,
                       cfg.preciosConIva, loc.formato, loc.cantFormato,
-                      wcBrandId, modo);
+                      wcBrandId, modo, wcTagIds);
 
               auto alTerminar = [self, pos, fila, cfg, actualizarMediaBd,
                                  mediaIdGuardar, hashGuardar,

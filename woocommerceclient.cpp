@@ -717,6 +717,98 @@ void WooCommerceClient::crearMarca(const QString &nombre, Callback cb) {
                  QueryParams(), body, std::move(cb));
 }
 
+// ── Etiquetas de producto (/wc/v3/products/tags) ──
+
+void WooCommerceClient::listarTags(int pagina, int porPagina, Callback cb) {
+  QueryParams params;
+  params.append({QStringLiteral("page"), QString::number(qMax(1, pagina))});
+  params.append(
+      {QStringLiteral("per_page"), QString::number(qBound(1, porPagina, 100))});
+  enviarPeticion(QStringLiteral("GET"), QStringLiteral("products/tags"),
+                 params, QJsonObject(), std::move(cb));
+}
+
+void WooCommerceClient::listarTodasLasTags(
+    std::function<void(bool ok, const QJsonArray &tags,
+                       const QString &error)> cb) {
+  auto acumulado = std::make_shared<QJsonArray>();
+  descargarPaginaTags(1, acumulado, std::move(cb));
+}
+
+void WooCommerceClient::descargarPaginaTags(
+    int pagina, std::shared_ptr<QJsonArray> acumulado,
+    std::function<void(bool ok, const QJsonArray &tags,
+                       const QString &error)> cb) {
+  constexpr int kMaxPaginasTags = 20;
+  constexpr int kPorPagina = 100;
+
+  QPointer<WooCommerceClient> self(this);
+  listarTags(
+      pagina, kPorPagina,
+      [self, pagina, acumulado, cb](const WooCommerceRespuesta &resp) {
+        if (!self)
+          return;
+        if (!resp.ok) {
+          if (cb)
+            cb(false, QJsonArray(), resp.error);
+          return;
+        }
+        const QJsonArray lote = resp.json.array();
+        for (const QJsonValue &v : lote) {
+          acumulado->append(v);
+        }
+
+        const bool hayMasPorHeader =
+            (resp.totalPaginas > 0 && pagina < resp.totalPaginas);
+        const bool hayMasPorTamano =
+            (resp.totalPaginas <= 0 && lote.size() == kPorPagina);
+        if (hayMasPorHeader || hayMasPorTamano) {
+          if (pagina < kMaxPaginasTags) {
+            self->descargarPaginaTags(pagina + 1, acumulado, cb);
+            return;
+          }
+          if (cb) {
+            cb(false, QJsonArray(),
+               tr("Descarga de etiquetas truncada: se alcanzó el límite de %1 páginas.")
+                   .arg(kMaxPaginasTags));
+          }
+          return;
+        }
+
+        if (cb)
+          cb(true, *acumulado, QString());
+      });
+}
+
+void WooCommerceClient::crearTag(const QString &nombre, const QString &slug,
+                                 Callback cb) {
+  QJsonObject body;
+  body[QStringLiteral("name")] = nombre.trimmed();
+  if (!slug.trimmed().isEmpty())
+    body[QStringLiteral("slug")] = slug.trimmed();
+  enviarPeticion(QStringLiteral("POST"), QStringLiteral("products/tags"),
+                 QueryParams(), body, std::move(cb));
+}
+
+void WooCommerceClient::actualizarTag(int tagId, const QString &nombre,
+                                      const QString &slug, Callback cb) {
+  QJsonObject body;
+  body[QStringLiteral("name")] = nombre.trimmed();
+  if (!slug.trimmed().isEmpty())
+    body[QStringLiteral("slug")] = slug.trimmed();
+  enviarPeticion(QStringLiteral("PUT"),
+                 QStringLiteral("products/tags/%1").arg(tagId), QueryParams(),
+                 body, std::move(cb));
+}
+
+void WooCommerceClient::eliminarTag(int tagId, Callback cb) {
+  QueryParams params;
+  params.append({QStringLiteral("force"), QStringLiteral("true")});
+  enviarPeticion(QStringLiteral("DELETE"),
+                 QStringLiteral("products/tags/%1").arg(tagId), params,
+                 QJsonObject(), std::move(cb));
+}
+
 void WooCommerceClient::resolverMarcaWoo(
     const QString &nombreMarca, std::function<void(int wcBrandId)> cb) {
   const QString nombreLimpio = nombreMarca.trimmed();
@@ -1191,7 +1283,8 @@ QJsonObject WooCommerceClient::construirPayloadProducto(
     const QString &fabricanteNombre, const DatosOnlineArticulo &online,
     bool publicar, const QString &updatedAtStr, AccionImagenWoo accionImagen,
     int wcMediaId, bool preciosConIva, const QString &formato,
-    double cantFormato, int wcBrandId, ModoActualizacionWoo modo) {
+    double cantFormato, int wcBrandId, ModoActualizacionWoo modo,
+    const QList<int> &wcTagIds) {
   QJsonObject obj;
   const QString codLimpio = cod.trimmed();
   const bool esCompleto = (modo == ModoActualizacionWoo::Completo);
@@ -1290,6 +1383,21 @@ QJsonObject WooCommerceClient::construirPayloadProducto(
     } else if (accionImagen == AccionImagenWoo::BorrarImagen) {
       obj[QStringLiteral("images")] = QJsonArray();
     }
+  }
+
+  // Etiquetas de producto (/wc/v3/products/tags): se envían tanto en modo Completo
+  // como en Rutinario siempre que el producto tenga etiquetas web sincronizadas
+  if (!wcTagIds.isEmpty()) {
+    QJsonArray tags;
+    for (int tagId : wcTagIds) {
+      if (tagId > 0) {
+        QJsonObject t;
+        t[QStringLiteral("id")] = tagId;
+        tags.append(t);
+      }
+    }
+    if (!tags.isEmpty())
+      obj[QStringLiteral("tags")] = tags;
   }
 
   // Metadatos compatibles con nutraactiva.com y Google for WooCommerce

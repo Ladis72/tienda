@@ -1,4 +1,5 @@
 #include "buscarproducto.h"
+#include "gestoretiquetascatalogo.h"
 #include <QSqlRecord>
 #include <QDir>
 #include <QPixmap>
@@ -48,7 +49,8 @@ BuscarProducto::BuscarProducto(QWidget *parent, QSqlQuery query)
     // Connect selection change to update details (keyboard & mouse)
     connect(ui->tableView->selectionModel(), &QItemSelectionModel::currentRowChanged,
             this, &BuscarProducto::selectionChanged);
-    
+
+    cargarComboEtiquetas();
     ui->lineEdit_buscar->setFocus();
 }
 
@@ -83,9 +85,50 @@ void BuscarProducto::on_checkBox_conStock_stateChanged(int arg1)
     filtrar();
 }
 
+void BuscarProducto::on_comboBox_etiqueta_currentIndexChanged(int index)
+{
+    Q_UNUSED(index);
+    filtrar();
+}
+
+void BuscarProducto::cargarComboEtiquetas()
+{
+    if (!ui->comboBox_etiqueta) return;
+    ui->comboBox_etiqueta->blockSignals(true);
+    ui->comboBox_etiqueta->clear();
+    ui->comboBox_etiqueta->addItem(tr("Todas las etiquetas"), QString());
+
+    const QString conn = (conf && !conf->getConexionLocal().isEmpty())
+                             ? conf->getConexionLocal()
+                             : QStringLiteral("DB");
+    QSqlDatabase db = QSqlDatabase::database(conn);
+    const QList<EtiquetaCatalogo> lista =
+        GestorEtiquetasCatalogo::listarEtiquetas(db);
+    for (const EtiquetaCatalogo &et : lista) {
+        ui->comboBox_etiqueta->addItem(
+            QStringLiteral("%1 (%2)").arg(et.nombre, et.grupo), et.uuid);
+    }
+    ui->comboBox_etiqueta->blockSignals(false);
+}
+
 void BuscarProducto::filtrar()
 {
     proxyModel.soloConStock = ui->checkBox_conStock->isChecked();
+    const QString etUuid = ui->comboBox_etiqueta
+                               ? ui->comboBox_etiqueta->currentData().toString()
+                               : QString();
+    if (etUuid.isEmpty()) {
+        proxyModel.filtrarPorEtiqueta = false;
+        proxyModel.codigosEtiqueta.clear();
+    } else {
+        const QString conn = (conf && !conf->getConexionLocal().isEmpty())
+                                 ? conf->getConexionLocal()
+                                 : QStringLiteral("DB");
+        QSqlDatabase db = QSqlDatabase::database(conn);
+        proxyModel.codigosEtiqueta =
+            GestorEtiquetasCatalogo::listarCodigosConEtiqueta(db, etUuid);
+        proxyModel.filtrarPorEtiqueta = true;
+    }
     proxyModel.actualizar();
 }
 
@@ -139,11 +182,35 @@ void BuscarProducto::mostrarDetalles(const QModelIndex &index)
 
     if (desgloseLotes.isEmpty()) desgloseLotes = "<br>&nbsp;&nbsp;<i>Sin lotes registrados</i>";
 
+    // Etiquetas de catálogo asignadas al artículo
+    QString etiquetasHtml;
+    {
+        const QString conn = (conf && !conf->getConexionLocal().isEmpty())
+                                 ? conf->getConexionLocal()
+                                 : QStringLiteral("DB");
+        QSqlDatabase db = QSqlDatabase::database(conn);
+        const QList<EtiquetaCatalogo> ets =
+            GestorEtiquetasCatalogo::listarEtiquetasArticulo(db, cod);
+        QStringList nombresEt;
+        for (const EtiquetaCatalogo &et : ets) {
+            nombresEt.append(QStringLiteral(
+                "<span style='background-color:%1;color:#fff;padding:1px 5px;"
+                "border-radius:3px;'>%2</span>")
+                                 .arg(et.colorHex.isEmpty()
+                                          ? QStringLiteral("#1976d2")
+                                          : et.colorHex,
+                                      et.nombre.toHtmlEscaped()));
+        }
+        etiquetasHtml = nombresEt.isEmpty() ? QStringLiteral("<i>Sin etiquetas</i>")
+                                            : nombresEt.join(QStringLiteral(" "));
+    }
+
     // Mostrar Info
     QString info = QString("<b>Código:</b> %1<br>"
                            "<b>Descripción:</b> %2<br>"
                            "<b>PVP:</b> %3 €<br>"
                            "<b>Stock Total:</b> <font color='%4'>%5</font><br>"
+                           "<b>Etiquetas:</b> %11<br>"
                            "<b>Detalle por Caducidad:</b>%10<br>"
                            "<b>Caducidad próxima:</b> %9<br>"
                            "<b>Notas:</b> %6<br>"
@@ -157,7 +224,8 @@ void BuscarProducto::mostrarDetalles(const QModelIndex &index)
                    .arg(formato)
                    .arg(cantFormato)
                    .arg(caducidad.isEmpty() ? "No disponible" : caducidad)
-                   .arg(desgloseLotes);
+                   .arg(desgloseLotes)
+                   .arg(etiquetasHtml);
     
     ui->label_info->setText(info);
 }

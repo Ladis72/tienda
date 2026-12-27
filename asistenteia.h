@@ -172,6 +172,7 @@ private:
     QSqlDatabase obtenerBaseDatos();
     static QSqlDatabase obtenerBaseDatosNube();
     QJsonObject toolConsultarStock(const QJsonObject &args);
+    QJsonObject toolConsultarEtiquetasCatalogo(const QJsonObject &args);
     QJsonObject toolArticulosBajoMinimo(const QJsonObject &args);
     QJsonObject toolResumenVentas(const QJsonObject &args);
     QJsonObject toolUltimosArqueos(const QJsonObject &args);

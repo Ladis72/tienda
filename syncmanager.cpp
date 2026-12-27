@@ -63,6 +63,7 @@ const QStringList SyncManager::TABLAS_MAESTRAS = {
     "codaux", // depende de articulos
     "tiendas",   "usuarios",       "permisos",
     "promociones", "promocion_articulos", "promocion_tiendas",
+    "etiquetas_catalogo", "etiqueta_alias", "articulo_etiquetas",
     "vales", // vales de fidelidad (estado se propaga via nube)
     "ia_config", "ia_conocimiento"};
 
@@ -153,6 +154,8 @@ void SyncManager::crearTablasSyncLocal() {
   // Asegurar columnas de tienda online en articulos y familias (local)
   baseDatos::asegurarColumnasOnlineArticulos(db);
   baseDatos::asegurarColumnasOnlineFamilias(db);
+  // Asegurar tablas del sistema de etiquetas de catálogo (local)
+  baseDatos::asegurarTablasEtiquetasCatalogo(db);
   // Asegurar esquema ampliado y columnas de tienda online en clientes (local)
   baseDatos::asegurarColumnasOnlineClientes(db);
   // Asegurar tabla de pedidos online importados (local)
@@ -2544,6 +2547,9 @@ QString SyncManager::getPkTabla(const QString &tabla) const {
       {"promociones", "uuid"},
       {"promocion_articulos", "uuid"},
       {"promocion_tiendas", "uuid"},
+      {"etiquetas_catalogo", "uuid"},
+      {"etiqueta_alias", "uuid"},
+      {"articulo_etiquetas", "uuid"},
       {"vales", "vale_uuid"},
       {"tickets", "ticket"},
       {"ticketss", "ticket"},
@@ -2666,7 +2672,8 @@ void SyncManager::prepararTablasRemotas() {
   {
     const QStringList tablasColacionNube = {
         "articulo_packs", "promociones", "promocion_articulos",
-        "promocion_tiendas"};
+        "promocion_tiendas", "etiquetas_catalogo", "etiqueta_alias",
+        "articulo_etiquetas"};
     for (const QString &t : tablasColacionNube) {
       QSqlQuery qColN(dbNube);
       qColN.prepare("SELECT TABLE_COLLATION FROM information_schema.TABLES "
@@ -2728,6 +2735,8 @@ void SyncManager::prepararTablasRemotas() {
   // Asegurar columnas de tienda online (WooCommerce) en articulos y familias de la nube
   baseDatos::asegurarColumnasOnlineArticulos(dbNube);
   baseDatos::asegurarColumnasOnlineFamilias(dbNube);
+  // Asegurar tablas del sistema de etiquetas de catálogo (nube)
+  baseDatos::asegurarTablasEtiquetasCatalogo(dbNube);
   // Asegurar esquema ampliado y columnas de tienda online (WooCommerce) en clientes de la nube
   baseDatos::asegurarColumnasOnlineClientes(dbNube);
   // Asegurar tabla de pedidos online importados en la nube

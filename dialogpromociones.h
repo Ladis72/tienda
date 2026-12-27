@@ -78,6 +78,7 @@ private slots:
   void on_pushButtonDesmarcarTodasTiendas_clicked();
 
   void on_pushButtonAnadirArticulo_clicked();
+  void on_pushButtonAnadirPorEtiqueta_clicked();
   void on_pushButtonEditarCantArticulo_clicked();
   void on_pushButtonQuitarArticulo_clicked();
   void on_pushButtonAnadirRegalo_clicked();

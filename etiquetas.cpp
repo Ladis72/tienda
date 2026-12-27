@@ -1,4 +1,5 @@
 #include "etiquetas.h"
+#include "gestoretiquetascatalogo.h"
 #include "ui_etiquetas.h"
 #include <QDesktopServices>
 #include <QFile>
@@ -15,6 +16,7 @@ Etiquetas::Etiquetas(QWidget *parent) : QDialog(parent), ui(new Ui::Etiquetas) {
           &Etiquetas::borrarLinea);
   modelo = new QStandardItemModel;
   llenarModelo();
+  cargarComboEtiquetasCatalogo();
 }
 
 Etiquetas::~Etiquetas() { delete ui; }
@@ -88,6 +90,53 @@ void Etiquetas::on_lineEditCod_returnPressed() {
 
   base->insertarEtiqueta(conf->getConexionLocal(), cod);
   llenarModelo();
+}
+
+void Etiquetas::cargarComboEtiquetasCatalogo() {
+  if (!ui->comboBoxEtiquetaCatalogo)
+    return;
+  ui->comboBoxEtiquetaCatalogo->clear();
+  const QString conn = (conf && !conf->getConexionLocal().isEmpty())
+                           ? conf->getConexionLocal()
+                           : QStringLiteral("DB");
+  QSqlDatabase db = QSqlDatabase::database(conn);
+  const QList<EtiquetaCatalogo> todas =
+      GestorEtiquetasCatalogo::listarEtiquetas(db);
+  for (const EtiquetaCatalogo &et : todas) {
+    ui->comboBoxEtiquetaCatalogo->addItem(
+        QStringLiteral("%1 (%2 art.)").arg(et.nombre).arg(et.numArticulos),
+        et.uuid);
+  }
+}
+
+void Etiquetas::on_pushButtonCargarEtiqueta_clicked() {
+  const QString etUuid = ui->comboBoxEtiquetaCatalogo->currentData().toString();
+  if (etUuid.isEmpty())
+    return;
+
+  const QString conn = (conf && !conf->getConexionLocal().isEmpty())
+                           ? conf->getConexionLocal()
+                           : QStringLiteral("DB");
+  QSqlDatabase db = QSqlDatabase::database(conn);
+  const QSet<QString> cods =
+      GestorEtiquetasCatalogo::listarCodigosConEtiqueta(db, etUuid);
+  if (cods.isEmpty()) {
+    QMessageBox::information(this, tr("Sin artículos"),
+                             tr("No hay artículos asignados a esta etiqueta."));
+    return;
+  }
+
+  int anadidos = 0;
+  for (const QString &cod : cods) {
+    if (base->insertarEtiqueta(conf->getConexionLocal(), cod)) {
+      ++anadidos;
+    }
+  }
+  llenarModelo();
+  QMessageBox::information(
+      this, tr("Etiquetas cargadas"),
+      tr("Se añadieron %1 artículo(s) de la etiqueta a la cola de impresión.")
+          .arg(anadidos));
 }
 
 void Etiquetas::llenarModelo() {

@@ -1406,6 +1406,97 @@ QPushButton#pushButtonFotosLote:pressed {
           </layout>
          </widget>
         </item>
+        <item row="0" column="2" rowspan="3">
+         <widget class="QGroupBox" name="groupBoxEtiquetasOnline">
+          <property name="minimumSize">
+           <size>
+            <width>270</width>
+            <height>0</height>
+           </size>
+          </property>
+          <property name="maximumSize">
+           <size>
+            <width>340</width>
+            <height>16777215</height>
+           </size>
+          </property>
+          <property name="title">
+           <string>Etiquetas de catálogo (WooCommerce)</string>
+          </property>
+          <layout class="QVBoxLayout" name="verticalLayout_etiquetasOnline">
+           <property name="spacing">
+            <number>6</number>
+           </property>
+           <item>
+            <widget class="QComboBox" name="comboBoxEtiquetaArt">
+             <property name="sizePolicy">
+              <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+               <horstretch>0</horstretch>
+               <verstretch>0</verstretch>
+              </sizepolicy>
+             </property>
+             <property name="editable">
+              <bool>true</bool>
+             </property>
+             <property name="insertPolicy">
+              <enum>QComboBox::InsertPolicy::NoInsert</enum>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <layout class="QHBoxLayout" name="horizontalLayout_addEtiqueta">
+             <item>
+              <widget class="QPushButton" name="pushButtonAgregarEtiquetaArt">
+               <property name="text">
+                <string>Añadir</string>
+               </property>
+               <property name="autoDefault">
+                <bool>false</bool>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QPushButton" name="pushButtonQuitarEtiquetaArt">
+               <property name="text">
+                <string>Quitar</string>
+               </property>
+               <property name="autoDefault">
+                <bool>false</bool>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </item>
+           <item>
+            <widget class="QListWidget" name="listWidgetEtiquetasArt">
+             <property name="alternatingRowColors">
+              <bool>true</bool>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <widget class="QLabel" name="labelResumenEtiquetasArt">
+             <property name="text">
+              <string>Las etiquetas marcadas como «Web» se sincronizarán con WooCommerce.</string>
+             </property>
+             <property name="wordWrap">
+              <bool>true</bool>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <widget class="QPushButton" name="pushButtonGestionarEtiquetasArt">
+             <property name="text">
+              <string>Gestionar catálogo...</string>
+             </property>
+             <property name="autoDefault">
+              <bool>false</bool>
+             </property>
+            </widget>
+           </item>
+          </layout>
+         </widget>
+        </item>
        </layout>
       </widget>
      <widget class="QWidget" name="tabPromocionesPacks">

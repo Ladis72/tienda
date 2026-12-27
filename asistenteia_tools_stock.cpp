@@ -1,5 +1,6 @@
 // Herramientas de AsistenteIA: Stock, artículos, síntomas, previsión y caducidades
 #include "asistenteia_internal.h"
+#include "gestoretiquetascatalogo.h"
 
 /**
  * @brief Consulta información detallada de stock y precios de artículos en una
@@ -1987,6 +1988,101 @@ QJsonObject AsistenteIA::toolComparativaStockTiendas(const QJsonObject &args) {
   res["total_articulos_analizados"] = arrayComparativa.size();
   res["total_articulos_desbalanceados"] = totalDesbalanceados;
   res["articulos"] = arrayComparativa;
+  return res;
+}
+
+/**
+ * @brief Consulta etiquetas transversales de catálogo (WooCommerce e internas),
+ *        resolviendo sinónimos/alias y listando artículos asociados.
+ */
+QJsonObject
+AsistenteIA::toolConsultarEtiquetasCatalogo(const QJsonObject &args) {
+  QJsonObject res;
+  QSqlDatabase db = obtenerBaseDatos();
+  if (!db.isValid() || !db.isOpen()) {
+    res["error"] = QStringLiteral("Base de datos no disponible.");
+    return res;
+  }
+
+  const QString etiquetaArg = args.value("etiqueta").toString().trimmed();
+  const QString grupoArg = args.value("grupo").toString().trimmed();
+  const bool soloWeb = args.value("solo_web").toBool(false);
+  const int limite = qBound(1, args.value("limite").toInt(50), 100);
+
+  // Modo listado general de etiquetas cuando no se especifica una concreta
+  if (etiquetaArg.isEmpty()) {
+    const QList<EtiquetaCatalogo> lista =
+        GestorEtiquetasCatalogo::listarEtiquetas(
+            db, QString(), grupoArg, soloWeb ? 1 : -1);
+    QJsonArray arr;
+    for (const EtiquetaCatalogo &et : lista) {
+      QJsonObject obj;
+      obj["nombre"] = et.nombre;
+      obj["slug"] = et.slug;
+      obj["grupo"] = et.grupo;
+      obj["visible_web"] = et.visibleWeb;
+      obj["wc_tag_id"] = et.wcTagId;
+      obj["num_articulos"] = et.numArticulos;
+      obj["num_alias"] = et.numAlias;
+      arr.append(obj);
+    }
+    res["total_etiquetas"] = lista.size();
+    res["etiquetas"] = arr;
+    return res;
+  }
+
+  // Modo consulta de una etiqueta concreta (con resolución de sinónimos/alias)
+  const CoincidenciaEtiqueta coinc =
+      GestorEtiquetasCatalogo::buscarCoincidencia(db, etiquetaArg, QString(),
+                                                  0.78);
+  if (coinc.tipo == TipoCoincidenciaEtiqueta::Ninguna) {
+    res["encontrada"] = false;
+    res["mensaje"] =
+        QStringLiteral("No existe ninguna etiqueta ni sinónimo equivalente a '%1'.")
+            .arg(etiquetaArg);
+    return res;
+  }
+
+  const EtiquetaCatalogo &et = coinc.etiqueta;
+  res["encontrada"] = true;
+  res["etiqueta"] = et.nombre;
+  res["grupo"] = et.grupo;
+  res["slug"] = et.slug;
+  res["visible_web"] = et.visibleWeb;
+  res["wc_tag_id"] = et.wcTagId;
+  if (coinc.tipo == TipoCoincidenciaEtiqueta::Alias) {
+    res["resuelta_por_alias"] = coinc.aliasCoincidente;
+  } else if (coinc.tipo == TipoCoincidenciaEtiqueta::SimilarLexica) {
+    res["similitud_pct"] = qRound(coinc.similitud * 100.0);
+  }
+
+  QJsonArray articulosArr;
+  int totalArts = 0;
+  QSqlQuery q(db);
+  q.prepare(
+      "SELECT a.cod, a.descripcion, a.pvp, COALESCE(a.stock, 0) "
+      "FROM articulo_etiquetas ae "
+      "INNER JOIN articulos a ON a.cod = ae.cod "
+      "WHERE ae.etiqueta_uuid = ? AND ae.activo = 1 "
+      "ORDER BY a.descripcion ASC");
+  q.addBindValue(et.uuid);
+  if (q.exec()) {
+    while (q.next()) {
+      ++totalArts;
+      if (articulosArr.size() < limite) {
+        QJsonObject item;
+        item["codigo"] = q.value(0).toString();
+        item["descripcion"] = q.value(1).toString();
+        item["pvp"] = QString::number(q.value(2).toDouble(), 'f', 2) + " €";
+        item["stock_local"] = q.value(3).toDouble();
+        articulosArr.append(item);
+      }
+    }
+  }
+
+  res["total_articulos"] = totalArts;
+  res["mostrados"] = articulosArr.size();
+  res["articulos"] = articulosArr;
   return res;
 }
 

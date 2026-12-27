@@ -99,6 +99,8 @@ bool baseDatos::conectar(QString host, QString puerto, QString baseDatos,
   // Asegurar las columnas para la tienda online (WooCommerce) en 'articulos' y 'familias'
   asegurarColumnasOnlineArticulos(db);
   asegurarColumnasOnlineFamilias(db);
+  // Asegurar tablas del sistema de etiquetas de catálogo y anti-duplicados
+  asegurarTablasEtiquetasCatalogo(db);
   // Asegurar esquema ampliado y columnas de tienda online (WooCommerce) en 'clientes'
   asegurarColumnasOnlineClientes(db);
   // Asegurar tabla de control de pedidos online importados
@@ -223,6 +225,84 @@ void baseDatos::asegurarColumnasOnlineFamilias(QSqlDatabase db) {
       qWarning() << "Error creando índice idx_familias_wc_category_id en familias:"
                  << qAddIdx.lastError().text();
     }
+  }
+}
+
+void baseDatos::asegurarTablasEtiquetasCatalogo(QSqlDatabase db) {
+  if (!db.isValid() || !db.isOpen())
+    return;
+
+  QSqlQuery q(db);
+  // 1. Maestro de etiquetas de catálogo (independiente de `etiquetas` de códigos de barras)
+  if (!q.exec(
+          "CREATE TABLE IF NOT EXISTS `etiquetas_catalogo` ("
+          "  `id` INT(11) NOT NULL AUTO_INCREMENT,"
+          "  `uuid` VARCHAR(36) NOT NULL,"
+          "  `nombre` VARCHAR(100) NOT NULL,"
+          "  `slug` VARCHAR(120) NOT NULL,"
+          "  `clave_canonica` VARCHAR(120) NOT NULL,"
+          "  `grupo` VARCHAR(60) NOT NULL DEFAULT 'General',"
+          "  `color_hex` VARCHAR(7) NOT NULL DEFAULT '#1976d2',"
+          "  `visible_web` TINYINT(1) NOT NULL DEFAULT 1,"
+          "  `wc_tag_id` INT(11) DEFAULT NULL,"
+          "  `activo` TINYINT(1) NOT NULL DEFAULT 1,"
+          "  `id_tienda_origen` INT(11) NOT NULL DEFAULT 0,"
+          "  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+          "  PRIMARY KEY (`id`),"
+          "  UNIQUE KEY `uk_etcat_uuid` (`uuid`),"
+          "  UNIQUE KEY `uk_etcat_clave` (`clave_canonica`),"
+          "  UNIQUE KEY `uk_etcat_slug` (`slug`),"
+          "  KEY `idx_etcat_wc_tag_id` (`wc_tag_id`),"
+          "  KEY `idx_etcat_grupo` (`grupo`),"
+          "  KEY `idx_etcat_activo` (`activo`),"
+          "  KEY `idx_etcat_updated_at` (`updated_at`)"
+          ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci")) {
+    qWarning() << "Error creando tabla etiquetas_catalogo:"
+               << q.lastError().text();
+  }
+
+  // 2. Alias / sinónimos normalizados para impedir duplicados semánticos o tipográficos
+  if (!q.exec(
+          "CREATE TABLE IF NOT EXISTS `etiqueta_alias` ("
+          "  `id` INT(11) NOT NULL AUTO_INCREMENT,"
+          "  `uuid` VARCHAR(36) NOT NULL,"
+          "  `etiqueta_uuid` VARCHAR(36) NOT NULL,"
+          "  `alias` VARCHAR(100) NOT NULL,"
+          "  `alias_canonico` VARCHAR(120) NOT NULL,"
+          "  `activo` TINYINT(1) NOT NULL DEFAULT 1,"
+          "  `id_tienda_origen` INT(11) NOT NULL DEFAULT 0,"
+          "  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+          "  PRIMARY KEY (`id`),"
+          "  UNIQUE KEY `uk_etalias_uuid` (`uuid`),"
+          "  UNIQUE KEY `uk_etalias_canonico` (`alias_canonico`),"
+          "  KEY `idx_etalias_etiqueta_uuid` (`etiqueta_uuid`),"
+          "  KEY `idx_etalias_activo` (`activo`),"
+          "  KEY `idx_etalias_updated_at` (`updated_at`)"
+          ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci")) {
+    qWarning() << "Error creando tabla etiqueta_alias:"
+               << q.lastError().text();
+  }
+
+  // 3. Relación N:M entre artículos y etiquetas de catálogo
+  if (!q.exec(
+          "CREATE TABLE IF NOT EXISTS `articulo_etiquetas` ("
+          "  `id` INT(11) NOT NULL AUTO_INCREMENT,"
+          "  `uuid` VARCHAR(36) NOT NULL,"
+          "  `cod` VARCHAR(15) NOT NULL,"
+          "  `etiqueta_uuid` VARCHAR(36) NOT NULL,"
+          "  `activo` TINYINT(1) NOT NULL DEFAULT 1,"
+          "  `id_tienda_origen` INT(11) NOT NULL DEFAULT 0,"
+          "  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+          "  PRIMARY KEY (`id`),"
+          "  UNIQUE KEY `uk_artet_uuid` (`uuid`),"
+          "  UNIQUE KEY `uk_artet_cod_etiqueta` (`cod`, `etiqueta_uuid`),"
+          "  KEY `idx_artet_cod` (`cod`),"
+          "  KEY `idx_artet_etiqueta_uuid` (`etiqueta_uuid`),"
+          "  KEY `idx_artet_activo` (`activo`),"
+          "  KEY `idx_artet_updated_at` (`updated_at`)"
+          ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci")) {
+    qWarning() << "Error creando tabla articulo_etiquetas:"
+               << q.lastError().text();
   }
 }
 

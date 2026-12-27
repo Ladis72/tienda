@@ -62,6 +62,7 @@
 #include "dialogasistenteia.h"
 #include "dialogconfigwoocommerce.h"
 #include "dialogpromociones.h"
+#include "dialogetiquetascatalogo.h"
 #include "dialogwoocommerce.h"
 #include "woocommerceclient.h"
 #include <QSet>
@@ -116,6 +117,7 @@ private slots:
     void on_pushButtonCaducidades_clicked();
     void on_pushButtonSalidas_clicked();
     void on_pushButtonEtiquetas_clicked();
+    void on_pushButtonEtiquetasCatalogo_clicked();
 
     void on_pushButtonTicket_clicked();
     void on_pushButtonConfigDB_clicked();

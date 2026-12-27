@@ -1106,6 +1106,11 @@ void Tienda::on_pushButtonEtiquetas_clicked() {
   dlg.exec();
 }
 
+void Tienda::on_pushButtonEtiquetasCatalogo_clicked() {
+  DialogEtiquetasCatalogo dlg(this);
+  dlg.exec();
+}
+
 void Tienda::on_pushButtonTicket_clicked() {
   ConfigTicket dlg(this);
   dlg.exec();

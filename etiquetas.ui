@@ -44,6 +44,30 @@
     <widget class="QLineEdit" name="lineEditDesc"/>
    </item>
    <item row="3" column="0" colspan="3">
+    <layout class="QHBoxLayout" name="horizontalLayout_cargarEtiqueta">
+     <item>
+      <widget class="QLabel" name="labelEtiquetaCatalogo">
+       <property name="text">
+        <string>Cargar por etiqueta:</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QComboBox" name="comboBoxEtiquetaCatalogo"/>
+     </item>
+     <item>
+      <widget class="QPushButton" name="pushButtonCargarEtiqueta">
+       <property name="text">
+        <string>Añadir artículos</string>
+       </property>
+       <property name="autoDefault">
+        <bool>false</bool>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item row="4" column="0" colspan="3">
     <layout class="QHBoxLayout" name="horizontalLayout">
      <item>
       <widget class="QPushButton" name="pushButton_2">

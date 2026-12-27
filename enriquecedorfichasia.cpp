@@ -1,4 +1,5 @@
 #include "enriquecedorfichasia.h"
+#include "gestoretiquetascatalogo.h"
 #include "asistenteia.h"
 #include "configuracion.h"
 #include "woocommerceclient.h"
@@ -728,6 +729,28 @@ void EnriquecedorFichasIA::paso4_extraerConOllama()
         "- Responde SIEMPRE en español.\n"
         "- Devuelve exclusivamente un objeto JSON válido, sin comentarios ni texto extra.";
 
+    // Lista cerrada de etiquetas existentes del catálogo para sugerencias sin duplicados
+    QStringList nombresEtiquetasCatalogo;
+    {
+        const QString conn = (conf && !conf->getConexionLocal().isEmpty())
+                                 ? conf->getConexionLocal()
+                                 : QStringLiteral("DB");
+        if (QSqlDatabase::contains(conn)) {
+            QSqlDatabase db = QSqlDatabase::database(conn);
+            const QList<EtiquetaCatalogo> todasEt =
+                GestorEtiquetasCatalogo::listarEtiquetas(db);
+            for (const EtiquetaCatalogo &et : todasEt) {
+                nombresEtiquetasCatalogo.append(et.nombre);
+            }
+        }
+    }
+    QString bloqueEtiquetas;
+    if (!nombresEtiquetasCatalogo.isEmpty()) {
+        bloqueEtiquetas = QStringLiteral(
+            "\nETIQUETAS EXISTENTES DEL CATÁLOGO (elige SOLO de esta lista, no inventes nuevas):\n%1\n")
+            .arg(nombresEtiquetasCatalogo.join(QStringLiteral(", ")));
+    }
+
     QString schemaHint =
         "\nFormato JSON obligatorio de salida:\n"
         "{\n"
@@ -738,8 +761,9 @@ void EnriquecedorFichasIA::paso4_extraerConOllama()
         "  \"alergenos\": \"alérgenos declarados o trazas según la fuente, o null\",\n"
         "  \"ingredientes_activos\": \"desglose por dosis diaria con cifras exactas (uno por línea, encabezado si consta), o null\",\n"
         "  \"modo_empleo\": \"modo de empleo y dosis diaria recomendada según la fuente, o null\",\n"
-        "  \"precauciones\": \"advertencias de seguridad, contraindicaciones, interacciones y embarazo/lactancia literales, o null\"\n"
-        "}";
+        "  \"precauciones\": \"advertencias de seguridad, contraindicaciones, interacciones y embarazo/lactancia literales, o null\",\n"
+        "  \"etiquetas_sugeridas\": [\"solo nombres exactos de la lista de etiquetas existentes\"]\n"
+        "}" + bloqueEtiquetas;
 
     QString promptUsuario = QString(
         "Producto buscado en el ERP: \"%1\" (fabricante: %2, familia: %3).\n"
@@ -920,6 +944,29 @@ void EnriquecedorFichasIA::paso5_validarYFinalizar(const QJsonObject &jsonExtrac
         res.advertencias.clear();
     }
     res.fuentes = m_fuentes;
+
+    // Validar etiquetas sugeridas contra el catálogo existente (evita duplicados/alucinaciones)
+    if (jsonExtraccion.value("etiquetas_sugeridas").isArray()) {
+        const QString conn = (conf && !conf->getConexionLocal().isEmpty())
+                                 ? conf->getConexionLocal()
+                                 : QStringLiteral("DB");
+        if (QSqlDatabase::contains(conn)) {
+            QSqlDatabase db = QSqlDatabase::database(conn);
+            QSet<QString> yaVistas;
+            for (const QJsonValue &v : jsonExtraccion.value("etiquetas_sugeridas").toArray()) {
+                const QString cand = v.toString().trimmed();
+                if (cand.isEmpty())
+                    continue;
+                const CoincidenciaEtiqueta coinc =
+                    GestorEtiquetasCatalogo::buscarCoincidencia(db, cand, QString(), 0.85);
+                if (coinc.tipo != TipoCoincidenciaEtiqueta::Ninguna &&
+                    !yaVistas.contains(coinc.etiqueta.uuid)) {
+                    res.etiquetasSugeridas.append(coinc.etiqueta.nombre);
+                    yaVistas.insert(coinc.etiqueta.uuid);
+                }
+            }
+        }
+    }
 
     // Extraer textos de las fuentes
     QStringList textosFuentes;

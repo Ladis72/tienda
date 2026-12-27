@@ -258,6 +258,16 @@
           </property>
          </widget>
         </item>
+        <item row="1" column="6">
+         <widget class="QPushButton" name="pushButtonEtiquetasCatalogo">
+          <property name="toolTip">
+           <string>Gestionar etiquetas transversales de catálogo (WooCommerce), sinónimos y detección de duplicados</string>
+          </property>
+          <property name="text">
+           <string>Etiquetas Catálogo</string>
+          </property>
+         </widget>
+        </item>
         <item row="1" column="3">
          <widget class="QPushButton" name="pushButtonFotosMasivo">
           <property name="styleSheet">

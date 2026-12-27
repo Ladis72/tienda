@@ -17,6 +17,8 @@
 #include "dialogbuscarfotointernet.h"
 #include "dialogcambiarproveedor.h"
 #include "dialogpromociones.h"
+#include "dialogetiquetascatalogo.h"
+#include "gestoretiquetascatalogo.h"
 #include "syncmanager.h"
 #include <QAction>
 #include <QApplication>
@@ -575,6 +577,7 @@ void Articulos::refrescarBotones(int i) {
   cargarCompras();
   cargarCodAux();
   cargarPromocionesArticulo();
+  cargarEtiquetasArticulo();
   cargarComponentesPack();
 
   ui->treeWidgetStockTiendas->clear();
@@ -1643,6 +1646,12 @@ void Articulos::borrarFormulario() {
   ui->widgetContenidoPack->setEnabled(false);
   ui->tableWidgetComponentesPack->setRowCount(0);
   ui->labelResumenPack->setText(tr("Sin componentes definidos."));
+
+  // Restablecer pestaña Etiquetas
+  if (ui->listWidgetEtiquetasArt) {
+    ui->listWidgetEtiquetasArt->clear();
+  }
+  cargarEtiquetasCatalogoCombo();
 }
 
 void Articulos::on_pushButtonAnterior_clicked() {
@@ -3290,10 +3299,16 @@ void Articulos::sincronizarArticuloConWooCommerce(
                         updatedAtStr, cfg, formato,
                         cantFormato](AccionImagenWoo accionImg, int mediaId,
                                      int wcBrandId, ModoActualizacionWoo modo) {
+    const QString conn = (conf && !conf->getConexionLocal().isEmpty())
+                             ? conf->getConexionLocal()
+                             : QStringLiteral("DB");
+    const QList<int> wcTagIds =
+        GestorEtiquetasCatalogo::obtenerWcTagIdsArticulo(
+            QSqlDatabase::database(conn), cod);
     return WooCommerceClient::construirPayloadProducto(
         cod, descTpv, notas, pvp, iva, stockWeb, familiaId, wcCategoryId,
         fabricanteNombre, online, publicar, updatedAtStr, accionImg, mediaId,
-        cfg.preciosConIva, formato, cantFormato, wcBrandId, modo);
+        cfg.preciosConIva, formato, cantFormato, wcBrandId, modo, wcTagIds);
   };
 
   auto finalizarProducto =
@@ -3963,6 +3978,7 @@ void Articulos::on_pushButtonNuevaPromoArt_clicked() {
   dlg.iniciarNuevaPromocionParaArticulo(cod);
   dlg.exec();
   cargarPromocionesArticulo();
+  cargarEtiquetasArticulo();
 }
 
 void Articulos::on_pushButtonGestionarPromoArt_clicked() {
@@ -3981,6 +3997,7 @@ void Articulos::on_pushButtonGestionarPromoArt_clicked() {
   }
   dlg.exec();
   cargarPromocionesArticulo();
+  cargarEtiquetasArticulo();
 }
 
 void Articulos::on_tableWidgetPromocionesArt_cellDoubleClicked(int, int) {
@@ -4024,6 +4041,7 @@ void Articulos::on_pushButtonQuitarPromoArt_clicked() {
     return;
   }
   cargarPromocionesArticulo();
+  cargarEtiquetasArticulo();
 }
 
 void Articulos::on_checkBoxEsPack_toggled(bool checked) {
@@ -4116,6 +4134,7 @@ void Articulos::on_pushButtonAnadirCompPack_clicked() {
   cargarComponentesPack();
 }
 
+
 void Articulos::on_pushButtonEditarCantPack_clicked() {
   const int row = ui->tableWidgetComponentesPack->currentRow();
   if (row < 0) {
@@ -4151,6 +4170,7 @@ void Articulos::on_pushButtonEditarCantPack_clicked() {
   cargarComponentesPack();
 }
 
+
 void Articulos::on_pushButtonQuitarCompPack_clicked() {
   const int row = ui->tableWidgetComponentesPack->currentRow();
   if (row < 0) {
@@ -4180,4 +4200,277 @@ void Articulos::on_pushButtonQuitarCompPack_clicked() {
     return;
   }
   cargarComponentesPack();
+}
+
+// ── Gestión de etiquetas de catálogo en la ficha del artículo ──
+
+void Articulos::cargarEtiquetasCatalogoCombo() {
+  if (!ui->comboBoxEtiquetaArt)
+    return;
+
+  const QString conn = (conf && !conf->getConexionLocal().isEmpty())
+                           ? conf->getConexionLocal()
+                           : QStringLiteral("DB");
+  QSqlDatabase db = QSqlDatabase::database(conn);
+  const QList<EtiquetaCatalogo> todas =
+      GestorEtiquetasCatalogo::listarEtiquetas(db);
+
+  ui->comboBoxEtiquetaArt->clear();
+  for (const EtiquetaCatalogo &et : todas) {
+    ui->comboBoxEtiquetaArt->addItem(
+        QStringLiteral("%1 (%2)").arg(et.nombre, et.grupo), et.uuid);
+  }
+  ui->comboBoxEtiquetaArt->setCurrentIndex(-1);
+}
+
+void Articulos::cargarEtiquetasArticulo() {
+  if (!ui->listWidgetEtiquetasArt)
+    return;
+
+  cargarEtiquetasCatalogoCombo();
+  ui->listWidgetEtiquetasArt->clear();
+
+  const QString cod = ui->lineEditCod->text().trimmed();
+  if (cod.isEmpty())
+    return;
+
+  const QString conn = (conf && !conf->getConexionLocal().isEmpty())
+                           ? conf->getConexionLocal()
+                           : QStringLiteral("DB");
+  QSqlDatabase db = QSqlDatabase::database(conn);
+  const QList<EtiquetaCatalogo> asignadas =
+      GestorEtiquetasCatalogo::listarEtiquetasArticulo(db, cod);
+
+  int webCount = 0;
+  for (const EtiquetaCatalogo &et : asignadas) {
+    if (et.visibleWeb)
+      ++webCount;
+    const QString sufijo = et.visibleWeb ? tr("Web") : tr("Interna");
+    auto *item = new QListWidgetItem(
+        QStringLiteral("%1  [%2 · %3]").arg(et.nombre, et.grupo, sufijo),
+        ui->listWidgetEtiquetasArt);
+    item->setData(Qt::UserRole, et.uuid);
+    QPixmap px(12, 12);
+    px.fill(QColor(et.colorHex.isEmpty() ? QStringLiteral("#1976d2")
+                                         : et.colorHex));
+    item->setIcon(QIcon(px));
+  }
+
+  ui->labelResumenEtiquetasArt->setText(
+      tr("%1 etiqueta(s) asignada(s) (%2 visible(s) en WooCommerce).")
+          .arg(asignadas.size())
+          .arg(webCount));
+}
+
+void Articulos::on_pushButtonAgregarEtiquetaArt_clicked() {
+  const QString cod = ui->lineEditCod->text().trimmed();
+  if (cod.isEmpty()) {
+    QMessageBox::warning(this, tr("Sin artículo"),
+                         tr("Guarda o selecciona un artículo antes de asignar etiquetas."));
+    return;
+  }
+
+  const QString conn = (conf && !conf->getConexionLocal().isEmpty())
+                           ? conf->getConexionLocal()
+                           : QStringLiteral("DB");
+  QSqlDatabase db = QSqlDatabase::database(conn);
+  const int idTienda = conf ? conf->getIdTienda() : 0;
+
+  QString uuidAsignar;
+  const int idxCombo = ui->comboBoxEtiquetaArt->currentIndex();
+  const QString textoEdit = ui->comboBoxEtiquetaArt->currentText().trimmed();
+
+  // Si el usuario eligió una entrada exacta de la lista desplegable
+  if (idxCombo >= 0 &&
+      textoEdit == ui->comboBoxEtiquetaArt->itemText(idxCombo)) {
+    uuidAsignar = ui->comboBoxEtiquetaArt->itemData(idxCombo).toString();
+  } else if (!textoEdit.isEmpty()) {
+    // Texto libre: pasar por el sistema anti-duplicados (exacta -> alias -> similitud)
+    const CoincidenciaEtiqueta coinc =
+        GestorEtiquetasCatalogo::buscarCoincidencia(db, textoEdit, QString(),
+                                                    0.78);
+    if (coinc.tipo == TipoCoincidenciaEtiqueta::Exacta ||
+        coinc.tipo == TipoCoincidenciaEtiqueta::Alias) {
+      uuidAsignar = coinc.etiqueta.uuid;
+    } else if (coinc.tipo == TipoCoincidenciaEtiqueta::SimilarLexica) {
+      QMessageBox box(this);
+      box.setIcon(QMessageBox::Question);
+      box.setWindowTitle(tr("Etiqueta similar detectada"));
+      box.setText(
+          tr("Ya existe una etiqueta similar: <b>%1</b> (%2%).\n¿Quieres usar la existente o crear '%3' como etiqueta nueva?")
+              .arg(coinc.etiqueta.nombre)
+              .arg(qRound(coinc.similitud * 100.0))
+              .arg(textoEdit));
+      QPushButton *btnUsar =
+          box.addButton(tr("Usar existente"), QMessageBox::AcceptRole);
+      QPushButton *btnCrear =
+          box.addButton(tr("Crear nueva"), QMessageBox::ActionRole);
+      box.addButton(QMessageBox::Cancel);
+      box.exec();
+      if (box.clickedButton() == btnUsar) {
+        uuidAsignar = coinc.etiqueta.uuid;
+      } else if (box.clickedButton() == btnCrear) {
+        QString err;
+        if (!GestorEtiquetasCatalogo::crearEtiqueta(
+                db, textoEdit, QStringLiteral("General"),
+                QStringLiteral("#1976d2"), true, idTienda, &uuidAsignar,
+                &err)) {
+          QMessageBox::warning(this, tr("Error al crear etiqueta"), err);
+          return;
+        }
+      } else {
+        return;
+      }
+    } else {
+      if (QMessageBox::question(
+              this, tr("Crear nueva etiqueta"),
+              tr("La etiqueta <b>%1</b> no existe todavía.\n¿Deseas crearla (visible en web) y asignarla a este artículo?")
+                  .arg(textoEdit)) != QMessageBox::Yes) {
+        return;
+      }
+      QString err;
+      if (!GestorEtiquetasCatalogo::crearEtiqueta(
+              db, textoEdit, QStringLiteral("General"),
+              QStringLiteral("#1976d2"), true, idTienda, &uuidAsignar, &err)) {
+        QMessageBox::warning(this, tr("Error al crear etiqueta"), err);
+        return;
+      }
+    }
+  }
+
+  if (uuidAsignar.isEmpty())
+    return;
+
+  QString err;
+  if (!GestorEtiquetasCatalogo::asignarEtiquetaArticulo(db, cod, uuidAsignar,
+                                                        idTienda, &err)) {
+    QMessageBox::warning(this, tr("Error al asignar etiqueta"), err);
+    return;
+  }
+
+  cargarEtiquetasArticulo();
+  sincronizarTagsArticuloConWoo(cod);
+}
+
+void Articulos::on_pushButtonQuitarEtiquetaArt_clicked() {
+  const QString cod = ui->lineEditCod->text().trimmed();
+  const auto items = ui->listWidgetEtiquetasArt->selectedItems();
+  if (cod.isEmpty() || items.isEmpty())
+    return;
+
+  const QString uuid = items.first()->data(Qt::UserRole).toString();
+  const QString conn = (conf && !conf->getConexionLocal().isEmpty())
+                           ? conf->getConexionLocal()
+                           : QStringLiteral("DB");
+  QSqlDatabase db = QSqlDatabase::database(conn);
+  const int idTienda = conf ? conf->getIdTienda() : 0;
+
+  QString err;
+  if (!GestorEtiquetasCatalogo::quitarEtiquetaArticulo(db, cod, uuid, idTienda,
+                                                       &err)) {
+    QMessageBox::warning(this, tr("Error al quitar etiqueta"), err);
+    return;
+  }
+
+  cargarEtiquetasArticulo();
+  sincronizarTagsArticuloConWoo(cod);
+}
+
+void Articulos::sincronizarTagsArticuloConWoo(const QString &cod) {
+  if (cod.trimmed().isEmpty() || m_wcProductIdActual <= 0 || !m_wcClient)
+    return;
+
+  const WooCommerceConfig cfg = WooCommerceClient::cargarConfiguracion();
+  if (!cfg.habilitado || !cfg.tieneCredenciales())
+    return;
+  m_wcClient->setConfiguracion(cfg);
+
+  const QString conn = (conf && !conf->getConexionLocal().isEmpty())
+                           ? conf->getConexionLocal()
+                           : QStringLiteral("DB");
+  QSqlDatabase db = QSqlDatabase::database(conn);
+  const QList<EtiquetaCatalogo> asignadas =
+      GestorEtiquetasCatalogo::listarEtiquetasArticulo(db, cod);
+
+  // Detectar etiquetas visibles en web que aún no tienen wc_tag_id
+  QList<EtiquetaCatalogo> pendientesCrear;
+  for (const EtiquetaCatalogo &et : asignadas) {
+    if (et.visibleWeb && et.wcTagId <= 0) {
+      pendientesCrear.append(et);
+    }
+  }
+
+  const int wcProductId = m_wcProductIdActual;
+  QPointer<Articulos> self(this);
+
+  auto enviarTagsProducto = [self, cod, wcProductId, conn]() {
+    if (!self || !self->m_wcClient)
+      return;
+    const QList<int> wcTagIds =
+        GestorEtiquetasCatalogo::obtenerWcTagIdsArticulo(
+            QSqlDatabase::database(conn), cod);
+    QJsonArray tagsArr;
+    for (int id : wcTagIds) {
+      if (id > 0) {
+        QJsonObject t;
+        t[QStringLiteral("id")] = id;
+        tagsArr.append(t);
+      }
+    }
+    QJsonObject body;
+    body[QStringLiteral("tags")] = tagsArr;
+    self->m_wcClient->actualizarProducto(
+        wcProductId, body, [self, cod](const WooCommerceRespuesta &resp) {
+          if (!self)
+            return;
+          if (!resp.ok) {
+            qWarning() << "No se pudieron actualizar las etiquetas en WooCommerce para"
+                       << cod << ":" << resp.error;
+            if (self->ui->labelResumenEtiquetasArt) {
+              self->ui->labelResumenEtiquetasArt->setText(
+                  tr("Guardado en local; error al actualizar en web: %1")
+                      .arg(resp.error));
+            }
+          } else if (self->ui->labelResumenEtiquetasArt) {
+            self->ui->labelResumenEtiquetasArt->setText(
+                tr("Etiquetas sincronizadas con WooCommerce."));
+          }
+        });
+  };
+
+  if (pendientesCrear.isEmpty()) {
+    enviarTagsProducto();
+    return;
+  }
+
+  // Crear primero en WooCommerce las etiquetas web sin wc_tag_id y luego asignarlas
+  auto restantes = std::make_shared<int>(pendientesCrear.size());
+  for (const EtiquetaCatalogo &et : pendientesCrear) {
+    const QString etUuid = et.uuid;
+    m_wcClient->crearTag(
+        et.nombre, et.slug,
+        [self, conn, etUuid, restantes,
+         enviarTagsProducto](const WooCommerceRespuesta &resp) {
+          if (!self)
+            return;
+          if (resp.ok) {
+            const int nuevoId =
+                resp.json.object().value(QStringLiteral("id")).toInt();
+            if (nuevoId > 0) {
+              GestorEtiquetasCatalogo::actualizarWcTagId(
+                  QSqlDatabase::database(conn), etUuid, nuevoId);
+            }
+          }
+          --(*restantes);
+          if (*restantes == 0) {
+            enviarTagsProducto();
+          }
+        });
+  }
+}
+
+void Articulos::on_pushButtonGestionarEtiquetasArt_clicked() {
+  DialogEtiquetasCatalogo dlg(this);
+  dlg.exec();
+  cargarEtiquetasArticulo();
 }

@@ -113,6 +113,9 @@ public:
     static void asegurarColumnasOnlineArticulos(QSqlDatabase db);
     /// @brief Comprueba y añade si falta `wc_category_id` e índice en la tabla `familias`.
     static void asegurarColumnasOnlineFamilias(QSqlDatabase db);
+    /// @brief Crea de forma idempotente las tablas `etiquetas_catalogo`, `etiqueta_alias`
+    /// y `articulo_etiquetas` para etiquetas transversales de catálogo (WooCommerce).
+    static void asegurarTablasEtiquetasCatalogo(QSqlDatabase db);
     /// @brief Comprueba si `articulos` y `familias` tienen los enlaces WooCommerce requeridos.
     static QStringList verificarEsquemaCatalogoOnline(QSqlDatabase db);
     /// @brief Migra de forma segura e idempotente tipos de datos (FLOAT/DOUBLE→DECIMAL),

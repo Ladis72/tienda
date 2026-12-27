@@ -136,6 +136,10 @@ private slots:
     void on_pushButtonEditarCantPack_clicked();
     void on_pushButtonQuitarCompPack_clicked();
 
+    void on_pushButtonAgregarEtiquetaArt_clicked();
+    void on_pushButtonQuitarEtiquetaArt_clicked();
+    void on_pushButtonGestionarEtiquetasArt_clicked();
+
 private:
     Ui::Articulos *ui;
 
@@ -181,6 +185,9 @@ private:
     void cargarCodAux();
     void cargarPromocionesArticulo();
     void cargarComponentesPack();
+    void cargarEtiquetasCatalogoCombo();
+    void cargarEtiquetasArticulo();
+    void sincronizarTagsArticuloConWoo(const QString &cod);
     void actualizarResumenPack();
     void llenarComboFormatos();
     void llenarStockRemoto(QString ean);

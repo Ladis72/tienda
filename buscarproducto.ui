@@ -24,6 +24,19 @@
       </widget>
      </item>
      <item>
+      <widget class="QComboBox" name="comboBox_etiqueta">
+       <property name="minimumSize">
+        <size>
+         <width>180</width>
+         <height>0</height>
+        </size>
+       </property>
+       <property name="toolTip">
+        <string>Filtrar productos por etiqueta de catálogo</string>
+       </property>
+      </widget>
+     </item>
+     <item>
       <widget class="QCheckBox" name="checkBox_conStock">
        <property name="toolTip">
         <string>crtl+S</string>
@@ -184,6 +197,14 @@
    </item>
   </layout>
  </widget>
+ <tabstops>
+  <tabstop>lineEdit_buscar</tabstop>
+  <tabstop>tableView</tabstop>
+  <tabstop>comboBox_etiqueta</tabstop>
+  <tabstop>checkBox_conStock</tabstop>
+  <tabstop>pushButtonAceptar</tabstop>
+  <tabstop>pushButtonCancelar</tabstop>
+ </tabstops>
  <resources/>
  <connections/>
 </ui>
